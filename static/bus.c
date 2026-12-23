@@ -26,7 +26,11 @@ int bh_bus_open(const char *path, size_t n) {
     if (n < 2 || n > sizeof a.sun_path) return -1;
     memcpy(a.sun_path, path, n);
     if ((fd = socket(AF_UNIX, SOCK_STREAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0)) < 0) return -1;
-    if (!connect(fd, (struct sockaddr *)&a, (socklen_t)(offsetof(struct sockaddr_un, sun_path) + n))) return fd;
+    if (!connect(fd, (struct sockaddr *)&a, (socklen_t)(offsetof(struct sockaddr_un, sun_path) + n))) {
+        /* A bus of somebody else would only be one if the address was planted. */
+        struct ucred who; socklen_t k = sizeof who;
+        if (!getsockopt(fd, SOL_SOCKET, SO_PEERCRED, &who, &k) && (who.uid == geteuid() || who.uid == 0)) return fd;
+    }
     close(fd);
 #endif
     return -1;

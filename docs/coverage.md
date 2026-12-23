@@ -44,7 +44,8 @@ gh keeps the logs of a finished run in its cache, `~/.cache/gh/run-log-<run>-<ti
 
 - It asks the same service as gh, `org.freedesktop.secrets` on the user's session bus, for the same entry.
 - It only reads. It asks whether the keyring and the entry are locked and never unlocks them, and it doesn't start a keyring that isn't running, so it never opens a window.
-- Locked, missing, unclear, or not done within a quarter of a second of waiting for it: the original gets the call. Whether it is open is settled before bh connects to GitHub.
+- Locked, missing, unclear, or not done within a quarter of a second of waiting for it: the original gets the call. Whether the keyring is open is settled before bh connects to GitHub, whether the entry is, right after. Nothing is asked of GitHub before the token is there.
+- Only the program that owns the service's name on the bus is listened to, and only a bus that runs as the same user or as root.
 - The token stays in memory. From then on the process leaves no core file when it crashes, and the user's other programs can't look into it.
 
 Tried with GNOME's keyring 46, KDE's wallet of Frameworks 5.115 and 6.13, and KeePassXC 2.7.6. KeePassXC asks the user about every program that wants an entry, so its calls go to gh, unless that question is switched off. `test/keyring.py` has a made-up keyring that is locked, slow, broken or hostile.

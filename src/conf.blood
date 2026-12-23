@@ -23,6 +23,10 @@ bundle Outside = { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Process }
 /// Set to anything, these change where gh connects, what it prints or how.
 const UNUSUAL: [str; 21] = ["GH_FORCE_TTY", "GH_DEBUG", "DEBUG", "GH_COBRA", "GH_REPO", "GH_ENTERPRISE_TOKEN", "GITHUB_ENTERPRISE_TOKEN", "GH_TELEMETRY", "HTTP_PROXY", "http_proxy", "HTTPS_PROXY", "https_proxy", "ALL_PROXY", "all_proxy", "SSL_CERT_FILE", "SSL_CERT_DIR", "GODEBUG", "CODESPACES", "CLICOLOR_FORCE", "GH_WANT_HELPER_PROCESS", "GH_ACCESSIBLE_COLORS"]
 
+/// What is read from the surroundings, but for the agents' own variables. `env_text` can't tell a value that
+/// isn't UTF-8 from none, so with such a value in any of them the call is the original's.
+const READ: [str; 17] = ["HOME", "PATH", "XDG_CONFIG_HOME", "XDG_CACHE_HOME", "GH_CONFIG_DIR", "GH_HOST", "GH_TOKEN", "GITHUB_TOKEN", "DBUS_SESSION_BUS_ADDRESS", "AI_AGENT", "AGENT", "CODEX_SANDBOX", "CODEX_CI", "CODEX_THREAD_ID", "CURSOR_EXTENSION_HOST_ROLE", "TERM_PROGRAM", "GOOSE_PROVIDER"]
+
 fn env_text(name: str) -> str needs { std.sys.Env } { std.sys.Env.var(name) ?? "" }
 
 /// Hands over on a terminal and when the surroundings change what gh prints or where it connects.
@@ -32,6 +36,12 @@ fn plain_call() needs { Outside, Exec } fails { Original } {
     if Exec.fcntl(1, 1) < 0 || Exec.fcntl(2, 1) < 0 { fail Original {} }
     if env_text("BLOOD_TOOLS_OFF") == "1" { fail Original {} }
     for n in UNUSUAL { if std.sys.Env.var_bytes(n) is .Some(v) { if v.len() > 0 { fail Original {} } } }
+    for n in READ { clear_text(n)? }
+    for p in AGENTS { clear_text(p.0)? }
+}
+
+fn clear_text(name: str) needs { std.sys.Env } fails { Original } {
+    if std.sys.Env.var_bytes(name) is .Some(v) { if !is_utf8(v.view_of()) { fail Original {} } }
 }
 
 fn config_folder() -> str needs { std.sys.Env } fails { Original } {

@@ -22,6 +22,8 @@ fn file_id(path: str) -> Option<std.sys.FileId> needs { std.sys.Fs } {
 
 /// `BLOOD_GH_ORIGINAL` when it is an absolute path, else the first candidate that isn't this program.
 fn original_path() -> Option<str> needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+    // One that can't be read as it is means some gh, and no other may take its place.
+    if std.sys.Env.var_bytes("BLOOD_GH_ORIGINAL") is .Some(v) { if !is_utf8(v.view_of()) { return .None } }
     if std.sys.Env.var("BLOOD_GH_ORIGINAL") is .Some(p) {
         if p.starts_with("/") { return .Some(p.clone()) }
     }

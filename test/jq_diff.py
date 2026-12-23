@@ -47,7 +47,14 @@ def cond(r, d=0):
     return r.choice(["[%s]", "select(%s)", "any(.[]?; %s)", "(try %s)", "isempty(%s)", "first(%s)", "{a: (%s)}"]) % e()
 
 
-def asked(r): return r.choice(["if %s then .id? else 5 end", "select(%s) | .id?", "%s and .a?", "%s or .b?", "[.[]? | select(%s)]", "if %s then . end"]) % cond(r)
+def told(r):
+    """A value written out behind something that isn't a plain step, where gojq is wrong in places."""
+    fixed = lambda: r.choice(['"\\(1)"', '"a\\(true)b"', '"\\("x")"', '"\\(1)\\(null)"', '"\\([1])"', '"\\(-1)"', '"\\("\\(2)")"', '@text "\\(3)"', '@json "\\("q")"', '"plain"', "1", "[2]", "{b:1}"])
+    ahead = r.choice(["if .a then 1 else 2 end", ".a or .b", ".a and true", "[1]", "(.a, 2)", ".a // 3", "(1 + .n?)", ".a", "-1", '"z"'])
+    return r.choice(["{x: (%s | %s)}", "%s | %s", "[%s | %s]", "{(%s | %s): 1}?", "(%s | %s) as $v | $v", ".[]? | (%s | %s)"]) % (ahead, fixed())
+
+
+def asked(r): return told(r) if r.random() < .3 else r.choice(["if %s then .id? else 5 end", "select(%s) | .id?", "%s and .a?", "%s or .b?", "[.[]? | select(%s)]", "if %s then . end"]) % cond(r)
 
 
 def expr(r, d=0):

@@ -27,6 +27,8 @@ fn sure(e: E, newer: bool) -> bool {
 /// Whether `e` is a value written out, which looks at nothing.
 fn written_out(e: E) -> bool {
     if e is .Neg(x) { return written_out(x) }
+    // A text with values in it, each on its way through a format, when those are written out as well.
+    if e is .Text { how: _, parts } { return parts.all({ p => written_out(if p is .Pipe { l, r: .Format(_) } { l } else { p }) }) }
     if !(e is .List(_) || e is .Object(_) || e is .Lit(_)) { return false }
     let .Some { keys, each } = need_of(e, .All) else { return false }
     keys.len() == 0 && each is .None
