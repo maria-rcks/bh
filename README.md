@@ -31,7 +31,7 @@ Everything else becomes the original before anything is printed: whatever could 
   <img src="docs/numbers-light.svg" alt="View a pull request: 4.2 ms, gh 34. Its checks: 4.4, gh 36. Its diff: 4.5, gh 35. List 1,000 with --jq: 52, gh 225. The same view, 25 ms away: 76, gh 113. Memory for a view: 10 MB, gh 45." width="760">
 </picture>
 
-Measured against a stand-in server on the same machine, so this is the time the programs themselves take. GitHub adds 300 to 450 ms to each request, whoever asks. For large replies bh needs more memory than curl, and calls it hands over gain nothing. [All rows, and how they were measured](docs/numbers.md).
+Measured against a stand-in server on the same machine, so this is the time the programs themselves take. GitHub adds 300 to 450 ms to each request, whoever asks. Calls it hands over gain nothing. [All rows, and how they were measured](docs/numbers.md).
 
 ## GitHub's limits
 
