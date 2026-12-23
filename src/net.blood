@@ -15,6 +15,8 @@ pub struct Ask {
 
 pub struct Reply {
     status: u64
+    /// The status with its reason, `404 Not Found`.
+    line: str
     headers: Vec<Header>
     body: std.bytes.Bytes
     /// Whether another host answered, or a redirect passed through one.
@@ -129,9 +131,9 @@ fn Line.reply(mut l: Line) -> Reply needs { Wire } fails { Broken } {
         if d.len() > HEAD_LIMIT { fail Broken { step: 11 } }
         if !l.more(mut rx)? { fail Broken { step: 11 } }
     }
-    let (status, headers) = read_head(rx.view_range(0, head))?
+    let (status, line, headers) = read_head(rx.view_range(0, head))?
     if status < 200 { fail Broken { step: 12 } }
-    let r = Reply { status, headers, body: std.bytes.Bytes.new() }
+    let r = Reply { status, line, headers, body: std.bytes.Bytes.new() }
     let at = head + 4
     if status == 204 || status == 304 { return r }
     if r.header("transfer-encoding") is .Some(t) {
@@ -150,7 +152,7 @@ fn Line.reply(mut l: Line) -> Reply needs { Wire } fails { Broken } {
     r
 }
 
-fn read_head(d: [u8]) -> (u64, Vec<Header>) fails { Broken } {
+fn read_head(d: [u8]) -> (u64, str, Vec<Header>) fails { Broken } {
     let headers: Vec<Header> = []
     let end = d.find(0, d.len(), "\r\n")
     // `HTTP/1.1 200 OK`
@@ -174,7 +176,7 @@ fn read_head(d: [u8]) -> (u64, Vec<Header>) fails { Broken } {
         headers.push(Header { name: name.to_str() ?? fail Broken { step: 12 }, value: std.text.from_utf8_lossy(d[from..last]) })
         at = to + 2
     }
-    (status, headers)
+    (status, std.text.from_utf8_lossy(d[9..end]), headers)
 }
 
 fn Line.chunks(mut l: Line, mut rx: std.bytes.Bytes, start: u64, mut body: std.bytes.Bytes) needs { Wire } fails { Broken } {
@@ -227,10 +229,18 @@ fn Line.chunks(mut l: Line, mut rx: std.bytes.Bytes, start: u64, mut body: std.b
     }
 }
 
+/// A reply's text with control characters made harmless. `cut` when it stops at bytes that aren't UTF-8,
+/// where Go stops reading.
+pub struct Clean { text: std.bytes.Bytes, cut: bool = false }
+
 /// Go's sanitizer for JSON replies: control characters, written out or escaped, become `^X`.
-/// Returns `None` for bytes that aren't UTF-8, which Go refuses.
-pub fn sanitize(move b: std.bytes.Bytes) -> Option<std.bytes.Bytes> {
-    try { std.bytes.validate_utf8(b)? } catch { std.Malformed { .. } => { return .None } }
+pub fn sanitize(move b: std.bytes.Bytes) -> Clean {
+    let whole = valid_part(b.view_of())
+    if whole < b.len() {
+        let part = std.bytes.Bytes.new()
+        part.push_bytes(b.view_range(0, whole))
+        return Clean { text: sanitize(move part).text, cut: true }
+    }
     let d = b.view_of()
     let hit = false
     for i in 0..d.len() {
@@ -240,7 +250,7 @@ pub fn sanitize(move b: std.bytes.Bytes) -> Option<std.bytes.Bytes> {
             break
         }
     }
-    if !hit { return .Some(b) }
+    if !hit { return Clean { text: b } }
     let out = std.bytes.Bytes.with_capacity(d.len() + 64)
     let i: u64 = 0
     // Whether the backslash just read is itself escaped by the one before.
@@ -275,7 +285,7 @@ pub fn sanitize(move b: std.bytes.Bytes) -> Option<std.bytes.Bytes> {
         escaping = c == '\\' && !escaping
         i += 1
     }
-    .Some(out)
+    Clean { text: out }
 }
 
 /// The letter after `^` for a control character that is replaced. Tab, newline, VT and CR stay.

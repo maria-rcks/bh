@@ -178,10 +178,10 @@ def field(o, name, args, v):
             fs = {"PullRequest": ["isInMergeQueue", "isMergeQueueEnabled"], "StatusCheckRollupContextConnection": ["checkRunCount", "checkRunCountsByState", "statusContextCount", "statusContextCountsByState"], "WorkflowRun": ["event"]}.get(args["name"], [])
             return {"fields": [{"name": f} for f in fs], "enumValues": [{"name": f} for f in ("ISSUE", "ISSUE_ADVANCED", "REPOSITORY")]}
     if k == "repo":
-        if name in ("hasIssuesEnabled",): return True
+        if name == "hasIssuesEnabled": return o["name"] != "r-2"
         if name == "defaultBranchRef": return {"name": "main"}
         if name in ("pullRequest", "issueOrPullRequest"):
-            if args["number"] >= 900000: raise Missing(name, args["number"])
+            if args["number"] >= 900000: raise Missing("Issue" if name != "pullRequest" else "PullRequest", args["number"], o)
             return thing(o["owner"], o["name"], args["number"], True if name == "pullRequest" else None)
         if name == "pullRequests":
             st = args.get("states") or []; st = [st] if isinstance(st, str) else st
@@ -202,9 +202,22 @@ def run(doc, o, sel, v):
             if o.get("__typename") == s[1]: out.update(run(doc, o, s[2], v))
         elif s[0] == "frag": out.update(run(doc, o, doc.frags[s[1]], v))
         else:
-            x = field(o, s[2], {k: f(v) for k, f in s[3].items()}, v)
+            try: x = field(o, s[2], {k: f(v) for k, f in s[3].items()}, v)
+            except Missing as e: e.path = s[1]; raise
             out[s[1]] = run(doc, x, s[4], v) if s[4] else x
     return out
+
+
+def points(doc, sel, v, times=1):
+    """How many requests GitHub counts for a selection: one per list, for each item the lists around it may hold."""
+    n = 0
+    for s in sel:
+        if s[0] == "on": n += points(doc, s[2], v, times)
+        elif s[0] == "frag": n += points(doc, doc.frags[s[1]], v, times)
+        else:
+            a = {k: f(v) for k, f in s[3].items()}; many = a.get("first") or a.get("last")
+            n += (times if many else 0) + (points(doc, s[4], v, times * (many or 1)) if s[4] else 0)
+    return n
 
 
 def anything(r, d=0):
@@ -219,6 +232,10 @@ def anything(r, d=0):
 class Handler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
     def log_message(self, *a): pass
+
+    def count(self, rest, graphql):
+        """Notes what a request costs of GitHub's hourly limits, for `--many`."""
+        if getattr(self.server, "tally", None): os.write(self.server.tally, b"%s %d %d %s\n" % (self.server.name.encode(), rest, graphql, self.path.split("?")[0].encode()))
 
     def send(self, status, body, kind="application/json; charset=utf-8", headers=()):
         r = rng("wire", self.path, body[:200], len(body))
@@ -240,9 +257,19 @@ class Handler(BaseHTTPRequestHandler):
     def do_POST(self):
         raw = self.rfile.read(int(self.headers["Content-Length"]))
         q = json.loads(raw); r = rng(json.dumps(q, sort_keys=True))
+        try: d = Doc(q["query"]); self.count(0, max(1, round(points(d, d.op, q.get("variables") or {}) / 100)))
+        except Exception: self.count(0, 1)
         assert self.path == "/graphql" and self.headers["Authorization"] == "token gho_madeup", "wrong token or path"
         try: out = {"data": run(d := Doc(q["query"]), {"__kind": "root"}, d.op, q.get("variables") or {})}
-        except Missing as e: out = {"data": {"repository": {"pullRequest": None}}, "errors": [{"type": "NOT_FOUND", "path": ["repository", "pullRequest"], "message": "Could not resolve to a PullRequest with the number of %d." % e.args[1]}]}
+        except Missing as e:
+            kind, n, repo = e.args
+            # Other ways to fail, by the last digit.
+            if n % 10 == 1: return self.send(502, b"<html>bad gateway</html>", "text/html")
+            if n % 10 == 2: return self.send(401, b'{"message":"Bad credentials","documentation_url":"https://docs"}')
+            if n % 10 == 3: return self.send(403, b'{"message":"You have exceeded a secondary rate limit.\\nWait a <b>","errors":["one",{"resource":"R","field":"f","code":"invalid"}]}', headers=[("X-GitHub-SSO", "required; url=https://github.com/orgs/o/sso?x=1")] if n % 20 == 3 else [("X-OAuth-Scopes", "gist, admin:org"), ("X-Accepted-OAuth-Scopes", "read:org, repo")])
+            if n % 10 == 4: out = {"errors": [{"type": "RATE_LIMITED", "message": "API rate limit exceeded for user ID 1."}]}
+            elif n % 10 == 5: out = {"data": {"repository": None}, "errors": [{"type": "FORBIDDEN", "path": ["repository", 0, "x"], "extensions": {"saml_failure": True}, "message": "Resource protected by organization SAML enforcement."}, {"message": "two <b>"}]}
+            else: out = {"data": {"repository": {"hasIssuesEnabled": repo["name"] != "r-2", e.path: None}}, "errors": [{"type": "NOT_FOUND", "path": ["repository", e.path], "message": "Could not resolve to a %s with the number of %d." % (kind if e.path != "issue" else "issue or pull request", n)}]}
         except Exception as e:
             if self.headers.get("GraphQL-Features"): print("FAKE", repr(e), q["query"][:300], file=sys.stderr, flush=True)
             out = {"errors": [{"message": "fake: " + type(e).__name__}] + [{"message": "two <b>"}, "three"][:len(q["query"]) % 3]}
@@ -250,12 +277,13 @@ class Handler(BaseHTTPRequestHandler):
         self.send(200, self.dump(out, r))
 
     def do_GET(self):
-        u = urlsplit(self.path); q = parse_qs(u.query); r = rng(self.path, self.headers.get("Accept")); p = u.path
+        u = urlsplit(self.path); q = parse_qs(u.query); r = rng(self.path, self.headers.get("Accept")); p = u.path; self.count(1, 0)
         if self.headers["Authorization"] != "token gho_madeup": return self.send(401, b'{"message":"Bad credentials"}')
         scopes = [("X-OAuth-Scopes", "repo, workflow"), ("X-Accepted-OAuth-Scopes", r.choice(["", "repo", "public_repo, repo"]))]
         m = re.fullmatch(r"/repos/([^/]+)/([^/]+)/pulls/(\d+)", p)
         if m and "diff" in self.headers["Accept"] or m and "patch" in self.headers["Accept"]:
             if int(m[3]) >= 900000: return self.send(404, b'{"message":"Not Found","documentation_url":"https://docs"}', headers=scopes)
+            if int(m[3]) % 37 == 3: return self.send(406, b'{"message":"Sorry, the diff exceeded the maximum number of lines (20000)","errors":[{"resource":"PullRequest","field":"diff","code":"too_large"}],"status":"406"}', headers=scopes)
             names = ["src/a.go", "docs/b b/read me.md", "x b/y.txt", '"b/\\303\\251.txt"', "a.b/c"]
             out = "".join("diff --git %s %s\nindex 1..2 100644\n--- a/x\n+++ b/x\n@@ -1 +1 @@\n-%s\n+%s\n diff --git a/no b/no\n" % (n if n[0] == '"' else "a/" + n, n if n[0] == '"' else "b/" + n, "old", r.choice(["new", "naïve", "tab\t", "cr\r"] + ["\x1b[1m"] * (int(m[3]) % 7 == 0))) for n in r.sample(names, r.randrange(1, 5)))
             return self.send(200, out.encode(), "application/vnd.github.v3.diff; charset=utf-8")
@@ -305,6 +333,11 @@ if __name__ == "__main__" and sys.argv[1] == "--tls":
     import ssl
     TlsServer.tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER); TlsServer.tls.load_cert_chain(sys.argv[2])
     TlsServer(("127.0.0.1", 443), Handler).serve_forever()
+elif __name__ == "__main__" and sys.argv[1] == "--many":
+    # A socket for each call, `FOLDER/s0` and on, so that `FOLDER/tally` can say who asked for what.
+    import threading; folder = sys.argv[2]; tally = os.open(folder + "/tally", os.O_CREAT | os.O_WRONLY | os.O_APPEND)
+    for i in range(int(sys.argv[3])): s = Server("%s/s%d" % (folder, i), Handler); s.tally, s.name = tally, str(i); threading.Thread(target=s.serve_forever, daemon=True).start()
+    open(folder + "/ready", "w").close(); threading.Event().wait()
 elif __name__ == "__main__":
     path = sys.argv[1]
     if os.path.exists(path): os.unlink(path)

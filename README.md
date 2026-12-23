@@ -22,7 +22,7 @@ It uses gh's own login and settings. A token that gh keeps in the system's keych
 
 All with the repository named by `-R` or a link, when the output is not a terminal, and when the original is gh 2.102.0, 2.103.3 or 2.108.0. Those are the versions it was compared with.
 
-Everything else becomes the original before anything is printed: whatever could change something on GitHub, other commands and flags, other versions, other hosts, proxies, unusual settings, and any error that gh would explain better. [docs/coverage.md](docs/coverage.md) has the details, and where your token goes.
+Everything else becomes the original before anything is printed: whatever could change something on GitHub, other commands and flags, other versions, other hosts, proxies and unusual settings. [docs/coverage.md](docs/coverage.md) has the details, and where your token goes.
 
 ## Against gh
 
@@ -33,9 +33,21 @@ Everything else becomes the original before anything is printed: whatever could 
 
 Measured against a stand-in server on the same machine, so this is the time the programs themselves take. GitHub adds 300 to 450 ms to each request, whoever asks. For large replies bh needs more memory than curl, and calls it hands over gain nothing. [All rows, and how they were measured](docs/numbers.md).
 
+## GitHub's limits
+
+An account may make 5,000 REST requests an hour and spend 5,000 points on GraphQL. bh never uses more of either than gh does for the same call, also when the call fails:
+
+| | bh | gh |
+|---|---|---|
+| `pr checks` | 1 point | 2 points |
+| `pr diff` | 1 request | 1 request, 1 point |
+| `api`, `api graphql`, `pr view`, `pr list`, `issue view` | the same as gh | |
+
+One exception: `pr diff` for a pull request that doesn't exist costs one request more. The tests count every call and accept no other.
+
 ## Tests
 
-`test/all.sh` fetches the three versions of gh and compares both programs on made-up data: output, errors and exit codes, `--jq` against gh's own on 200,000 random filters, certificates, broken replies. It needs no login and no root.
+`test/all.sh` fetches the three versions of gh and compares both programs on made-up data: output, errors and exit codes, what each call costs of GitHub's limits, `--jq` against gh's own on 200,000 random filters, certificates, broken replies. It needs no login and no root.
 
 ## License
 

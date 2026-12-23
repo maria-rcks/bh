@@ -8,6 +8,8 @@ pub struct Setup {
     agent: str
     /// The original's version, which is also ours.
     version: str
+    /// Whether `gh auth refresh` can renew the token: one from a login, not from the environment.
+    renewable: bool
 }
 
 bundle Outside = { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Process }
@@ -52,10 +54,12 @@ fn read_setup() -> Setup needs { Outside, Exec } fails { Original } {
     if yaml_get(hosts, "github.com\napi_host") != "" { fail Original {} }
     let token = env_text("GH_TOKEN")
     if token == "" { token = env_text("GITHUB_TOKEN") }
-    if token == "" { token = yaml_get(hosts, "github.com\noauth_token") }
+    let own = token != ""
+    if !own { token = yaml_get(hosts, "github.com\noauth_token") }
     // Then it is in the system's keyring, or nowhere.
     if token == "" { fail Original {} }
-    Setup { token, socket: yaml_get(general, "http_unix_socket"), agent: agent_name(), version: compared_version()? }
+    let renewable = !own && token.starts_with("gho_")
+    Setup { token, renewable, socket: yaml_get(general, "http_unix_socket"), agent: agent_name(), version: compared_version()? }
 }
 
 struct Setting { path: str, value: str }

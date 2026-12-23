@@ -23,7 +23,8 @@ fn answer_all() -> u8 needs { std.sys.Stdio, std.sys.Env } {
     0
 }
 
-/// `=` and the output, `!` for a jq error, `?` for a filter left to the original.
+/// `=` and the output, then `\x01` and the error that ended it. `?` for a filter that is left to the
+/// original before anything is asked, and `!` for one that gives up on the way, which mustn't happen.
 fn jq_case(f: [u8], j: [u8], newer: bool, mut o: std.bytes.Bytes) {
     let src = std.text.from_utf8_slice(f) ?? "@bad"
     let parsed = try bh.parse_jq(src)
@@ -31,13 +32,21 @@ fn jq_case(f: [u8], j: [u8], newer: bool, mut o: std.bytes.Bytes) {
         o.push_str("?")
         return
     }
+    if !bh.sure(e, newer) {
+        o.push_str("?")
+        return
+    }
     let input = bh.parse_json(j, true) ?? bh.J.Null
     let ran = try bh.run_jq(e, input, newer)
     match ran {
-        .Ok(xs) => {
+        .Ok(x) => {
             o.push_str("=")
-            bh.print_outputs(xs, mut o)
+            bh.print_outputs(x.outs, mut o)
+            if x.trouble is .Some(why) {
+                o.push_byte(1)
+                o.push_str(why)
+            }
         }
-        .Err(s) => o.push_str(if s is .Error { "!" } else { "?" })
+        .Err(_) => o.push_str("!")
     }
 }

@@ -11,5 +11,5 @@ if [ ! -x "$o" ]; then
 fi
 p=(); for s in $seeds; do timeout 300 python3 jq_diff.py "$d/ours" "$o" $s ${2:-25000} $NEW > "$d/$s.txt" 2>&1 & p+=($!); done
 r=0; for x in "${p[@]}"; do wait $x || r=1; done
-grep -h -A3 '^DIFF\|^Trace' "$d"/*.txt | cut -c1-320 | head -${LINES_MAX:-40} || true
-awk '/left to the original, of/{s+=$1; b+=$3; l+=$5; n+=$NF} END{print s" equal, "b" different, "l" left to gh, of "n}' "$d"/*.txt; exit $r
+grep -h -A3 '^DIFF\|^LATE\|^Trace' "$d"/*.txt | cut -c1-320 | head -${LINES_MAX:-40} || true
+awk '/left to the original, /{s+=$1; b+=$3; l+=$5; g+=$9; n+=$NF} END{print s" equal, "b" different, "l" left to gh, "g" given up on the way, of "n}' "$d"/*.txt; exit $r

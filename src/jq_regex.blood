@@ -90,33 +90,66 @@ fn plain_regex(p: str) -> bool {
 
 struct Found { hits: Vec<regex.Captures>, names: Vec<str> }
 
-fn find_regex(re: J, flags: J, v: J, all: bool, newer: bool) -> (str, Found) fails { Stop } {
-    if newer && re is .Arr(_) { fail .NotCovered }
-    let s = text_of(v)?
-    let p = text_of(re)?
-    let f: str = match flags {
-        .Null => ""
-        .Str(t) => t.clone()
-        _ => fail .Error
+/// The pattern in Blood's words. RE2's classes and word boundaries know ASCII only, and its `\s` leaves
+/// out the vertical tab, so each is written out. `fold` says whether case is ignored from the start.
+fn spell_out(p: str, fold: bool) -> str {
+    let d: [u8] = p
+    let out: str = if fold { "(?i)" } else { "" }
+    let class = false
+    let i: u64 = 0
+    while i < d.len() {
+        let next: u8 = if i + 1 < d.len() { d[i + 1] } else { 0 }
+        if d[i] != '\\' {
+            if d[i] == '[' { class = true } else if d[i] == ']' { class = false }
+            out.push(p[i..i + 1])
+            i += 1
+            continue
+        }
+        let words = "0-9A-Za-z_"
+        // Under `(?i)` the long s and the Kelvin sign are word characters, as `s` and `k` are.
+        let rest = if fold { "\\x{80}-\\x{17E}\\x{180}-\\x{2129}\\x{212B}-\\x{10FFFF}" } else { "\\x{80}-\\x{10FFFF}" }
+        let blank = "\\t\\n\\f\\r "
+        let part: str = match next {
+            'd' => "0-9"
+            'w' => words
+            's' => blank
+            'D' => if class { "\\x{0}-\\x{2F}\\x{3A}-\\x{10FFFF}" } else { "^0-9" }
+            'W' => if class { "\\x{0}-\\x{2F}\\x{3A}-\\x{40}\\x{5B}-\\x{5E}\\x{60}\\x{7B}-\\x{7F}$rest" } else { "^$words" }
+            'S' => if class { "\\x{0}-\\x{8}\\x{B}\\x{E}-\\x{1F}\\x{21}-\\x{10FFFF}" } else { "^$blank" }
+            _ => ""
+        }
+        if part == "" {
+            if next == 'b' || next == 'B' { out.push("(?-u:${p[i..i + 2]})") } else { out.push(p[i..i + 2]) }
+        } else if class { out.push(part) } else { out.push("[$part]") }
+        i += 2
     }
+    out
+}
+
+/// A pattern and flags that are ready to run. `.None` when only the original knows what they mean.
+fn ready_regex(p: str, flags: str, all: bool, newer: bool) -> Option<(regex.Matcher, bool)> {
     let every = all
     let fold = false
-    let fb: [u8] = f
-    for c in fb {
-        if c == 'g' { every = true } else if c == 'i' { fold = true } else { fail .NotCovered }
+    let fb: [u8] = flags
+    for c in fb { if c == 'g' { every = true } else if c == 'i' { fold = true } else { return .None } }
+    if !plain_regex(p) { return .None }
+    if p.contains("(?i)") && !fold {
+        if !p.starts_with("(?i)") && p.contains("\\W") { return .None }
+        if p.starts_with("(?i)") { fold = true }
     }
-    if !plain_regex(p) { fail .NotCovered }
-    let d: [u8] = s
-    if p.contains("(?i)") { fold = true }
-    // Classes and folding reach past ASCII in Blood but not in RE2.
-    let narrow = fold || p.contains("\\")
-    for c in d {
-        if c == 11 || (narrow && c >= 0x80) { fail .NotCovered }
-    }
-    let src = if fold { "(?i)$p" } else { p }
-    let m = regex.Matcher.compile(src, regex.CompileOptions { budget: .Runtime }) ?? fail .NotCovered
+    let .Some(m) = (try regex.Matcher.compile(spell_out(p, fold), regex.CompileOptions { budget: .Runtime })).ok() else { return .None }
     // 0.12.20 also reports an empty match right after a longer one.
-    if newer && every && (m.captures("") is .Some(_) || p.contains("\\b") || p.contains("\\B")) { fail .NotCovered }
+    if newer && every && (m.captures("") is .Some(_) || p.contains("\\b") || p.contains("\\B")) { return .None }
+    .Some((m, every))
+}
+
+fn find_regex(name: str, re: J, flags: J, v: J, all: bool, newer: bool) -> (str, Found) fails { Stop } {
+    let given: str = if flags is .Str(f) { f.clone() } else { "" }
+    // What gojq's error shows: `gsub` and `scan` add a `g` of their own.
+    let seen: J = if all { .Str("${given}g") } else { flags.clone() }
+    let s = text_of(v, oops("${if name == "test" { "test" } else { "match" }}(${preview(re)}; ${preview(seen)}) cannot be applied to: ${shown(v)}"))?
+    let .Str(p) = re else { fail .NotCovered }
+    let (m, every) = ready_regex(p, given, all, newer) ?? fail .NotCovered
     let hits: Vec<regex.Captures> = []
     if every { hits = m.captures_all(s) } else if m.captures(s) is .Some(c) { hits.push(c.clone()) }
     let names: Vec<str> = [n.clone() for n in m.capture_names()]
@@ -173,7 +206,7 @@ fn Run.call_regex(mut r: Run, name: str, args: [E], v: J, mut out: Vec<J>) fails
     // One pattern and one set of flags; more would need gojq's order of combining them.
     if res.len() != 1 || flags.len() != 1 { fail .NotCovered }
     let all = name == "gsub" || name == "scan" || name == "splits" || name == "split"
-    let (s, found) = find_regex(res[0], flags[0], v, all, r.newer)?
+    let (s, found) = find_regex(name, res[0], flags[0], v, all, r.newer)?
     if name == "test" {
         out.push(.Bool(found.hits.len() > 0))
         return
@@ -200,7 +233,9 @@ fn Run.call_regex(mut r: Run, name: str, args: [E], v: J, mut out: Vec<J>) fails
             let with = r.one_of(args[1], named_groups(s, h, found.names))?
             if with.len() != 1 { fail .NotCovered }
             text.push(s[at..from])
-            text.push(text_of(with[0])?)
+            // `r[i] += rest + $s`, so a replacement that isn't text fails as an addition.
+            let grown = add_pair(.Str(text), with[0])?
+            text = jq_text(grown)
             at = to
         }
         text.push(s[at..s.len()])

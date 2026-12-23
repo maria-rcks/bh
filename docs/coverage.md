@@ -12,9 +12,16 @@ A call is either answered whole or handed over whole, before anything is printed
 - A `config.yml` or `hosts.yml` with more than plain nested values, bare or in quotes (`src/conf.blood`).
 - No `-R`: gh works out the repository from the checkout.
 - `--template`, the plain text views of `pr view` and `pr list`, and jq features outside `src/jq_parse.blood`.
-- Any GraphQL error, any network or TLS failure, and REST errors whose wording needs more than the reply's message. These ask twice, which is safe because everything here only reads.
+- A `--jq` filter that some reply could lead outside of what is covered. That is decided before asking (`src/jq_sure.blood`).
+- A connection that can't be made, or that breaks.
 
 Two differences are on purpose. bh doesn't send gh's usage telemetry. And once a redirect has left `api.github.com`, it doesn't attach the token again; gh does when a later one leads back.
+
+## What a call costs
+
+Handing over after GitHub has answered would make the original ask again, and both requests would count against the account's hourly limits. So once there is a reply, bh ends the call itself, with gh's output, words and exit status: a filter that fails, a pull request that doesn't exist, a missing scope, an exhausted limit, a reply that isn't JSON (`src/trouble.blood`). `test/compare.py` counts the REST requests and GraphQL points of every call and fails when one costs more than gh's.
+
+There is one exception that it allows. `gh pr diff` looks the number up with GraphQL and then fetches the diff by REST; bh only does the second. For a number that doesn't exist, the original then runs too, so that call costs one REST request more. Outside of the test, a connection that breaks in the middle of a reply also makes the original ask again, and so would a reply that GitHub doesn't send: a redirect to an address with a port, or a number in a text of more than 18 digits that a filter turns into a number.
 
 ## Where the token goes
 

@@ -11,7 +11,7 @@ fn answer() -> u8 needs { std.sys.Host, Exec, openssl.Native } {
         let done = run(words)?
         Option.Some(done)
     } catch {
-        Original {} => .None
+        Original { said } => if said == "" { .None } else { .Some(Done { out: std.bytes.Bytes.new(), err: said, code: 1 }) }
         Broken { .. } => .None
     }
     let .Some(done) = ran else { return run_original() }

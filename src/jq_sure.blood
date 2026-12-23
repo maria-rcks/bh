@@ -1,0 +1,75 @@
+/// Whether a filter can be run to its end whatever the reply holds. It is asked before the request: once
+/// GitHub has answered, handing over would make the original ask again and count twice.
+namespace bh
+
+fn sure(e: E, newer: bool) -> bool {
+    match e {
+        .Id | .Each | .Rec | .Lit(_) | .Field(_) | .Var(_) => true
+        .Index { of, at } => sure(of, newer) && sure(at, newer)
+        .Slice { of, from, to } => sure(of, newer) && maybe_sure(from, newer) && maybe_sure(to, newer)
+        .Text { how, parts } => (how == "" || format_known(how)) && parts.all({ p => sure(p, newer) })
+        .Format(how) => format_known(how)
+        .Pipe { l, r } | .Comma { l, r } | .And { l, r } | .Or { l, r } | .Alt { l, r } | .Op { op: _, l, r } => sure(l, newer) && sure(r, newer)
+        .Neg(x) => sure(x, newer)
+        .List(x) => maybe_sure(x, newer)
+        .Object(entries) => entries.all({ p => sure(p.key, newer) && sure(p.val, newer) })
+        // 0.12.20 drops the branch that a constant rules out, and gets some of those filters wrong.
+        .If { cond, yes, no } => !(newer && cond is .Lit(_)) && sure(cond, newer) && sure(yes, newer) && maybe_sure(no, newer)
+        .Try { body, handler } => sure(body, newer) && maybe_sure(handler, newer)
+        .As { from, name: _, body } => sure(from, newer) && sure(body, newer)
+        .Reduce { from, name: _, start, step } => sure(from, newer) && sure(start, newer) && sure(step, newer)
+        .Call { name, args } => args.all({ a => sure(a, newer) }) && call_sure(name, args, newer)
+    }
+}
+
+fn maybe_sure(e: Option<E>, newer: bool) -> bool { if e is .Some(x) { sure(x, newer) } else { true } }
+
+/// Decoding base64 can give bytes that aren't text, which only the original prints.
+fn format_known(how: str) -> bool { listed(["text", "json", "tsv", "csv", "sh", "html", "uri", "base64"], how) }
+
+fn call_sure(name: str, args: [E], newer: bool) -> bool {
+    // Numbers in `fromjson` keep their spelling, and the others were never written.
+    if args.len() == 0 { return !listed(["fromjson", "explode", "implode", "transpose", "abs", "toboolean"], name) }
+    if name == "recurse" { return false }
+    if name == "map_values" { return single(args[0]) }
+    if name == "limit" { return args[0] is .Lit(.Int(_)) }
+    if name == "range" { return args.all({ a => if a is .Lit(.Int(n)) { n < 1_000_000 } else { !(a is .Lit(_)) } }) }
+    if !is_regex_call(name, args.len()) { return true }
+    let .Some(p) = literal(args[0]) else { return false }
+    let subst = name == "sub" || name == "gsub"
+    if subst && !single(args[1]) { return false }
+    let at: u64 = if subst { 2 } else { 1 }
+    let flags: str = ""
+    if args.len() > at { if literal(args[at]) is .Some(f) { flags = f } else if !(args[at] is .Lit(.Null)) { return false } }
+    ready_regex(p, flags, name == "gsub" || name == "scan" || name == "splits" || name == "split", newer) is .Some(_)
+}
+
+fn literal(e: E) -> Option<str> {
+    match e {
+        .Lit(.Str(s)) => .Some(s.clone())
+        .Text { how: _, parts } => {
+            let out: str = ""
+            for p in parts { if p is .Lit(.Str(s)) { out.push(s) } else { return .None } }
+            .Some(out)
+        }
+        _ => .None
+    }
+}
+
+/// Whether `e` always gives exactly one value, unless it fails.
+fn single(e: E) -> bool {
+    match e {
+        .Id | .Lit(_) | .Field(_) | .Var(_) | .Format(_) | .List(_) => true
+        .Text { how: _, parts } => parts.all({ p => single(p) })
+        .Index { of, at } => single(of) && single(at)
+        .Pipe { l, r } | .And { l, r } | .Or { l, r } | .Alt { l, r } | .Op { op: _, l, r } => single(l) && single(r)
+        .Neg(x) => single(x)
+        .Object(entries) => entries.all({ p => single(p.key) && single(p.val) })
+        .If { cond, yes, no } => single(cond) && single(yes) && (if no is .Some(n) { single(n) } else { true })
+        .Call { name, args } => {
+            if args.len() == 0 { return !listed(["empty", "error", "recurse", "values", "nulls", "arrays", "objects", "iterables", "scalars", "booleans", "numbers", "strings", "first", "last"], name) }
+            listed(["map", "startswith", "endswith", "ltrimstr", "rtrimstr", "join", "test", "has", "contains", "split", "gsub", "sub"], name) && args.all({ a => single(a) || name == "map" })
+        }
+        _ => false
+    }
+}

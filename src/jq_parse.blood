@@ -142,10 +142,6 @@ fn Lexer.pipe(mut x: Lexer, src: str) -> E fails { NotCovered } {
     if x.depth > MAX_NEST { fail NotCovered {} }
     if x.is_word("def") || x.is_word("label") || x.is_word("import") || x.is_word("include") { fail NotCovered {} }
     let l = x.comma(src)?
-    if x.is_word("as") {
-        // `term as $name | body` binds looser than a comma on its left would allow.
-        fail NotCovered {}
-    }
     if x.is("|") {
         x.next(src)?
         let r = x.pipe(src)?
@@ -157,13 +153,29 @@ fn Lexer.pipe(mut x: Lexer, src: str) -> E fails { NotCovered } {
 }
 
 fn Lexer.comma(mut x: Lexer, src: str) -> E fails { NotCovered } {
-    let l = x.alt(src)?
+    let l = x.bound(src)?
     while x.is(",") {
         x.next(src)?
-        let r = x.alt(src)?
+        let r = x.bound(src)?
         l = .Comma { l, r }
     }
     l
+}
+
+/// `query as $name | body`. Unlike in jq, the name takes everything back to the last comma or bar, so
+/// `1 + 2 as $x` binds 3. The body goes on to the end.
+fn Lexer.bound(mut x: Lexer, src: str) -> E fails { NotCovered } {
+    let e = x.alt(src)?
+    if !x.is_word("as") { return e }
+    x.next(src)?
+    if !(x.kind is .Var) { fail NotCovered {} }
+    let name = x.text.clone()
+    x.next(src)?
+    x.want(src, "|")?
+    x.scope.push(name.clone())
+    let body = x.pipe(src)?
+    let _ = x.scope.pop() ?? fail NotCovered {}
+    .As { from: e, name, body }
 }
 
 fn Lexer.alt(mut x: Lexer, src: str) -> E fails { NotCovered } {
@@ -243,24 +255,8 @@ fn Lexer.product(mut x: Lexer, src: str) -> E fails { NotCovered } {
     l
 }
 
-fn Lexer.postfix(mut x: Lexer, src: str) -> E fails { NotCovered } {
-    let e = x.postfix_plain(src)?
-    if x.is_word("as") {
-        x.next(src)?
-        if !(x.kind is .Var) { fail NotCovered {} }
-        let name = x.text.clone()
-        x.next(src)?
-        x.want(src, "|")?
-        x.scope.push(name.clone())
-        let body = x.pipe(src)?
-        let _ = x.scope.pop() ?? fail NotCovered {}
-        return .As { from: e, name, body }
-    }
-    e
-}
-
 /// A term with its suffixes. `?` guards only the step before it, so `.a[]?` still fails where `.a` does.
-fn Lexer.postfix_plain(mut x: Lexer, src: str) -> E fails { NotCovered } {
+fn Lexer.postfix(mut x: Lexer, src: str) -> E fails { NotCovered } {
     x.depth += 1
     if x.depth > MAX_NEST { fail NotCovered {} }
     let base: E = .Id
@@ -554,16 +550,16 @@ fn Lexer.word(mut x: Lexer, src: str) -> E fails { NotCovered } {
     if w == "false" { return .Lit(.Bool(false)) }
     if w == "if" { return x.if_rest(src)? }
     if w == "try" {
-        let body = x.postfix_plain(src)?
+        let body = x.postfix(src)?
         if x.is_word("catch") {
             x.next(src)?
-            let h = x.postfix_plain(src)?
+            let h = x.postfix(src)?
             return .Try { body, handler: .Some(h) }
         }
         return .Try { body, handler: .None }
     }
     if w == "reduce" {
-        let from = x.postfix_plain(src)?
+        let from = x.postfix(src)?
         x.want_word(src, "as")?
         if !(x.kind is .Var) { fail NotCovered {} }
         let name = x.text.clone()

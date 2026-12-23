@@ -8,19 +8,19 @@ bh was written by an AI agent that had the source of the GitHub CLI open. Everyt
 
 | Files | Used in |
 |---|---|
-| `pkg/cmd/api/{api,http,fields,pagination}.go`, `api/{client,http_client}.go` | `src/api.blood`, `src/graphql.blood`, `src/place.blood` |
+| `pkg/cmd/api/{api,http,fields,pagination}.go`, `api/{client,http_client}.go`, `pkg/cmd/auth/shared/writeable.go` | `src/api.blood`, `src/graphql.blood`, `src/place.blood`, `src/trouble.blood` |
 | `api/{query_builder,export_pr,queries_pr,queries_pr_review,queries_issue,queries_comments,queries_projects_v2,queries_repo,queries_user,reaction_groups}.go` | `src/pulls.blood`, `src/checks.blood` |
 | `pkg/cmd/pr/view/view.go`, `pkg/cmd/pr/list/{list,http}.go`, `pkg/cmd/pr/shared/{finder,lister,params}.go`, `pkg/cmd/issue/view/{view,http}.go`, `pkg/cmd/issue/shared/lookup.go`, `pkg/search/query.go`, `internal/featuredetection/feature_detection.go` | `src/pulls.blood` |
 | `pkg/cmd/pr/checks/{checks,aggregate,output}.go`, `pkg/cmd/pr/diff/diff.go` | `src/checks.blood` |
 | `pkg/cmd/api/hint.go`, `pkg/cmd/pr/view/hint.go`, `pkg/cmd/event/shared/hint.go`, the event client's `SupportedHost` | `src/hint.blood` |
 | `internal/config/{config,refreshable}.go`, `internal/agents/detect.go`, `pkg/cmd/factory/default.go`, `internal/build/build.go` | `src/conf.blood`, `src/version.blood` |
-| `pkg/cmd/root/root.go`, `internal/ghcmd/cmd.go`, `pkg/cmdutil/{json_flags,args,file_input}.go` | `src/args.blood`, `src/main.blood` |
+| `pkg/cmd/root/root.go`, `internal/ghcmd/cmd.go`, `pkg/cmdutil/{json_flags,args,file_input}.go` | `src/args.blood`, `src/main.blood`, `src/trouble.blood` |
 | `pkg/iostreams/{iostreams,content}.go`, `internal/tableprinter/table_printer.go`, `internal/text/text.go` | output in all commands |
 | `internal/telemetry/telemetry.go`, `pkg/cmd/run/list/list.go`, `pkg/cmd/run/shared/shared.go`, `pkg/cmd/run/view/view.go`, `go.mod` | nothing: to see what a call does besides, what `gh run` would take, and which versions of the libraries are inside |
 
-**go-gh** ([cli/go-gh](https://github.com/cli/go-gh), MIT), at 2.16.1, and what changed up to 2.17.1: `pkg/jq/jq.go`, `pkg/asciisanitizer/sanitizer.go`, `pkg/auth/auth.go`, `pkg/api/{http_client,cache}.go`, `pkg/config/config.go`, `pkg/tableprinter/table.go`. Used in `src/jq_run.blood`, `src/json.blood`, `src/conf.blood`, `src/net.blood` and `src/checks.blood`.
+**go-gh** ([cli/go-gh](https://github.com/cli/go-gh), MIT), at 2.16.1, and what changed up to 2.17.1: `pkg/jq/jq.go`, `pkg/asciisanitizer/sanitizer.go`, `pkg/auth/auth.go`, `pkg/api/{http_client,cache,errors}.go`, `pkg/config/config.go`, `pkg/tableprinter/table.go`. Used in `src/jq_run.blood`, `src/json.blood`, `src/conf.blood`, `src/net.blood`, `src/trouble.blood` and `src/checks.blood`.
 
-**gojq** ([itchyny/gojq](https://github.com/itchyny/gojq), MIT), at 0.12.19 and 0.12.20: `builtin.jq`, `func.go`, `compare.go`, `operator.go`, `encoder.go`, `compiler.go`, `number.go`, parts of `execute.go`, the precedence table of `parser.go.y`, and `CHANGELOG.md`. Used in `src/jq_parse.blood`, `src/jq_run.blood`, `src/jq_regex.blood` and `src/json.blood`.
+**gojq** ([itchyny/gojq](https://github.com/itchyny/gojq), MIT), at 0.12.19 and 0.12.20: `builtin.jq`, `func.go`, `compare.go`, `operator.go`, `encoder.go`, `compiler.go`, `number.go`, `error.go`, `preview.go`, parts of `execute.go` and `lexer.go`, the precedence table and some rules of `parser.go.y`, and `CHANGELOG.md`. Used in `src/jq_parse.blood`, `src/jq_run.blood`, `src/jq_regex.blood` and `src/json.blood`.
 
 **Go** (BSD-3-Clause), at 1.23 and 1.27.1: `src/sort/{sort,slice,zsortfunc}.go`. The sort in `src/checks.blood` is a port: `gh pr checks` compares in a way that isn't a consistent order, so its output depends on the algorithm.
 

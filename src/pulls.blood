@@ -315,7 +315,7 @@ fn run_view(words: [str], s: Setup, issue: bool) -> Done needs { Wire, Exec, std
     let known: Vec<str> = [f.clone() for f in SHARED_FIELDS]
     if issue { for f in ISSUE_FIELDS { known.push(f.clone()) } } else { for f in PULL_FIELDS { known.push(f.clone()) } }
     let fields = json_fields(a, known)?
-    check_filter(a)?
+    check_filter(a, s)?
     let (repo, number) = read_target(a, issue)?
     let paged = false
     for f in fields { if listed(["comments", "reviews", "statusCheckRollup", "closingIssuesReferences", "closedByPullRequestsReferences"], f) { paged = true } }
@@ -323,12 +323,12 @@ fn run_view(words: [str], s: Setup, issue: bool) -> Done needs { Wire, Exec, std
     let hints = !issue && s.agent != "" && s.newer()
     if hints && !fields.contains("state") { id.push(" state") }
     let query: str = if issue {
-        "query($$o:String!,$$r:String!,$$n:Int!){repository(owner:$$o,name:$$r){it:issueOrPullRequest(number:$$n){__typename ...on Issue{${selection(fields, false)}$id}...on PullRequest{${selection(fields, true)}$id}}}}"
-    } else { "query($$o:String!,$$r:String!,$$n:Int!){repository(owner:$$o,name:$$r){it:pullRequest(number:$$n){${selection(fields, true)}$id}}}" }
+        "query($$o:String!,$$r:String!,$$n:Int!){repository(owner:$$o,name:$$r){hasIssuesEnabled issue:issueOrPullRequest(number:$$n){__typename ...on Issue{${selection(fields, false)}$id}...on PullRequest{${selection(fields, true)}$id}}}}"
+    } else { "query($$o:String!,$$r:String!,$$n:Int!){repository(owner:$$o,name:$$r){pullRequest(number:$$n){${selection(fields, true)}$id}}}" }
     let line = open_line(s, API)?
     defer close_line(move line)
-    let data = graphql(s, mut line, query, [pair("o", .Str(repo.owner.clone())), pair("r", .Str(repo.name.clone())), pair("n", .Int(number))])?
-    let it = at(at(data, "repository"), "it").to_owned()
+    let data = graphql(s, mut line, query, [pair("o", .Str(repo.owner.clone())), pair("r", .Str(repo.name.clone())), pair("n", .Int(number))], if issue { "${repo.owner}/${repo.name}" } else { "" })?
+    let it = at(at(data, "repository"), if issue { "issue" } else { "pullRequest" }).to_owned()
     if !(it is .Obj(_)) { fail Original {} }
     if paged { load_pages(s, mut line, mut it, fields)? }
     let done = print_export(export_item(it, fields, issue)?, a, s)?
@@ -373,7 +373,7 @@ fn load_pages(s: Setup, mut l: Line, mut it: J, fields: [str]) needs { Wire, Exe
             if m.field == "statusCheckRollup" { q.push("statusCheckRollup:commits(last:1){nodes{commit{statusCheckRollup{contexts(first:100,after:$after){${m.ask}}}}}}") } else { q.push(" ${m.field}(first:100,after:$after){${m.ask}}") }
         }
         q.push("}}}")
-        let data = graphql(s, mut l, q, [pair("id", .Str(id.clone()))])?
+        let data = graphql(s, mut l, q, [pair("id", .Str(id.clone()))], "")?
         let node = at(data, "node")
         let left: Vec<More> = []
         for m in todo {
@@ -461,7 +461,7 @@ fn run_pr_list(words: [str], s: Setup) -> Done needs { Wire, Exec } fails { Orig
     let known: Vec<str> = [f.clone() for f in SHARED_FIELDS]
     for f in PULL_FIELDS { known.push(f.clone()) }
     let fields = json_fields(a, known)?
-    check_filter(a)?
+    check_filter(a, s)?
     let repo = repo_flag(a)?
     let limit = read_number(a.last("limit") ?? "30")?
     let state = std.text.ascii_lower_str(a.last("state") ?? "open")
@@ -532,7 +532,7 @@ fn run_pr_list(words: [str], s: Setup) -> Done needs { Wire, Exec } fails { Orig
         let now = vars.clone()
         now.push(pair("limit", .Int(page)))
         if cursor is .Some(c) { now.push(pair("after", .Str(c))) }
-        let data = graphql(s, mut line, query, now)?
+        let data = graphql(s, mut line, query, now, "")?
         let list = if by_search { at(data, "search") } else { at(at(data, "repository"), "pullRequests") }
         let .Arr(ns) = at(list, "nodes") else { fail Original {} }
         for n in ns {

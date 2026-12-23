@@ -1,8 +1,16 @@
 /// Runs a parsed filter with gojq's rules. Outputs collect in `out`; a stop leaves the ones before it.
 namespace bh
 
-/// `Error` is a jq error, which `?` and `try` catch. `NotCovered` ends the whole attempt.
-@derive(Copy, Show) pub enum Stop { Error, NotCovered }
+/// `Error` is a jq error in gojq's words and `Raised` one that the filter made, which `?` and `try` catch.
+/// `NotCovered` ends the whole attempt; `sure` keeps it from happening after a request.
+pub enum Stop {
+    Error { why: str }
+    Raised { val: J }
+    NotCovered
+}
+
+/// What a filter printed, and the error that ended it.
+pub struct Ran { outs: Vec<J>, trouble: Option<str> }
 
 struct Bound { name: str, val: J }
 
@@ -11,12 +19,95 @@ struct Run { vars: Vec<Bound>, steps: u64 = 0, newer: bool }
 
 const MAX_STEPS: u64 = 3_000_000
 
-/// Every output of `e` for `input`, or the stop that ended it.
-pub fn run_jq(e: E, input: J, newer: bool) -> Vec<J> fails { Stop } {
+/// Every output of `e` for `input` up to the error that ended it.
+pub fn run_jq(e: E, input: J, newer: bool) -> Ran fails { Stop } {
     let r = Run { vars: [], newer }
     let out: Vec<J> = []
-    r.eval(e, input, mut out)?
-    out
+    let stop = try r.eval(e, input, mut out)
+    let .Err(k) = stop else { return Ran { outs: out, trouble: .None } }
+    match k {
+        .Error { why } => Ran { outs: out, trouble: .Some(why.clone()) }
+        .Raised { val } => Ran { outs: out, trouble: .Some("error: ${jq_text(val)}") }
+        .NotCovered => fail .NotCovered
+    }
+}
+
+/// The first 32 bytes of `v` as JSON, which is all that gojq's errors look at.
+fn peek_into(v: J, mut b: std.bytes.Bytes) {
+    if b.len() >= 32 { return }
+    match v {
+        .Arr(xs) => {
+            b.push_byte('[')
+            for i in 0..xs.len() {
+                if b.len() >= 32 { return }
+                if i > 0 { b.push_byte(',') }
+                peek_into(xs[i], mut b)
+            }
+            b.push_byte(']')
+        }
+        .Obj(ps) => {
+            b.push_byte('{')
+            for i in 0..ps.len() {
+                if b.len() >= 32 { return }
+                if i > 0 { b.push_byte(',') }
+                peek_into(J.Str(ps[i].key.clone()), mut b)
+                b.push_byte(':')
+                peek_into(ps[i].val, mut b)
+            }
+            b.push_byte('}')
+        }
+        .Str(t) => {
+            let d: [u8] = t
+            let n: u64 = if d.len() > 32 { 32 } else { d.len() }
+            while n < d.len() && d[n] & 0xC0 == 0x80 { n += 1 }
+            write_json(J.Str(t[0..n].clone()), .Jq, mut b)
+            // Text that was cut here is longer than what is kept, so its closing quote never shows.
+        }
+        other => write_json(other, .Jq, mut b)
+    }
+}
+
+/// gojq's `Preview`: at most 30 bytes, the rest as dots.
+fn preview(v: J) -> str {
+    let b = std.bytes.Bytes.new()
+    peek_into(v, mut b)
+    let d = b.view_of()
+    if d.len() <= 30 { return b.to_str() ?? "" }
+    let tail: str = match v {
+        .Str(_) => " ...\""
+        .Arr(_) => " ...]"
+        .Obj(_) => " ...}"
+        _ => " ..."
+    }
+    let n: u64 = if d.len() > 32 { 32 } else { d.len() }
+    // Whole characters come off the end. One that the limit of 32 bytes cut goes byte by byte.
+    while n > 30 - tail.len() {
+        let k = n - 1
+        while k > 0 && n - k < 4 && d[k] & 0xC0 == 0x80 { k -= 1 }
+        let size: u64 = if d[k] < 0x80 { 1 } else if d[k] < 0xE0 { 2 } else if d[k] < 0xF0 { 3 } else { 4 }
+        n = if d[k] & 0xC0 != 0x80 && k + size == n { k } else { n - 1 }
+    }
+    let kept = std.text.from_utf8_lossy(d[0..n])
+    kept.push(tail)
+    kept
+}
+
+fn shown(v: J) -> str { if v is .Null { "null" } else { "${kind_name(v)} (${preview(v)})" } }
+
+fn oops(why: str) -> Stop { .Error { why: why.clone() } }
+fn wrong(name: str, v: J) -> Stop { oops("$name cannot be applied to: ${shown(v)}") }
+fn wrong_with(name: str, a: J, v: J) -> Stop { oops("$name(${preview(a)}) cannot be applied to: ${shown(v)}") }
+fn wrong_pair(name: str, a: J, b: J) -> Stop { oops("cannot $name: ${shown(a)} and ${shown(b)}") }
+fn no_iterate(v: J) -> Stop { oops("cannot iterate over: ${shown(v)}") }
+fn no_object(v: J) -> Stop { oops("expected an object but got: ${shown(v)}") }
+fn no_array(v: J) -> Stop { oops("expected an array but got: ${shown(v)}") }
+
+fn same_stop(s: Stop) -> Stop {
+    match s {
+        .Error { why } => .Error { why: why.clone() }
+        .Raised { val } => .Raised { val: val.clone() }
+        .NotCovered => .NotCovered
+    }
 }
 
 fn truthy(v: J) -> bool {
@@ -182,7 +273,7 @@ fn add_pair(a: J, b: J) -> J fails { Stop } {
         _ => {}
     }
     if b is .Null { return a.clone() }
-    fail .Error
+    fail wrong_pair("add", a, b)
 }
 
 /// `sort_pairs` keeps the later of equal keys only if the sort is stable, so merge by hand.
@@ -229,23 +320,24 @@ fn arithmetic(op: Op, a: J, b: J) -> J fails { Stop } {
                     return .Arr(r)
                 }
             }
-            let x = as_num(a) ?? fail .Error
-            let y = as_num(b) ?? fail .Error
+            let x = as_num(a) ?? fail wrong_pair("subtract", a, b)
+            let y = as_num(b) ?? fail wrong_pair("subtract", a, b)
             return .Num(x - y)
         }
         .Mul => {
             if a is .Int(m) { if b is .Int(n) { return .Int(m.checked_mul(n) ?? fail .NotCovered) } }
-            // Repeating text and merging objects are left to the original.
-            if a is .Str(_) || b is .Str(_) || a is .Obj(_) { fail .NotCovered }
-            let x = as_num(a) ?? fail .Error
-            let y = as_num(b) ?? fail .Error
+            if a is .Str(s) { if as_num(b) is .Some(n) { return repeat_text(s, n)? } }
+            if b is .Str(s) { if as_num(a) is .Some(n) { return repeat_text(s, n)? } }
+            if a is .Obj(_) && b is .Obj(_) { return merge(a, b) }
+            let x = as_num(a) ?? fail wrong_pair("multiply", a, b)
+            let y = as_num(b) ?? fail wrong_pair("multiply", a, b)
             return .Num(x * y)
         }
         .Div => {
             if a is .Str(s) { if b is .Str(t) { return split_text(s, t) } }
-            let x = as_num(a) ?? fail .Error
-            let y = as_num(b) ?? fail .Error
-            if y == 0.0 { fail .Error }
+            let x = as_num(a) ?? fail wrong_pair("divide", a, b)
+            let y = as_num(b) ?? fail wrong_pair("divide", a, b)
+            if y == 0.0 { fail oops("cannot divide ${shown(a)} by: ${shown(b)}") }
             if a is .Int(m) {
                 if b is .Int(n) {
                     if n == -1 { return .Int(m.checked_mul(-1) ?? fail .NotCovered) }
@@ -255,16 +347,40 @@ fn arithmetic(op: Op, a: J, b: J) -> J fails { Stop } {
             return .Num(x / y)
         }
         .Mod => {
-            let x = as_num(a) ?? fail .Error
-            let y = as_num(b) ?? fail .Error
-            if x != x || y != y { fail .NotCovered }
-            let m = as_int(a) ?? fail .Error
-            let n = as_int(b) ?? fail .Error
-            if n == 0 { fail .Error }
+            let x = as_num(a) ?? fail wrong_pair("modulo", a, b)
+            let y = as_num(b) ?? fail wrong_pair("modulo", a, b)
+            if x != x || y != y { return .Num(std.f64.NAN) }
+            let m = float_or_int(a)
+            let n = float_or_int(b)
+            if n == 0 { fail oops("cannot modulo ${shown(a)} by: ${shown(b)}") }
             if n == -1 { return .Int(0) }
             return .Int(m % n)
         }
     }
+}
+
+fn float_or_int(v: J) -> i64 { as_int(v) ?? 0 }
+
+fn repeat_text(s: str, n: f64) -> J fails { Stop } {
+    if n < 0.0 || n != n { return .Null }
+    let c: u64 = if n > 2147483647.0 { 2_147_483_647 } else { n.to_u64() }
+    if s.len() * c >= 2_147_483_647 { fail oops("repeat string result too large: ${preview(J.Str(s.clone()))} * ${preview(J.Num(n))}") }
+    let out: str = ""
+    for _ in 0..c { out.push(s) }
+    .Str(out)
+}
+
+/// Objects inside objects are merged too; anything else of `b` wins.
+fn merge(a: J, b: J) -> J {
+    let .Obj(ps) = a else { return b.clone() }
+    let .Obj(qs) = b else { return b.clone() }
+    let out = ps.clone()
+    for q in qs {
+        let val = q.val.clone()
+        if q.val is .Obj(_) { if a.get(q.key) is .Some(old) { if old is .Obj(_) { val = merge(old, q.val) } } }
+        put_pair(mut out, Pair { key: q.key.clone(), val })
+    }
+    .Obj(out)
 }
 
 /// Go's `strings.Split`: an empty separator splits into scalars.
@@ -293,7 +409,7 @@ fn split_text(s: str, t: str) -> J {
     .Arr(out)
 }
 
-fn index_value(v: J, at: J) -> J fails { Stop } {
+fn index_value(v: J, at: J, newer: bool) -> J fails { Stop } {
     match at {
         .Str(k) => match v {
             .Null => .Null
@@ -301,10 +417,10 @@ fn index_value(v: J, at: J) -> J fails { Stop } {
                 if v.get(k) is .Some(x) { return x.to_owned() }
                 .Null
             }
-            _ => fail .Error
+            _ => fail no_object(v)
         }
         .Int(_) | .Num(_) => {
-            let i = as_int(at) ?? fail .Error
+            let i = float_or_int(at)
             match v {
                 .Null => .Null
                 .Arr(xs) => {
@@ -319,29 +435,61 @@ fn index_value(v: J, at: J) -> J fails { Stop } {
                     let (a, b) = scalar_span(s, k, k + 1)
                     .Str(s[a..b].clone())
                 }
-                _ => fail .Error
+                _ => fail no_array(v)
             }
         }
-        .Arr(_) | .Obj(_) => fail .NotCovered
-        _ => fail .Error
+        .Arr(ys) => match v {
+            .Null => .Null
+            .Arr(xs) => .Arr(places(xs, ys))
+            _ => fail no_array(v)
+        }
+        .Obj(_) => {
+            if v is .Null { return .Null }
+            let from = at.get("start") ?? fail oops("expected \"start\" and \"end\" for slicing but got: ${shown(at)}")
+            let to = at.get("end") ?? fail oops("expected \"start\" and \"end\" for slicing but got: ${shown(at)}")
+            slice_value(v, from, to, newer)?
+        }
+        _ => match v {
+            .Arr(_) => fail oops("expected a number for indexing an array but got: ${shown(at)}")
+            .Str(_) => fail oops("expected a number for indexing a string but got: ${shown(at)}")
+            _ => fail oops("expected a string for object key but got: ${shown(at)}")
+        }
     }
 }
 
+/// Where the elements `ys` stand in a row inside `xs`.
+fn places(xs: [J], ys: [J]) -> Vec<J> {
+    let out: Vec<J> = []
+    if ys.len() == 0 || ys.len() > xs.len() { return out }
+    for i in 0..xs.len() - ys.len() + 1 {
+        let hit = true
+        for k in 0..ys.len() {
+            if !same(xs[i + k], ys[k]) {
+                hit = false
+                break
+            }
+        }
+        if hit { out.push(.Int(i.to_i64())) }
+    }
+    out
+}
+
 fn slice_value(v: J, from: J, to: J, newer: bool) -> J fails { Stop } {
+    let what: str = if v is .Str(_) { "a string" } else { "an array" }
     let len: i64 = match v {
         .Null => { return .Null }
         .Arr(xs) => xs.len().to_i64()
         .Str(s) => count_scalars(s)
-        _ => fail .Error
+        _ => fail no_array(v)
     }
     let a: i64 = if from is .Null { 0 } else {
         let down: J = if from is .Num(x) && newer { .Num(x.floor()) } else { from.clone() }
-        clamp(as_int(down) ?? fail .Error, 0, len)
+        clamp(as_int(down) ?? fail oops("expected a number for indexing $what but got: ${shown(from)}"), 0, len)
     }
     let b: i64 = if to is .Null { len } else {
         // Just below zero means the end, not the start, since 0.12.20.
         let up: J = if to is .Num(x) { if newer && ((x > -1.0 && x < 0.0) || x != x) { .Int(std.i64.MAX) } else { .Num(x.ceil()) } } else { to.clone() }
-        clamp(as_int(up) ?? fail .Error, a, len)
+        clamp(as_int(up) ?? fail oops("expected a number for indexing $what but got: ${shown(to)}"), a, len)
     }
     match v {
         .Arr(xs) => .Arr([xs[i].clone() for i in a.to_u64()..b.to_u64()])
@@ -349,7 +497,7 @@ fn slice_value(v: J, from: J, to: J, newer: bool) -> J fails { Stop } {
             let (i, j) = scalar_span(s, a, b)
             .Str(s[i..j].clone())
         }
-        _ => fail .Error
+        _ => .Null
     }
 }
 
@@ -374,11 +522,11 @@ const CSV: [(u8, str); 2] = [('"', "\"\""), (0, "\\0")]
 const SHELL: [(u8, str); 2] = [('\'', "'\\''"), (0, "\\0")]
 const HTML: [(u8, str); 5] = [('<', "&lt;"), ('>', "&gt;"), ('&', "&amp;"), ('\'', "&apos;"), ('"', "&quot;")]
 
-fn join_row(xs: [J], sep: str, quote: str, table: [(u8, str)], nulls: bool, mut b: std.bytes.Bytes) fails { Stop } {
+fn join_row(how: str, xs: [J], sep: str, quote: str, table: [(u8, str)], nulls: bool, mut b: std.bytes.Bytes) fails { Stop } {
     for i in 0..xs.len() {
         if i > 0 { b.push_str(sep) }
         match xs[i] {
-            .Arr(_) | .Obj(_) => fail .Error
+            .Arr(_) | .Obj(_) => fail oops("@$how cannot format an array including: ${shown(xs[i])}")
             .Str(s) => {
                 b.push_str(quote)
                 replace_each(s, table, mut b)
@@ -397,10 +545,10 @@ fn format_value(how: str, v: J) -> str fails { Stop } {
     if how == "text" { return jq_text(v) }
     let b = std.bytes.Bytes.new()
     if how == "json" { write_json(v, .Jq, mut b) } else if how == "tsv" || how == "csv" {
-        let .Arr(xs) = v else { fail .Error }
-        if how == "tsv" { join_row(xs, "\t", "", TSV, false, mut b)? } else { join_row(xs, ",", "\"", CSV, false, mut b)? }
+        let .Arr(xs) = v else { fail wrong("@$how", v) }
+        if how == "tsv" { join_row(how, xs, "\t", "", TSV, false, mut b)? } else { join_row(how, xs, ",", "\"", CSV, false, mut b)? }
     } else if how == "sh" {
-        if v is .Arr(xs) { join_row(xs, " ", "'", SHELL, true, mut b)? } else { join_row([v.clone()], " ", "'", SHELL, true, mut b)? }
+        if v is .Arr(xs) { join_row(how, xs, " ", "'", SHELL, true, mut b)? } else { join_row(how, [v.clone()], " ", "'", SHELL, true, mut b)? }
     } else if how == "html" { replace_each(jq_text(v), HTML, mut b) } else if how == "uri" {
         let t = jq_text(v)
         let d: [u8] = t
@@ -453,11 +601,12 @@ fn base64_text(v: J) -> str fails { Stop } {
     b.to_str() ?? fail .NotCovered
 }
 
-fn members(v: J) -> Vec<J> fails { Stop } {
+/// What `.[]` gives, or `else_` for a value without members.
+fn members(v: J, else_: Stop) -> Vec<J> fails { Stop } {
     match v {
         .Arr(xs) => xs.clone()
         .Obj(ps) => [p.val.clone() for p in ps]
-        _ => fail .Error
+        _ => fail same_stop(else_)
     }
 }
 
@@ -540,7 +689,7 @@ fn contains_value(a: J, b: J) -> bool fails { Stop } {
     if a is .Null && b is .Null { return true }
     if a is .Bool(x) { if b is .Bool(y) { if x == y { return true } } }
     if as_num(a) is .Some(x) { if as_num(b) is .Some(y) { return x == y } }
-    fail .Error
+    fail wrong_with("contains", b, a)
 }
 
 fn space_scalar(c: u32) -> bool {
@@ -565,28 +714,61 @@ fn trim_text(s: str, left: bool, right: bool) -> str {
     s[a..b].clone()
 }
 
-fn text_of(v: J) -> str fails { Stop } {
-    let .Str(s) = v else { fail .Error }
+/// The text `v` is, or `else_`.
+fn text_of(v: J, else_: Stop) -> str fails { Stop } {
+    let .Str(s) = v else { fail same_stop(else_) }
     s.clone()
 }
 
+/// What gojq's lexer takes as a whole number: a sign, digits around a point, an exponent.
 fn number_text(s: str) -> bool {
-    // What gojq's lexer takes as a number, minus the spellings we'd rather not guess at.
     let d: [u8] = s
-    let i: u64 = if d.len() > 0 && d[0] == '-' { 1 } else { 0 }
+    let i: u64 = if d.len() > 0 && (d[0] == '-' || d[0] == '+') { 1 } else { 0 }
     let n: u64 = 0
     while digit(d, i) {
         i += 1
         n += 1
     }
-    n > 0 && n < 16 && i == d.len()
+    if i < d.len() && d[i] == '.' {
+        i += 1
+        if n == 0 && !digit(d, i) { return false }
+        while digit(d, i) {
+        i += 1
+        n += 1
+    }
+    }
+    if n == 0 { return false }
+    if i < d.len() && (d[i] == 'e' || d[i] == 'E') {
+        i += 1
+        if i < d.len() && (d[i] == '-' || d[i] == '+') { i += 1 }
+        if !digit(d, i) { return false }
+        while digit(d, i) { i += 1 }
+    }
+    i == d.len()
+}
+
+fn number_of(s: str) -> J fails { Stop } {
+    let n: Option<i64> = try std.num.parse_i64(s)
+    if n is .Some(k) { return .Int(k) }
+    let d: [u8] = s
+    let whole = true
+    for c in d { if c == '.' || c == 'e' || c == 'E' { whole = false } }
+    // Whole numbers past 64 bits keep all their digits in gojq.
+    if whole { fail .NotCovered }
+    .Num(std.num.parse_f64(s) ?? fail .NotCovered)
 }
 
 struct Keyed { key: J, val: J, at: u64 }
 
 /// Pairs each element with its key and orders them, equal keys in input order.
-fn Run.keyed(mut r: Run, v: J, f: E) -> Vec<Keyed> fails { Stop } {
-    let .Arr(xs) = v else { fail .Error }
+fn Run.keyed(mut r: Run, name: str, v: J, f: E) -> Vec<Keyed> fails { Stop } {
+    let .Arr(xs) = v else {
+        if !name.ends_with("_by") { fail wrong(name, v) }
+        // The keys are worked out first, so an error there comes first.
+        let keys: Vec<J> = []
+        for x in members(v, no_iterate(v))? { keys.push(.Arr(r.one_of(f, x)?)) }
+        fail wrong_with(name, .Arr(keys), v)
+    }
     let ks: Vec<Keyed> = Vec.with_capacity<Keyed>(xs.len())
     for i in 0..xs.len() {
         let key: Vec<J> = []
@@ -610,7 +792,7 @@ fn Run.one_of(mut r: Run, f: E, v: J) -> Vec<J> fails { Stop } {
 fn Run.first_of(mut r: Run, f: E, v: J) -> Vec<J> fails { Stop } {
     let out: Vec<J> = []
     let stop = try r.eval(f, v, mut out)
-    if stop is .Err(s) { if s is .NotCovered || out.len() == 0 { fail s } }
+    if stop is .Err(s) { if s is .NotCovered || out.len() == 0 { fail same_stop(s) } }
     out
 }
 
@@ -619,7 +801,7 @@ fn Run.first_of(mut r: Run, f: E, v: J) -> Vec<J> fails { Stop } {
 fn Run.some(mut r: Run, f: E, v: J) -> (Vec<J>, Option<Stop>) {
     let out: Vec<J> = []
     let stop = try r.eval(f, v, mut out)
-    if stop is .Err(s) { return (out, .Some(s)) }
+    if stop is .Err(s) { return (out, .Some(same_stop(s))) }
     (out, .None)
 }
 
@@ -634,12 +816,12 @@ fn Run.eval(mut r: Run, e: E, v: J, mut out: Vec<J>) fails { Stop } {
             .Obj(_) => {
                 if v.get(k) is .Some(x) { out.push(x.to_owned()) } else { out.push(.Null) }
             }
-            _ => fail .Error
+            _ => fail no_object(v)
         }
         .Each => match v {
             .Arr(xs) => { for x in xs { out.push(x.clone()) } }
             .Obj(ps) => { for p in ps { out.push(p.val.clone()) } }
-            _ => fail .Error
+            _ => fail no_iterate(v)
         }
         .Rec => walk_all(v, mut out)
         .Var(name) => {
@@ -660,18 +842,18 @@ fn Run.eval(mut r: Run, e: E, v: J, mut out: Vec<J>) fails { Stop } {
                 .Obj(_) => {
                     if v.get(k) is .Some(x) { r.eval(rest, x, mut out)? } else { r.eval(rest, .Null, mut out)? }
                 }
-                _ => fail .Error
+                _ => fail no_object(v)
             }
             .Each => match v {
                 .Arr(xs) => { for x in xs { r.eval(rest, x, mut out)? } }
                 .Obj(ps) => { for p in ps { r.eval(rest, p.val, mut out)? } }
-                _ => fail .Error
+                _ => fail no_iterate(v)
             }
             _ => {
                 let mid: Vec<J> = []
                 let stop = try r.eval(l, v, mut mid)
                 for x in mid { r.eval(rest, x, mut out)? }
-                if stop is .Err(s) { fail s }
+                if stop is .Err(s) { fail same_stop(s) }
             }
         }
         .Comma { l, r: rest } => {
@@ -684,10 +866,10 @@ fn Run.eval(mut r: Run, e: E, v: J, mut out: Vec<J>) fails { Stop } {
                 match n {
                     .Int(k) => out.push(.Int(k.checked_mul(-1) ?? fail .NotCovered))
                     .Num(f) => out.push(.Num(-f))
-                    _ => fail .Error
+                    _ => fail oops("cannot negate: ${shown(n)}")
                 }
             }
-            if stop1 is .Some(s) { fail s }
+            if stop1 is .Some(s) { fail same_stop(s) }
         }
         .Op { op, l, r: right } => {
             // The right side is the outer loop.
@@ -695,9 +877,9 @@ fn Run.eval(mut r: Run, e: E, v: J, mut out: Vec<J>) fails { Stop } {
             for b in bs {
                 let (as_, stop_a) = r.some(l, v)
                 for a in as_ { out.push(arithmetic(op, a, b)?) }
-                if stop_a is .Some(s) { fail s }
+                if stop_a is .Some(s) { fail same_stop(s) }
             }
-            if stop_b is .Some(s) { fail s }
+            if stop_b is .Some(s) { fail same_stop(s) }
         }
         .And { l, r: right } => {
             let (outs2, stop2) = r.some(l, v)
@@ -708,9 +890,9 @@ fn Run.eval(mut r: Run, e: E, v: J, mut out: Vec<J>) fails { Stop } {
                 }
                 let (outs3, stop3) = r.some(right, v)
                 for b in outs3 { out.push(.Bool(truthy(b))) }
-                if stop3 is .Some(s) { fail s }
+                if stop3 is .Some(s) { fail same_stop(s) }
             }
-            if stop2 is .Some(s) { fail s }
+            if stop2 is .Some(s) { fail same_stop(s) }
         }
         .Or { l, r: right } => {
             let (outs4, stop4) = r.some(l, v)
@@ -721,9 +903,9 @@ fn Run.eval(mut r: Run, e: E, v: J, mut out: Vec<J>) fails { Stop } {
                 }
                 let (outs5, stop5) = r.some(right, v)
                 for b in outs5 { out.push(.Bool(truthy(b))) }
-                if stop5 is .Some(s) { fail s }
+                if stop5 is .Some(s) { fail same_stop(s) }
             }
-            if stop4 is .Some(s) { fail s }
+            if stop4 is .Some(s) { fail same_stop(s) }
         }
         .Alt { l, r: right } => {
             let xs: Vec<J> = []
@@ -736,7 +918,7 @@ fn Run.eval(mut r: Run, e: E, v: J, mut out: Vec<J>) fails { Stop } {
                 }
             }
             // Unlike jq, gojq lets an error on the left through.
-            if stop is .Err(s) { fail s }
+            if stop is .Err(s) { fail same_stop(s) }
             if !any { r.eval(right, v, mut out)? }
         }
         .List(inner) => {
@@ -750,14 +932,18 @@ fn Run.eval(mut r: Run, e: E, v: J, mut out: Vec<J>) fails { Stop } {
             for c in outs6 {
                 if truthy(c) { r.eval(yes, v, mut out)? } else if no is .Some(n) { r.eval(n, v, mut out)? } else { out.push(v.clone()) }
             }
-            if stop6 is .Some(s) { fail s }
+            if stop6 is .Some(s) { fail same_stop(s) }
         }
         .Try { body, handler } => {
             let stop = try r.eval(body, v, mut out)
             if stop is .Err(s) {
-                if s is .NotCovered { fail s }
-                // The handler's input is the message, and those are the original's to word.
-                if handler is .Some(h) { r.handle(h, mut out)? }
+                if s is .NotCovered { fail same_stop(s) }
+                let input: J = match s {
+                    .Error { why } => .Str(why.clone())
+                    .Raised { val } => val.clone()
+                    .NotCovered => .Null
+                }
+                if handler is .Some(h) { r.eval(h, input, mut out)? }
             }
         }
         .As { from, name, body } => {
@@ -766,12 +952,12 @@ fn Run.eval(mut r: Run, e: E, v: J, mut out: Vec<J>) fails { Stop } {
                 r.vars.push(Bound { name: name.clone(), val: x.clone() })
                 let stop = try r.eval(body, v, mut out)
                 let _ = r.vars.pop() ?? fail .NotCovered
-                if stop is .Err(s) { fail s }
+                if stop is .Err(s) { fail same_stop(s) }
             }
-            if stop7 is .Some(s) { fail s }
+            if stop7 is .Some(s) { fail same_stop(s) }
         }
         .Reduce { from, name, start, step } => {
-            let items = r.one_of(from, v)?
+            let (items, stop_from) = r.some(from, v)
             let (outs8, stop8) = r.some(start, v)
             for s in outs8 {
                 let acc = s.clone()
@@ -780,21 +966,22 @@ fn Run.eval(mut r: Run, e: E, v: J, mut out: Vec<J>) fails { Stop } {
                     let next: Vec<J> = []
                     let stop = try r.eval(step, acc, mut next)
                     let _ = r.vars.pop() ?? fail .NotCovered
-                    if stop is .Err(k) { fail k }
+                    if stop is .Err(k) { fail same_stop(k) }
                     if next.len() > 0 { acc = next.pop() ?? fail .NotCovered }
                 }
+                if stop_from is .Some(k) { fail same_stop(k) }
                 out.push(acc)
             }
-            if stop8 is .Some(s) { fail s }
+            if stop8 is .Some(s) { fail same_stop(s) }
         }
         .Index { of, at } => {
             let (bases, stop_of) = r.some(of, v)
             for b in bases {
                 let (outs9, stop9) = r.some(at, v)
-                for i in outs9 { out.push(index_value(b, i)?) }
-                if stop9 is .Some(s) { fail s }
+                for i in outs9 { out.push(index_value(b, i, r.newer)?) }
+                if stop9 is .Some(s) { fail same_stop(s) }
             }
-            if stop_of is .Some(s) { fail s }
+            if stop_of is .Some(s) { fail same_stop(s) }
         }
         .Slice { of, from, to } => {
             let (bases, stop_of) = r.some(of, v)
@@ -805,23 +992,12 @@ fn Run.eval(mut r: Run, e: E, v: J, mut out: Vec<J>) fails { Stop } {
                     for f in froms { out.push(slice_value(b, f, t, r.newer)?) }
                 }
             }
-            if stop_of is .Some(s) { fail s }
+            if stop_of is .Some(s) { fail same_stop(s) }
         }
         .Format(how) => out.push(.Str(format_value(how, v)?))
         .Text { how: _, parts } => r.text(parts, parts.len(), "", v, mut out)?
         .Call { name, args } => r.call(name, args, v, mut out)?
     }
-}
-
-/// A handler that ignores its input can run; one that looks at it needs the message.
-fn Run.handle(mut r: Run, h: E, mut out: Vec<J>) fails { Stop } {
-    match h {
-        .Lit(x) => out.push(x.clone())
-        .List(inner) => { if inner is .None { out.push(.Arr([])) } else { fail .NotCovered } }
-        .Call { name, args } => { if !(name == "empty" && args.len() == 0) { fail .NotCovered } }
-        _ => fail .NotCovered
-    }
-    let _ = r.steps
 }
 
 /// Joins `parts`, the last hole varying slowest.
@@ -832,11 +1008,11 @@ fn Run.text(mut r: Run, parts: [E], n: u64, tail: str, v: J, mut out: Vec<J>) fa
     }
     let (xs, stop) = r.some(parts[n - 1], v)
     for x in xs {
-        let s = text_of(x)?
+        let s = jq_text(x)
         s.push(tail)
         r.text(parts, n - 1, s, v, mut out)?
     }
-    if stop is .Some(k) { fail k }
+    if stop is .Some(k) { fail same_stop(k) }
 }
 
 /// Every object `entries` can make, the first entry varying slowest.
@@ -847,16 +1023,16 @@ fn Run.build(mut r: Run, entries: [Entry], i: u64, done: Vec<Pair>, v: J, mut ou
     }
     let (outs10, stop10) = r.some(entries[i].key, v)
     for k in outs10 {
-        let key = text_of(k)?
+        let key = text_of(k, oops("expected a string for object key but got: ${shown(k)}"))?
         let (outs11, stop11) = r.some(entries[i].val, v)
         for x in outs11 {
             let next = done.clone()
             put_pair(mut next, Pair { key: key.clone(), val: x.clone() })
             r.build(entries, i + 1, next, v, mut out)?
         }
-        if stop11 is .Some(s) { fail s }
+        if stop11 is .Some(s) { fail same_stop(s) }
     }
-    if stop10 is .Some(s) { fail s }
+    if stop10 is .Some(s) { fail same_stop(s) }
 }
 
 fn Run.any_all(mut r: Run, want: bool, xs: [J], f: Option<view E>) -> bool fails { Stop } {
@@ -866,7 +1042,7 @@ fn Run.any_all(mut r: Run, want: bool, xs: [J], f: Option<view E>) -> bool fails
             let ys: Vec<J> = []
             let stop = try r.eval(g, x, mut ys)
             for y in ys { if truthy(y) == want { return want } }
-            if stop is .Err(s) { fail s }
+            if stop is .Err(s) { fail same_stop(s) }
         } else if truthy(x) == want { return want }
     }
     !want
@@ -880,7 +1056,7 @@ fn Run.call(mut r: Run, name: str, args: [E], v: J, mut out: Vec<J>) fails { Sto
         if name == "any" || name == "all" {
             let (xs, stop) = r.some(f, v)
             let hit = r.any_all(name == "any", xs, .Some(args[1]))?
-            if hit != (name == "any") { if stop is .Some(k) { fail k } }
+            if hit != (name == "any") { if stop is .Some(k) { fail same_stop(k) } }
             out.push(.Bool(hit))
             return
         }
@@ -888,7 +1064,7 @@ fn Run.call(mut r: Run, name: str, args: [E], v: J, mut out: Vec<J>) fails { Sto
             let (outs12, stop12) = r.some(f, v)
             for n in outs12 {
                 let k = as_int(n) ?? fail .NotCovered
-                if k < 0 { fail .Error }
+                if k < 0 { fail .Raised { val: .Str("limit doesn't support negative count") } }
                 if k == 0 { continue }
                 let xs: Vec<J> = []
                 let stop = try r.eval(args[1], v, mut xs)
@@ -898,9 +1074,9 @@ fn Run.call(mut r: Run, name: str, args: [E], v: J, mut out: Vec<J>) fails { Sto
                     out.push(x)
                     took += 1
                 }
-                if stop is .Err(s) { if s is .NotCovered || took < k { fail s } }
+                if stop is .Err(s) { if s is .NotCovered || took < k { fail same_stop(s) } }
             }
-            if stop12 is .Some(s) { fail s }
+            if stop12 is .Some(s) { fail same_stop(s) }
             return
         }
         if name == "range" {
@@ -908,9 +1084,9 @@ fn Run.call(mut r: Run, name: str, args: [E], v: J, mut out: Vec<J>) fails { Sto
             for b in outs13 {
                 let (outs14, stop14) = r.some(f, v)
                 for a in outs14 { r.range(a, b, mut out)? }
-                if stop14 is .Some(s) { fail s }
+                if stop14 is .Some(s) { fail same_stop(s) }
             }
-            if stop13 is .Some(s) { fail s }
+            if stop13 is .Some(s) { fail same_stop(s) }
             return
         }
         fail .NotCovered
@@ -918,7 +1094,7 @@ fn Run.call(mut r: Run, name: str, args: [E], v: J, mut out: Vec<J>) fails { Sto
     if name == "select" {
         let (outs15, stop15) = r.some(f, v)
         for c in outs15 { if truthy(c) { out.push(v.clone()) } }
-        if stop15 is .Some(s) { fail s }
+        if stop15 is .Some(s) { fail same_stop(s) }
         return
     }
     if name == "map" {
@@ -926,7 +1102,7 @@ fn Run.call(mut r: Run, name: str, args: [E], v: J, mut out: Vec<J>) fails { Sto
         match v {
             .Arr(ys) => { for y in ys { r.eval(f, y, mut xs)? } }
             .Obj(ps) => { for p in ps { r.eval(f, p.val, mut xs)? } }
-            _ => fail .Error
+            _ => fail no_iterate(v)
         }
         out.push(.Arr(xs))
         return
@@ -949,7 +1125,7 @@ fn Run.call(mut r: Run, name: str, args: [E], v: J, mut out: Vec<J>) fails { Sto
                 }
                 out.push(.Obj(xs))
             }
-            _ => fail .Error
+            _ => fail no_iterate(v)
         }
         return
     }
@@ -961,11 +1137,11 @@ fn Run.call(mut r: Run, name: str, args: [E], v: J, mut out: Vec<J>) fails { Sto
         return
     }
     if name == "sort_by" {
-        out.push(.Arr([k.val.clone() for k in r.keyed(v, f)?]))
+        out.push(.Arr([k.val.clone() for k in r.keyed(name, v, f)?]))
         return
     }
     if name == "group_by" || name == "unique_by" {
-        let ks = r.keyed(v, f)?
+        let ks = r.keyed(name, v, f)?
         let groups: Vec<J> = []
         let at: u64 = 0
         while at < ks.len() {
@@ -978,7 +1154,7 @@ fn Run.call(mut r: Run, name: str, args: [E], v: J, mut out: Vec<J>) fails { Sto
         return
     }
     if name == "min_by" || name == "max_by" {
-        let ks = r.keyed(v, f)?
+        let ks = r.keyed(name, v, f)?
         if ks.len() == 0 {
             out.push(.Null)
             return
@@ -988,7 +1164,7 @@ fn Run.call(mut r: Run, name: str, args: [E], v: J, mut out: Vec<J>) fails { Sto
         return
     }
     if name == "any" || name == "all" {
-        let xs = members(v)?
+        let xs = members(v, no_iterate(v))?
         out.push(.Bool(r.any_all(name == "any", xs, .Some(f))?))
         return
     }
@@ -1000,7 +1176,7 @@ fn Run.call(mut r: Run, name: str, args: [E], v: J, mut out: Vec<J>) fails { Sto
     if name == "first" || name == "last" || name == "isempty" {
         let xs: Vec<J> = []
         let stop = try r.eval(f, v, mut xs)
-        if stop is .Err(s) { if s is .NotCovered || name == "last" || xs.len() == 0 { fail s } }
+        if stop is .Err(s) { if s is .NotCovered || name == "last" || xs.len() == 0 { fail same_stop(s) } }
         if name == "isempty" { out.push(.Bool(xs.len() == 0)) } else if xs.len() > 0 { out.push(xs[if name == "first" { 0 } else { xs.len() - 1 }].clone()) }
         return
     }
@@ -1008,29 +1184,26 @@ fn Run.call(mut r: Run, name: str, args: [E], v: J, mut out: Vec<J>) fails { Sto
     // The rest take a value: one answer for each value the argument has.
     let (outs16, stop16) = r.some(f, v)
     for a in outs16 { r.call1(name, a, v, mut out)? }
-    if stop16 is .Some(s) { fail s }
+    if stop16 is .Some(s) { fail same_stop(s) }
 }
 
 fn Run.range(mut r: Run, a: J, b: J, mut out: Vec<J>) fails { Stop } {
-    let .Int(i) = a else { fail .NotCovered }
-    let n = i
-    let end: i64 = match b {
-        .Int(k) => k
-        _ => fail .NotCovered
-    }
-    while n < end {
+    if as_num(a) is .None { fail wrong("range", a) }
+    if as_num(b) is .None { fail wrong("range", b) }
+    let n = a.clone()
+    while order(n, b) is .Less {
         r.steps += 1
         if r.steps > MAX_STEPS { fail .NotCovered }
-        out.push(.Int(n))
-        n += 1
+        out.push(n.clone())
+        n = add_pair(n, .Int(1))?
     }
 }
 
 fn Run.call1(mut r: Run, name: str, a: J, v: J, mut out: Vec<J>) fails { Stop } {
     if name == "range" { return r.range(.Int(0), a, mut out)? }
-    if name == "error" { fail .Error }
+    if name == "error" { fail .Raised { val: a.clone() } }
     if name == "nth" {
-        out.push(index_value(v, a)?)
+        out.push(index_value(v, a, r.newer)?)
         return
     }
     if name == "has" || name == "in" {
@@ -1038,14 +1211,11 @@ fn Run.call1(mut r: Run, name: str, a: J, v: J, mut out: Vec<J>) fails { Stop } 
         let yes: bool = match box {
             .Null => false
             .Arr(xs) => {
-                let i = as_int(key) ?? fail .Error
+                let i = as_int(key) ?? fail wrong_with("has", key, box)
                 i >= 0 && i < xs.len().to_i64()
             }
-            .Obj(_) => {
-                let k = text_of(key)?
-                box.get(k) is .Some(_)
-            }
-            _ => fail .Error
+            .Obj(_) => box.get(text_of(key, wrong_with("has", key, box))?) is .Some(_)
+            _ => fail wrong_with("has", key, box)
         }
         out.push(.Bool(yes))
         return
@@ -1059,19 +1229,25 @@ fn Run.call1(mut r: Run, name: str, a: J, v: J, mut out: Vec<J>) fails { Stop } 
         return
     }
     if name == "join" {
-        let xs = members(v)?
-        if xs.len() == 0 {
-            out.push(.Str(""))
+        let xs = members(v, wrong_with("join", a, v))?
+        let plain = a is .Str(_)
+        for x in xs { if x is .Arr(_) || x is .Obj(_) { plain = false } }
+        if !plain {
+            // An error names what was joined so far, so it is added up the way gojq does it.
+            let all: J = .Str("")
+            for i in 0..xs.len() {
+                if i > 0 { all = add_pair(all, a)? }
+                all = add_pair(all, if xs[i] is .Bool(_) || xs[i] is .Num(_) || xs[i] is .Int(_) { J.Str(jq_text(xs[i])) } else { xs[i].clone() })?
+            }
+            out.push(all)
             return
         }
-        let sep = if xs.len() > 1 || a is .Str(_) { text_or_null(a)? } else { fail .NotCovered }
         let s: str = ""
+        let sep = jq_text(a)
         for i in 0..xs.len() {
             if i > 0 { s.push(sep) }
             match xs[i] {
                 .Null => {}
-                .Arr(_) | .Obj(_) => fail .Error
-                .Str(t) => s.push(t)
                 other => s.push(jq_text(other))
             }
         }
@@ -1079,26 +1255,28 @@ fn Run.call1(mut r: Run, name: str, a: J, v: J, mut out: Vec<J>) fails { Stop } 
         return
     }
     if name == "flatten" {
-        let xs = members(v)?
-        let depth = as_num(a) ?? fail .Error
-        if depth < 0.0 || depth != depth { fail .Error }
+        let xs = members(v, wrong("flatten", v))?
+        let depth = as_num(a) ?? fail wrong("flatten", a)
+        if depth < 0.0 || depth != depth { fail oops("flatten depth should not be negative: ${preview(a)}") }
         let ys: Vec<J> = []
         flatten_into(xs, depth, mut ys)
         out.push(.Arr(ys))
         return
     }
     if name == "index" || name == "rindex" || name == "indices" {
-        let .Str(s) = v else {
-            if v is .Null {
-                out.push(.Null)
-                return
-            }
-            fail .NotCovered
-        }
-        let t = text_of(a)?
-        if t.len() == 0 {
-            if name == "indices" { fail .NotCovered }
+        if v is .Null {
             out.push(.Null)
+            return
+        }
+        if v is .Arr(xs) {
+            let hits = if a is .Arr(ys) { places(xs, ys) } else { places(xs, [a.clone()]) }
+            if name == "indices" { out.push(.Arr(hits)) } else if hits.len() == 0 { out.push(.Null) } else { out.push(hits[if name == "index" { 0 } else { hits.len() - 1 }].clone()) }
+            return
+        }
+        let s = text_of(v, wrong_with(name, a, v))?
+        let t = text_of(a, wrong_with(name, a, v))?
+        if t.len() == 0 {
+            out.push(if name == "indices" { J.Arr([]) } else { J.Null })
             return
         }
         let d: [u8] = s
@@ -1113,40 +1291,30 @@ fn Run.call1(mut r: Run, name: str, a: J, v: J, mut out: Vec<J>) fails { Stop } 
         if name == "indices" { out.push(.Arr(hits)) } else if hits.len() == 0 { out.push(.Null) } else { out.push(hits[if name == "index" { 0 } else { hits.len() - 1 }].clone()) }
         return
     }
-    let s = text_of(v)?
-    let t = text_of(a)?
+    let old_split = name == "split" && !r.newer
+    let s = text_of(v, if old_split { wrong("split", v) } else { wrong_with(name, a, v) })?
+    let t = text_of(a, if old_split { wrong("split", a) } else { wrong_with(name, a, v) })?
     if name == "startswith" { out.push(.Bool(s.starts_with(t))) } else if name == "endswith" { out.push(.Bool(s.ends_with(t))) } else if name == "ltrimstr" { out.push(.Str(if s.starts_with(t) { s[t.len()..s.len()].clone() } else { s })) } else if name == "rtrimstr" { out.push(.Str(if s.ends_with(t) { s[0..s.len() - t.len()].clone() } else { s })) } else if name == "split" { out.push(if s.len() == 0 && t.len() > 0 && !r.newer { J.Arr([J.Str("")]) } else { split_text(s, t) }) } else { fail .NotCovered }
-}
-
-fn text_or_null(v: J) -> str fails { Stop } {
-    match v {
-        .Str(s) => s.clone()
-        _ => fail .NotCovered
-    }
 }
 
 fn entries_of(v: J) -> Vec<J> fails { Stop } {
     match v {
         .Obj(ps) => [J.Obj([Pair { key: "key", val: .Str(p.key.clone()) }, Pair { key: "value", val: p.val.clone() }]) for p in ps]
         .Arr(xs) => [J.Obj([Pair { key: "key", val: .Int(i.to_i64()) }, Pair { key: "value", val: xs[i].clone() }]) for i in 0..xs.len()]
-        _ => fail .Error
+        _ => fail wrong("keys", v)
     }
 }
 
 fn object_from(xs: [J]) -> J fails { Stop } {
     let ps: Vec<Pair> = []
     for x in xs {
-        let .Obj(_) = x else { fail .NotCovered }
-        let key: Option<str> = .None
+        // `.key // .Key // .name // .Name`: the last one counts even when it is null or false.
+        let key: J = .Null
         for k in ["key", "Key", "name", "Name"] {
-            if x.get(k) is .Some(y) {
-                if truthy(y) {
-                    if y is .Str(s) { key = .Some(s.clone()) } else { fail .NotCovered }
-                    break
-                }
-            }
+            key = index_value(x, .Str(k.clone()), false)?
+            if truthy(key) { break }
         }
-        let .Some(name) = key else { fail .NotCovered }
+        let name = text_of(key, oops("expected a string for object key but got: ${shown(key)}"))?
         let val: J = if x.get("value") is .Some(y) { y.to_owned() } else if x.get("Value") is .Some(y) { y.to_owned() } else { .Null }
         put_pair(mut ps, Pair { key: name, val })
     }
@@ -1166,7 +1334,7 @@ fn kind_name(v: J) -> str {
 
 fn Run.call0(mut r: Run, name: str, v: J, mut out: Vec<J>) fails { Stop } {
     if name == "empty" { return }
-    if name == "error" { fail .Error }
+    if name == "error" { fail .Raised { val: v.clone() } }
     if name == "not" {
         out.push(.Bool(!truthy(v)))
         return
@@ -1179,19 +1347,19 @@ fn Run.call0(mut r: Run, name: str, v: J, mut out: Vec<J>) fails { Stop } {
             .Obj(ps) => out.push(.Int(ps.len().to_i64()))
             .Num(x) => out.push(.Num(if x < 0.0 { 0.0 - x } else { x }))
             .Int(n) => out.push(.Int(if n < 0 { n.checked_mul(-1) ?? fail .NotCovered } else { n }))
-            _ => fail .Error
+            _ => fail wrong(name, v)
         }
         return
     }
     if name == "utf8bytelength" {
-        out.push(.Int(text_of(v)?.len().to_i64()))
+        out.push(.Int(text_of(v, wrong(name, v))?.len().to_i64()))
         return
     }
     if name == "keys" {
         match v {
             .Arr(xs) => out.push(.Arr([J.Int(i.to_i64()) for i in 0..xs.len()]))
             .Obj(ps) => out.push(.Arr([J.Str(p.key.clone()) for p in ps]))
-            _ => fail .Error
+            _ => fail wrong(name, v)
         }
         return
     }
@@ -1209,7 +1377,7 @@ fn Run.call0(mut r: Run, name: str, v: J, mut out: Vec<J>) fails { Stop } {
     }
     if name == "fromjson" {
         // Numbers keep their spelling there, so take only text without any.
-        let t = text_of(v)?
+        let t = text_of(v, wrong(name, v))?
         let j = parse_json(t, true) ?? fail .NotCovered
         if has_number(j) { fail .NotCovered }
         out.push(j)
@@ -1219,25 +1387,25 @@ fn Run.call0(mut r: Run, name: str, v: J, mut out: Vec<J>) fails { Stop } {
         match v {
             .Num(_) | .Int(_) => out.push(v.clone())
             .Str(s) => {
-                if !number_text(s) { fail .NotCovered }
-                out.push(.Int(std.num.parse_i64(s) ?? fail .NotCovered))
+                if !number_text(s) { fail oops("tonumber cannot be applied to ${preview(v)}: invalid number") }
+                out.push(number_of(s)?)
             }
-            _ => fail .Error
+            _ => fail wrong(name, v)
         }
         return
     }
     if name == "add" {
-        let xs = members(v)?
+        let xs = members(v, wrong("add", v))?
         out.push(add_all(xs)?)
         return
     }
     if name == "any" || name == "all" {
-        let xs = members(v)?
+        let xs = members(v, no_iterate(v))?
         out.push(.Bool(r.any_all(name == "any", xs, .None)?))
         return
     }
     if name == "first" || name == "last" {
-        out.push(index_value(v, .Int(if name == "first" { 0 } else { -1 }))?)
+        out.push(index_value(v, .Int(if name == "first" { 0 } else { -1 }), r.newer)?)
         return
     }
     if name == "to_entries" {
@@ -1245,12 +1413,12 @@ fn Run.call0(mut r: Run, name: str, v: J, mut out: Vec<J>) fails { Stop } {
         return
     }
     if name == "from_entries" {
-        let xs = members(v)?
+        let xs = members(v, no_iterate(v))?
         out.push(object_from(xs)?)
         return
     }
     if name == "sort" || name == "unique" || name == "min" || name == "max" {
-        let ks = r.keyed(v, .Id)?
+        let ks = r.keyed(name, v, .Id)?
         if name == "sort" { out.push(.Arr([k.val.clone() for k in ks])) } else if name == "unique" {
             let xs: Vec<J> = []
             for i in 0..ks.len() { if i == 0 || !same(ks[i - 1].key, ks[i].key) { xs.push(ks[i].val.clone()) } }
@@ -1259,19 +1427,19 @@ fn Run.call0(mut r: Run, name: str, v: J, mut out: Vec<J>) fails { Stop } {
         return
     }
     if name == "reverse" {
-        let .Arr(xs) = v else { fail .Error }
+        let .Arr(xs) = v else { fail wrong(name, v) }
         out.push(.Arr([xs[xs.len() - 1 - i].clone() for i in 0..xs.len()]))
         return
     }
     if name == "flatten" {
-        let xs = members(v)?
+        let xs = members(v, wrong(name, v))?
         let ys: Vec<J> = []
         flatten_into(xs, -1.0, mut ys)
         out.push(.Arr(ys))
         return
     }
     if name == "ascii_downcase" || name == "ascii_upcase" {
-        let s = text_of(v)?
+        let s = text_of(v, wrong(name, v))?
         let b = std.bytes.Bytes.new()
         let d: [u8] = s
         for c in d { b.push_byte(if name == "ascii_downcase" && c >= 'A' && c <= 'Z' { c + 32 } else if name == "ascii_upcase" && c >= 'a' && c <= 'z' { c - 32 } else { c }) }
@@ -1279,14 +1447,14 @@ fn Run.call0(mut r: Run, name: str, v: J, mut out: Vec<J>) fails { Stop } {
         return
     }
     if name == "trim" || name == "ltrim" || name == "rtrim" {
-        out.push(.Str(trim_text(text_of(v)?, name != "rtrim", name != "ltrim")))
+        out.push(.Str(trim_text(text_of(v, wrong(name, v))?, name != "rtrim", name != "ltrim")))
         return
     }
     if name == "floor" || name == "ceil" {
         match v {
             .Int(n) => out.push(.Num(n.to_f64()))
             .Num(x) => out.push(.Num(if name == "floor" { x.floor() } else { x.ceil() }))
-            _ => fail .Error
+            _ => fail wrong(name, v)
         }
         return
     }

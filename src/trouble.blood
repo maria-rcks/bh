@@ -1,0 +1,316 @@
+/// The words gh ends a call with when GitHub's answer is an error or can't be read. Said here instead of
+/// by the original, because that would ask GitHub a second time.
+namespace bh
+
+/// go-gh's text for a reply that isn't a success, and the advice gh prints below it.
+fn http_trouble(s: Setup, r: Reply, path: str) -> str fails { Original } {
+    let message: str = r.line.clone()
+    if r.is_json() {
+        let clean = sanitize(copy_of(r.body.view_of()))
+        if clean.cut { fail Original {} }
+        message = ""
+        if (try parse_json(clean.text, false)) is .Ok(v) { message = reply_messages(v)? }
+    }
+    let at = "https://$API$path"
+    let first = message.clone()
+    let rest: str = ""
+    if (try message.find("\n")) is .Ok(i) {
+        first = message[0..i].clone()
+        rest = message[i..message.len()].clone()
+    }
+    let text = if message == "" { "HTTP ${r.status} ($at)\n" } else { "HTTP ${r.status}: $first ($at)$rest\n" }
+    if r.status == 401 { return "${text}Try authenticating with:  gh auth ${if s.renewable { "refresh" } else { "login" }} -h github.com\n" }
+    let sso = sso_note(r)
+    if sso != "" { return "$text$sso" }
+    if missing_scope(r) is .Some(w) { return "$text${scope_note(w)}\n" }
+    text
+}
+
+/// The message of an error reply and those of its `errors`, one on a line.
+fn reply_messages(v: J) -> str fails { Original } {
+    let .Obj(_) = v else { return "" }
+    let lines: Vec<str> = []
+    match (v.get("message") ?? J.Null) {
+        .Str(m) => { if m != "" { lines.push(m.clone()) } }
+        .Null => {}
+        _ => return ""
+    }
+    match (v.get("errors") ?? J.Null) {
+        .Null => {}
+        .Arr(es) => for e in es {
+            match e {
+                .Str(m) => lines.push(m.clone())
+                .Obj(_) => {
+                    let code = text_in(e, "code")?
+                    let own = text_in(e, "message")?
+                    if code != "" && code != "custom" {
+                        let word = if code == "missing" || code == "missing_field" { "is missing" } else if code == "invalid" || code == "unprocessable" { "is invalid" } else if code == "already_exists" { "already exists" } else { code }
+                        own = "${text_in(e, "resource")?}.${text_in(e, "field")?} $word"
+                    }
+                    if own != "" { lines.push(own) }
+                }
+                _ => {}
+            }
+        }
+        _ => return ""
+    }
+    std.text.join(lines, "\n")
+}
+
+fn text_in(v: J, key: str) -> str fails { Original } {
+    match (v.get(key) ?? J.Null) {
+        .Str(t) => t.clone()
+        .Null => ""
+        _ => fail Original {}
+    }
+}
+
+/// `GraphQL: message (path), message`.
+fn graphql_trouble(es: [J], v: J, issues_of: str) -> str fails { Original } {
+    let parts: Vec<str> = []
+    let gone = true
+    for e in es {
+        let .Obj(_) = e else { fail Original {} }
+        let path: str = ""
+        if e.get("path") is .Some(.Arr(ps)) {
+            for i in 0..ps.len() {
+                if i > 0 { path.push(".") }
+                match ps[i] {
+                    .Str(t) => path.push(t)
+                    .Num(x) => path.push(std.text.fmt_f64_fixed_ties_even(x, 0))
+                    _ => fail Original {}
+                }
+            }
+        }
+        if text_in(e, "type")? != "NOT_FOUND" || path != "repository.issue" { gone = false }
+        let m = text_in(e, "message")?
+        parts.push(if path == "" { m } else { "$m ($path)" })
+    }
+    if gone && issues_of != "" {
+        let has = if v.get("data") is .Some(data) { if data.get("repository") is .Some(repo) { repo.get("hasIssuesEnabled") is .Some(.Bool(true)) } else { false } } else { false }
+        if !has { return "the '$issues_of' repository has disabled issues" }
+    }
+    "GraphQL: ${std.text.join(parts, ", ")}"
+}
+
+/// Where to allow the token for an organization, when GitHub names a place. `gh api` never says it.
+fn sso_note(r: Reply) -> str {
+    let .Some(h) = r.header("x-github-sso") else { return "" }
+    // `\\burl=([^;]+)`
+    let d: [u8] = h
+    let at: u64 = 0
+    loop {
+        let hit = std.bytes.find(d, at, d.len(), "url=")
+        if hit >= d.len() { return "" }
+        at = hit + 4
+        let end = d.find_byte(at, d.len(), ';')
+        if (hit == 0 || !word_part(d[hit - 1])) && end > at { return "Authorize in your web browser:  ${h[at..end]}\n" }
+    }
+}
+
+/// The first permission that the endpoint wants and the token lacks.
+fn missing_scope(r: Reply) -> Option<str> {
+    if r.status < 400 || r.status > 499 || r.status == 422 { return .None }
+    let have = r.header("x-oauth-scopes") ?? ""
+    if have == "" { return .None }
+    let got: Vec<str> = []
+    for w in have.split(",") {
+        let s = w.trim().clone()
+        if s == "repo" { for x in ["repo:status", "repo_deployment", "public_repo", "repo:invite", "security_events"] { got.push(x.clone()) } }
+        else if s == "user" { for x in ["read:user", "user:email", "user:follow"] { got.push(x.clone()) } }
+        else if s == "codespace" { got.push("codespace:secrets") }
+        else if s.starts_with("admin:") {
+            got.push("read:${s[6..s.len()]}")
+            got.push("write:${s[6..s.len()]}")
+        } else if s.starts_with("write:") { got.push("read:${s[6..s.len()]}") }
+        got.push(s)
+    }
+    for w in (r.header("x-accepted-oauth-scopes") ?? "").split(",") {
+        let s = w.trim().clone()
+        if s != "" && !got.contains(s) { return .Some(s) }
+    }
+    .None
+}
+
+fn scope_note(w: str) -> str { "This API operation needs the \"$w\" scope. To request it, run:  gh auth refresh -h github.com -s $w" }
+
+/// Go's guess whether bytes are text, from the first 512. `.None` for text that starts like a known kind
+/// of file, which Go may take for one.
+fn looks_like_text(d: [u8]) -> Option<bool> {
+    let n: u64 = if d.len() < 512 { d.len() } else { 512 }
+    for i in 0..n { if d[i] <= 8 || d[i] == 11 || (d[i] >= 14 && d[i] <= 26) || (d[i] >= 28 && d[i] <= 31) { return .Some(false) } }
+    for w in ["%PDF-", "%!PS", "GIF8", "BM", "RIFF", "ID3", "FORM", "OTTO", "true", "ttcf", "wOF", "Rar!", "PK", "OggS", "MThd", ".snd", "\u{FEFF}"] { if d.starts_with(w) { return .None } }
+    if d.len() > 0 && (d[0] == 0xFF || d[0] == 0xFE || d[0] == 0x89) { return .None }
+    .Some(true)
+}
+
+fn copy_of(d: [u8]) -> std.bytes.Bytes {
+    let b = std.bytes.Bytes.new()
+    b.push_bytes(d)
+    b
+}
+
+fn is_utf8(d: [u8]) -> bool {
+    try {
+        std.bytes.validate_utf8(d)?
+        true
+    } catch { std.Malformed { .. } => false }
+}
+
+/// The bytes before the first one that isn't UTF-8.
+fn valid_part(d: [u8]) -> u64 {
+    if is_utf8(d) { return d.len() }
+    let at: u64 = 0
+    loop {
+        let c = d[at]
+        let size: u64 = if c < 0x80 { 1 } else if c < 0xC2 { return at } else if c < 0xE0 { 2 } else if c < 0xF0 { 3 } else if c < 0xF5 { 4 } else { return at }
+        if at + size > d.len() || !is_utf8(d[at..at + size]) { return at }
+        at += size
+        if at >= d.len() { return at }
+    }
+}
+
+/// Text for a terminal: control characters as `^X`.
+fn without_controls(d: [u8]) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.with_capacity(d.len())
+    let i: u64 = 0
+    while i < d.len() {
+        let wide = d[i] == 0xC2 && i + 1 < d.len()
+        if caret(if wide { d[i + 1].to_u32() } else { d[i].to_u32() }) is .Some(k) {
+            if wide || d[i] < 0x20 {
+                push_caret(k, mut out)
+                i += if wide { 2 } else { 1 }
+                continue
+            }
+        }
+        out.push_byte(d[i])
+        i += 1
+    }
+    out
+}
+
+/// What Go says about bytes that aren't JSON, or "" when it has no complaint.
+fn json_trouble(d: [u8]) -> str {
+    let r = Judge {}
+    let bad = try r.value(d, 0)
+    if bad is .Ok(_) {
+        r.space(d)
+        if r.at < d.len() { return "${odd(d[r.at])} after top-level value\n" }
+        return ""
+    }
+    if bad is .Err(e) { return "${e.why}\n" }
+    ""
+}
+
+struct BadText { why: str }
+struct Judge { at: u64 = 0 }
+
+fn odd(c: u8) -> str {
+    let name: str = if c == '\'' { "\\'" } else if c == '"' { "\"" } else if c == '\\' { "\\\\" } else if c == 10 { "\\n" } else if c == 9 { "\\t" } else if c == 13 { "\\r" } else if c == 7 { "\\a" } else if c == 8 { "\\b" } else if c == 11 { "\\v" } else if c == 12 { "\\f" } else if c < 0x20 || c == 0x7F { "\\x${HEX[(c >> 4).to_u64()..(c >> 4).to_u64() + 1]}${HEX[(c & 15).to_u64()..(c & 15).to_u64() + 1]}" } else if c >= 0x80 && c < 0xA0 { "\\u00${HEX[(c >> 4).to_u64()..(c >> 4).to_u64() + 1]}${HEX[(c & 15).to_u64()..(c & 15).to_u64() + 1]}" } else {
+        let b = std.bytes.Bytes.new()
+        push_scalar(mut b, c.to_u32())
+        b.to_str() ?? "?"
+    }
+    "invalid character '$name'"
+}
+
+fn Judge.space(mut r: Judge, d: [u8]) { while r.at < d.len() && (d[r.at] == ' ' || d[r.at] == 10 || d[r.at] == 13 || d[r.at] == 9) { r.at += 1 } }
+
+/// The next byte, which has to be there.
+fn Judge.peek(r: Judge, d: [u8]) -> u8 fails { BadText } {
+    if r.at >= d.len() { fail BadText { why: "unexpected end of JSON input" } }
+    d[r.at]
+}
+
+fn Judge.value(mut r: Judge, d: [u8], depth: u64) fails { BadText } {
+    r.space(d)
+    let c = r.peek(d)?
+    if depth > 200 { fail BadText { why: "" } }
+    if c == '"' { return r.text(d)? }
+    if c == '{' || c == '[' {
+        r.at += 1
+        r.space(d)
+        let end: u8 = if c == '{' { '}' } else { ']' }
+        if r.peek(d)? == end {
+            r.at += 1
+            return
+        }
+        loop {
+            if c == '{' {
+                r.space(d)
+                let q = r.peek(d)?
+                if q != '"' { fail BadText { why: "${odd(q)} looking for beginning of object key string" } }
+                r.text(d)?
+                r.space(d)
+                let k = r.peek(d)?
+                if k != ':' { fail BadText { why: "${odd(k)} after object key" } }
+                r.at += 1
+            }
+            r.value(d, depth + 1)?
+            r.space(d)
+            let e = r.peek(d)?
+            if e != ',' && e != end { fail BadText { why: "${odd(e)} after ${if c == '{' { "object key:value pair" } else { "array element" }}" } }
+            r.at += 1
+            if e == end { return }
+        }
+    }
+    for w in ["true", "false", "null"] {
+        if w.byte(0) != c { continue }
+        for i in 1..w.len() {
+            r.at += 1
+            let x = r.peek(d)?
+            if x != w.byte(i) { fail BadText { why: "${odd(x)} in literal $w (expecting '${w[i..i + 1]}')" } }
+        }
+        r.at += 1
+        return
+    }
+    if c != '-' && !digit(d, r.at) { fail BadText { why: "${odd(c)} looking for beginning of value" } }
+    if c == '-' {
+        r.at += 1
+        r.digits(d, "in numeric literal")?
+    } else { r.digits(d, "")? }
+    if r.at < d.len() && d[r.at] == '.' {
+        r.at += 1
+        r.many(d, "after decimal point in numeric literal")?
+    }
+    if r.at < d.len() && (d[r.at] == 'e' || d[r.at] == 'E') {
+        r.at += 1
+        if r.peek(d)? == '+' || d[r.at] == '-' { r.at += 1 }
+        r.many(d, "in exponent of numeric literal")?
+    }
+}
+
+/// One zero, or digits that don't start with one.
+fn Judge.digits(mut r: Judge, d: [u8], where_: str) fails { BadText } {
+    if r.peek(d)? == '0' {
+        r.at += 1
+        return
+    }
+    r.many(d, where_)?
+}
+
+fn Judge.many(mut r: Judge, d: [u8], where_: str) fails { BadText } {
+    let c = r.peek(d)?
+    if !digit(d, r.at) { fail BadText { why: "${odd(c)} $where_" } }
+    while digit(d, r.at) { r.at += 1 }
+}
+
+fn Judge.text(mut r: Judge, d: [u8]) fails { BadText } {
+    r.at += 1
+    loop {
+        let c = r.peek(d)?
+        r.at += 1
+        if c == '"' { return }
+        if c < 0x20 { fail BadText { why: "${odd(c)} in string literal" } }
+        if c != '\\' { continue }
+        let e = r.peek(d)?
+        r.at += 1
+        if e == 'u' {
+            for _ in 0..4 {
+                let h = r.peek(d)?
+                if !hex_byte(d, r.at) { fail BadText { why: "${odd(h)} in \\u hexadecimal character escape" } }
+                r.at += 1
+            }
+        } else if !(e == 'b' || e == 'f' || e == 'n' || e == 'r' || e == 't' || e == '\\' || e == '/' || e == '"') { fail BadText { why: "${odd(e)} in string escape code" } }
+    }
+}

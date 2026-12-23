@@ -1,5 +1,5 @@
 // Answers `filter NUL json NUL` cases with the jq gh uses, for comparing with ours.
-// "=" output, "!" stopped with an error, "#" the filter doesn't compile.
+// "=" output, then "\x01" and the error that ended it, "#" the filter doesn't compile.
 package main
 
 import (
@@ -28,7 +28,7 @@ func main() {
 		}
 		var o strings.Builder
 		if err := jq.Evaluate(bytes.NewReader(parts[i+1]), &o, f); err != nil {
-			out.WriteString("!\x00")
+			out.WriteString("=" + o.String() + "\x01" + err.Error() + "\x00")
 			continue
 		}
 		out.WriteString("=" + o.String() + "\x00")

@@ -37,7 +37,7 @@ fn run_checks(words: [str], s: Setup) -> Done needs { Wire, Exec } fails { Origi
     let export = a.has("json")
     if !export && a.has("jq") { fail Original {} }
     let fields: Vec<str> = if export { json_fields(a, CHECK_FIELDS)? } else { [] }
-    check_filter(a)?
+    check_filter(a, s)?
     let (repo, number) = read_target(a, false)?
     let required = a.has("required")
     // gh finds the pull request, detects features and then asks for its checks. One query does it.
@@ -46,15 +46,15 @@ fn run_checks(words: [str], s: Setup) -> Done needs { Wire, Exec } fails { Origi
     let ps: Vec<Pair> = [pair("o", .Str(repo.owner)), pair("r", .Str(repo.name)), pair("n", .Int(number))]
     let extra = if required { " isRequired(pullRequestNumber:$$n)" } else { "" }
     let shape = "nodes{__typename ...on StatusContext{context state targetUrl createdAt description$extra}...on CheckRun{name checkSuite{workflowRun{event workflow{name}}}status conclusion startedAt completedAt detailsUrl$extra}}pageInfo{hasNextPage endCursor}"
-    let query = "query($$o:String!,$$r:String!,$$n:Int!,$$after:String){repository(owner:$$o,name:$$r){it:pullRequest(number:$$n){headRefName statusCheckRollup:commits(last:1){nodes{commit{statusCheckRollup{contexts(first:100,after:$$after){$shape}}}}}}}}"
+    let query = "query($$o:String!,$$r:String!,$$n:Int!,$$after:String){repository(owner:$$o,name:$$r){pullRequest(number:$$n){headRefName statusCheckRollup:commits(last:1){nodes{commit{statusCheckRollup{contexts(first:100,after:$$after){$shape}}}}}}}}"
     let all: Vec<Check> = []
     let branch: str = ""
     let cursor: Option<str> = .None
     loop {
         let now = ps.clone()
         if cursor is .Some(c) { now.push(pair("after", .Str(c))) }
-        let data = graphql(s, mut line, query, now)?
-        let it = at(at(data, "repository"), "it")
+        let data = graphql(s, mut line, query, now, "")?
+        let it = at(at(data, "repository"), "pullRequest")
         if !(it is .Obj(_)) { fail Original {} }
         branch = text_at(it, "headRefName")?
         if !has_head(it)? { fail Original {} }
@@ -408,17 +408,22 @@ fn run_diff(words: [str], s: Setup) -> Done needs { Wire, Exec } fails { Origina
     let line = open_line(s, API)?
     defer close_line(move line)
     let r = get(s, mut line, "/repos/${repo.owner}/${repo.name}/pulls/$number", [Header { name: "Accept", value: "application/vnd.github.v3.$kind" }])?
+    if r.status < 200 || r.status > 299 {
+        // gh asks GraphQL about the number first. Where that finds nothing it never gets here, so its words are
+        // about the number. That is the one case in which a call costs more than with gh alone.
+        if r.status == 404 { fail Original {} }
+        fail Original { said: "could not find pull request diff: ${http_trouble(s, r, "/repos/${repo.owner}/${repo.name}/pulls/$number")?}" }
+    }
     if r.status != 200 || r.is_json() { fail Original {} }
     let d = r.body.view_of()
     let done = Done { out: std.bytes.Bytes.new() }
     if names {
         name_files(d, mut done.out)?
         // Names go through a writer that rewrites control characters.
-        let o = done.out.view_of()
-        for i in 0..o.len() { if (o[i] < 0x20 && o[i] != 10 && o[i] != 9) || o[i] == 0x7F || o[i] == 0xC2 { fail Original {} } }
+        done.out = without_controls(done.out.view_of())
         return done
     }
-    if !a.has("allow-escape-sequences") && has_escape(d, s.newer()) { fail Original {} }
+    if !a.has("allow-escape-sequences") && has_escape(d, s.newer()) { fail Original { said: "the diff contains terminal escape sequences; pass --allow-escape-sequences to output it anyway\n" } }
     done.out = std.mem.take(mut r.body)
     done
 }

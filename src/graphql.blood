@@ -1,8 +1,9 @@
 /// One GraphQL query, and reading its answer into the shapes gh's own Go types give.
 namespace bh
 
-/// Runs a query and returns `data`. Any error in it goes to the original, which words it.
-fn graphql(s: Setup, mut l: Line, query: str, vars: Vec<Pair>) -> J needs { Wire, Exec } fails { Original, Broken } {
+/// Runs a query and returns `data`. An error in the reply ends the call in gh's words. `issues_of` is the
+/// repository when an issue is asked for, since gh has a sentence for one without issues.
+fn graphql(s: Setup, mut l: Line, query: str, vars: Vec<Pair>, issues_of: str) -> J needs { Wire, Exec } fails { Original, Broken } {
     let b = std.bytes.Bytes.new()
     b.push_str("{\"query\":")
     write_text(query, .Plain, mut b)
@@ -14,10 +15,12 @@ fn graphql(s: Setup, mut l: Line, query: str, vars: Vec<Pair>) -> J needs { Wire
     headers.push(Header { name: "Accept", value: "application/vnd.github.merge-info-preview+json, application/vnd.github.nebula-preview" })
     headers.push(Header { name: "GraphQL-Features", value: "merge_queue" })
     let r = l.ask(Ask { host: API, path: "/graphql", body: b.to_str() ?? fail Original {}, headers, token: s.token.clone() })?
+    if r.status < 200 || r.status > 299 { fail Original { said: http_trouble(s, r, "/graphql")? } }
     if r.status != 200 || !r.is_json() { fail Original {} }
-    let body = sanitize(std.mem.take(mut r.body)) ?? fail Original {}
-    let v = parse_reply(body) ?? fail Original {}
-    if v.get("errors") is .Some(_) { fail Original {} }
+    let clean = sanitize(std.mem.take(mut r.body))
+    if clean.cut { fail Original {} }
+    let v = parse_reply(clean.text) ?? fail Original { said: json_trouble(clean.text.view_of()) }
+    if v.get("errors") is .Some(.Arr(es)) { if es.len() > 0 { fail Original { said: "${graphql_trouble(es, v, issues_of)?}\n${sso_note(r)}" } } }
     let .Some(data) = v.get("data") else { fail Original {} }
     data.to_owned()
 }
@@ -136,12 +139,23 @@ fn print_export(v: J, a: Args, s: Setup) -> Done fails { Original } {
         return d
     }
     let program = parse_jq(filter) ?? fail Original {}
-    let outs = run_jq(program, reread(v), s.newer()) ?? fail Original {}
-    print_outputs(outs, mut d.out)
+    let ran = run_jq(program, reread(v), s.newer()) ?? fail Original {}
+    print_outputs(ran.outs, mut d.out)
+    if ran.trouble is .Some(why) {
+        d.err = "$why\n"
+        d.code = 1
+    }
     d
 }
 
 /// Stops before any request when the filter isn't one we run.
-fn check_filter(a: Args) fails { Original } {
-    if a.last("jq") is .Some(f) { let _ = parse_jq(f) ?? fail Original {} }
+fn check_filter(a: Args, s: Setup) fails { Original } {
+    if a.last("jq") is .Some(f) { let _ = sure_filter(f, s.newer())? }
+}
+
+/// The filter, when it can be run whatever comes back.
+fn sure_filter(f: str, newer: bool) -> E fails { Original } {
+    let e = parse_jq(f) ?? fail Original {}
+    if !sure(e, newer) { fail Original {} }
+    e
 }

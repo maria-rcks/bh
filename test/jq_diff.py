@@ -3,7 +3,7 @@ import json, random, subprocess, sys
 from concurrent.futures import ThreadPoolExecutor
 
 HAND = open(__file__.replace("jq_diff.py", "jq_cases.txt"), encoding="utf-8").read().split("\n")
-STR = ["", "a", "b", "ab", "main", "feat: x", "a\tb\n\"q\" \\", "é☃", "😀x", "<b>&", "\u2028", "\x7f", "2024-01-02T03:04:05Z", "3", "-4", " pad ", "a,b,c", "OPEN", "null", "it's"]
+STR = ["", "a", "b", "ab", "main", "feat: x", "a\tb\n\"q\" \\", "é☃", "😀x", "<b>&", "\u2028", "\x7f", "2024-01-02T03:04:05Z", "3", "-4", " pad ", "a,b,c", "OPEN", "null", "it's", "Kelvin \u212a ſs K_1", "tab\x0bv\u00a0é-ü", "x" * 40, "日本" * 9, "1.50", "+7", "1e3", ".5"]
 KEYS = ["a", "b", "name", "id", "state", "user", "labels", "é", "a b", "n"]
 
 
@@ -31,8 +31,8 @@ def path(r):
 
 ZERO = "abs length keys add any all type tostring tonumber tojson to_entries from_entries sort unique min max first last reverse flatten ascii_downcase ascii_upcase not values nulls strings numbers arrays objects scalars iterables booleans trim ltrim rtrim floor ceil recurse empty utf8bytelength error fromjson".split()
 ONE_F = "map select sort_by group_by unique_by min_by max_by with_entries any all add first last isempty map_values".split()
-ONE_V = "has contains inside startswith endswith ltrimstr rtrimstr split join index rindex indices nth flatten range test scan splits match capture".split()
-RE = ["a", "^a", "b$", "[a-c]+", "(a)(b)?", "\\\\d+", "(?<x>[a-z]+)", "x|ab|a", ".", "\\\\s", "^$", "(?<y>\\\\d+)-(?<m>\\\\d+)", "[^a]", "A", "\\\\bma", "a*"]
+ONE_V = "has contains inside startswith endswith ltrimstr rtrimstr split join index rindex indices nth flatten test scan splits match capture".split()
+RE = ["a", "^a", "b$", "[a-c]+", "(a)(b)?", "\\\\d+", "(?<x>[a-z]+)", "x|ab|a", ".", "\\\\s", "^$", "(?<y>\\\\d+)-(?<m>\\\\d+)", "[^a]", "A", "\\\\bma", "a*", "\\\\w+", "[\\\\s\\\\S]", "[\\\\W_]+", "\\\\D", "s\\\\b", "[^\\\\w]", "\\\\Bk"]
 
 
 def expr(r, d=0):
@@ -55,9 +55,10 @@ def expr(r, d=0):
     if k == 17: return f"if {e()} then {e()} " + (f"else {e()} " if r.random() < 0.7 else "") + "end"
     if k == 18: return '"' + r.choice(["", "x ", "#"]) + f"\\({e()})" + r.choice(["", " \\(.id)", "!"]) + '"'
     if k == 19: return f"[{e()}] | " + r.choice(["@tsv", "@csv", "@json", "@sh", "@text", "@html", "@uri", "@base64"]) if d == 0 else r.choice(["@json", "@text", "@html", "@base64"])
-    if k == 20: return f"({e()} as $v | {e()})"
-    if k == 21: return f"try {path(r)} catch {r.choice(['null', '0', 'empty', lit(r)])}" if d == 0 else f"(try {path(r)})"
+    if k == 20: return r.choice([f"({e()} as $v | {e()})", f"{e()} {r.choice(['+', ',', '|', '//', 'and', '*'])} {e()} as $v | {e()}"])
+    if k == 21: return f"try {path(r)} catch {r.choice(['null', '0', 'empty', '.', '.', lit(r)])}" if d == 0 else f"(try {path(r)})"
     if k == 22: return f"reduce {path(r)} as $v (0; . + ({e()}))" if d == 0 else f"[limit({r.randrange(4)}; {e()})]"
+    if r.random() < .1: return r.choice(["error", f"error({e()})", f"{path(r)} * {path(r)}", f"map_values({path(r)})", f"try error({e()}) catch .", f"range({path(r)} | length? | . % 9)", f"[range({path(r)} | tojson | length; {r.randrange(99)})]", f'test("{r.choice(RE)}"; "i")', f'[match("{r.choice(RE)}"; "gi").string]', f'split("{r.choice(RE)}"; "g")'])
     a, b = r.choice(RE), r.choice(["", "-", "<\\\\(.x)>".replace("\\\\", "\\")])
     return f'{r.choice(["sub", "gsub"])}("{a}"; "{b}")'
 
@@ -85,8 +86,9 @@ def main():
     with ThreadPoolExecutor(12) as ex:
         mine = [x for l in ex.map(lambda c: ask(ours, c), lots) for x in l]
         want = [x for l in ex.map(lambda c: ask(oracle, c), lots) for x in l]
-    bad = left = same = 0
+    bad = left = same = late = 0
     for i, ((f, j), m, w) in enumerate(zip(cases, mine, want)):
+        if m == b"!": late += 1; print("LATE", f, "\n  on  ", j[:300]) if late < 9 else None; continue
         if m == b"?":
             left += 1
             if i < len(hand): print("left to the original:", f)
@@ -94,8 +96,8 @@ def main():
         if m == w: same += 1; continue
         bad += 1
         if bad <= 25: print("DIFF", f, "\n  on  ", j[:300], "\n  ours", m[:200], "\n  gh  ", w[:200])
-    print(f"{same} equal, {bad} different, {left} left to the original, of {len(cases)}")
-    sys.exit(bad > 0)
+    print(f"{same} equal, {bad} different, {left} left to the original, {late} given up on the way, of {len(cases)}")
+    sys.exit(bad + late > 0)
 
 
 main()

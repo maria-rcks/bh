@@ -41,7 +41,7 @@ def graph(r, n):
 
 def one(r, group):
     x, n = repo(r), r.randrange(1, 400)
-    if r.random() < .02: n = 900000 + n
+    if r.random() < .08: n = 900000 + n
     g = group or r.choice(["pr", "pr", "issue", "list", "checks", "diff", "api", "api", "graph", "graph"])
     if g in ("pr", "issue"):
         fields = PULL if g == "pr" else ISSUE
@@ -79,6 +79,10 @@ def one(r, group):
     return c + r.choice([[], ["--slurp"], ["--jq", ".[].n"], ["--jq", "length"], ["--jq", ".[]|\"\\(.n) \\(.t)\""], ["-H", "Accept: application/vnd.github+json"], ["--silent"]])
 
 
+CONFIG = "version: 1\ngit_protocol: https\naliases:\n    co: pr checkout\nhttp_unix_socket: %s\n"
+HOSTS = "github.com:\n    git_protocol: https\n    oauth_token: gho_madeup\n    user: ada\n    users:\n        ada:\n            oauth_token: gho_madeup\n"
+
+
 def main():
     ours, original = map(os.path.abspath, sys.argv[1:3])
     seed = int(sys.argv[3]) if len(sys.argv) > 3 else 1
@@ -87,31 +91,32 @@ def main():
     r = random.Random(seed)
     cases = [one(r, group) for _ in range(count)]
     d = tempfile.mkdtemp(prefix="gh-compare-")
-    sock, conf, handed = d + "/s", d + "/conf", d + "/handed"
+    conf, handed = d + "/conf", d + "/handed"
+    # With TLS=1 a server set up by with_tls.sh answers as api.github.com.
+    tls = os.environ.get("TLS") == "1"
     os.makedirs(conf); os.makedirs(handed)
-    open(conf + "/config.yml", "w").write("version: 1\ngit_protocol: https\naliases:\n    co: pr checkout\nhttp_unix_socket: %s\n" % sock)
-    open(conf + "/hosts.yml", "w").write("github.com:\n    git_protocol: https\n    oauth_token: gho_madeup\n    user: ada\n    users:\n        ada:\n            oauth_token: gho_madeup\n")
+    # Each program and call has a socket of its own, so that what it costs can be counted.
+    for i in range(count * 2 + 1): os.makedirs("%s/%d" % (conf, i)); open("%s/%d/config.yml" % (conf, i), "w").write(CONFIG % ("%s/s%d" % (d, i)) if not tls else "version: 1\n"); open("%s/%d/hosts.yml" % (conf, i), "w").write(HOSTS)
     # Marks each call that was handed over, then runs the original.
     __import__("shutil").copy(os.environ["MARK"], d + "/original")
     log = open(d + "/fake.log", "w")
-    # With TLS=1 a server set up by with_tls.sh answers as api.github.com.
-    tls = os.environ.get("TLS") == "1"
-    if tls: open(conf + "/config.yml", "w").write("version: 1\n")
     os.environ["EVENTS"] = os.environ.get("EVENTS") or ["200", "200", "404", "403", "500"][seed % 5]
-    fake = subprocess.Popen(["sleep", "300"] if tls else [sys.executable, HERE + "/fake_github.py", sock], stderr=log)
-    while not tls and not os.path.exists(sock): time.sleep(.02)
-    env = {"HOME": d, "PATH": "/usr/bin:/bin", "GH_CONFIG_DIR": conf, "XDG_CACHE_HOME": d + "/cache", "XDG_STATE_HOME": d + "/state", "DO_NOT_TRACK": "true", "GH_NO_UPDATE_NOTIFIER": "1", "BLOOD_GH_ORIGINAL": d + "/original", "TARGET": original}
+    fake = subprocess.Popen(["sleep", "300"] if tls else [sys.executable, HERE + "/fake_github.py", "--many", d, str(count * 2 + 1)], stderr=log)
+    while not tls and not os.path.exists(d + "/ready"): time.sleep(.02)
+    env = {"HOME": d, "PATH": "/usr/bin:/bin", "XDG_CACHE_HOME": d + "/cache", "XDG_STATE_HOME": d + "/state", "DO_NOT_TRACK": "true", "GH_NO_UPDATE_NOTIFIER": "1", "BLOOD_GH_ORIGINAL": d + "/original", "TARGET": original}
 
     def ask(i):
         out = []
         mark = "%s/%d" % (handed, i)
-        for prog in (ours, original):
+        for k, prog in enumerate((ours, original)):
             who = {} if i % 3 else {"AI_AGENT": "some-agent"}
-            try: p = subprocess.run([prog] + cases[i], env=dict(env, HANDED=mark, **who), capture_output=True, stdin=subprocess.DEVNULL, timeout=8)
+            try: p = subprocess.run([prog] + cases[i], env=dict(env, HANDED=mark, GH_CONFIG_DIR="%s/%d" % (conf, i * 2 + k), **who), capture_output=True, stdin=subprocess.DEVNULL, timeout=8)
             except subprocess.TimeoutExpired: out.append(("hung", b"", b"")); continue
             out.append((p.returncode, p.stdout, p.stderr))
         return out, os.path.exists(mark)
 
+    # gh looks up once a day what GitHub can do. That isn't the first call's cost, so it's done before.
+    for c in (["pr", "list", "-R", "o/r", "--json", "number", "--search", "x"], ["pr", "checks", "7", "-R", "o/r"], ["pr", "view", "7", "-R", "o/r", "--json", "isInMergeQueue"]): subprocess.run([original] + c, env=dict(env, GH_CONFIG_DIR="%s/%d" % (conf, count * 2)), capture_output=True, stdin=subprocess.DEVNULL)
     try:
         with ThreadPoolExecutor(int(os.environ.get("JOBS", "14"))) as ex: got = list(ex.map(ask, range(count)))
     finally: fake.kill()
@@ -130,11 +135,22 @@ def main():
             at = next((i for i in range(min(len(p), len(q))) if p[i] != q[i]), min(len(p), len(q)))
             print("  %s at %d of %d/%d\n    ours %r\n    gh   %r" % (what, at, len(p), len(q), p[max(0, at - 60):at + 90], q[max(0, at - 60):at + 90]))
     log.close()
+    used = {}
+    for l in [] if tls else open(d + "/tally"): i, a, b, _ = l.split(" ", 3); u = used.setdefault(int(i), [0, 0]); u[0] += int(a); u[1] += int(b)
+    more = []; total = {}
+    for i, c in enumerate(cases):
+        a, b = used.get(i * 2, [0, 0]), used.get(i * 2 + 1, [0, 0]); t = total.setdefault(" ".join(c[:2]) if c[0] != "api" else "api graphql" if c[1] == "graphql" else "api rest", [0, 0, 0, 0])
+        for j, n in enumerate(a + b): t[j] += n
+        if a[0] > b[0] or a[1] > b[1]: more.append((a, b, got[i][1], c))
+    for k, t in sorted(total.items()): print("cost %-13s %5d %5d %5d %5d" % ((k.replace(" ", "_"),) + tuple(t)))
+    # The one exception: for a pull request that doesn't exist, `pr diff` has asked for the diff before gh words it.
+    more = [m for m in more if not (m[3][:2] == ["pr", "diff"] and m[0] == [1, m[1][1]] and m[1][0] == 0 and m[2])]
+    for a, b, h, c in more: print("MORE %s than %s%s %s" % (a, b, ", handed over" if h else "", json.dumps(c, ensure_ascii=False)[:300]))
     for l in list(dict.fromkeys(open(d + "/fake.log").read().split("\n")))[:6]:
         if l: print("fake github said:", l[:400])
     for k in sorted(own | over): print("%-13s %5d here, %4d handed over" % (k, own[k], over[k]))
     print("%d of %d equal, %d different (seed %d)" % (count - bad, count, bad, seed))
-    sys.exit(bad > 0)
+    sys.exit(bad + len(more) > 0)
 
 
 main()
