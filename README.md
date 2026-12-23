@@ -36,7 +36,7 @@ The result is one static file. [AWS-LC](https://github.com/aws/aws-lc) 5.19.0 do
 - `gh pr list`, `gh issue list`, `gh search issues` and `gh search prs`, as text or with `--json`
 - `gh pr checks`, `gh pr diff` and `gh issue view --comments`
 
-All with the repository named by `-R` or a link, when the output is not a terminal, and when the original is gh 2.102.0, 2.103.3 or 2.108.0. Those are the versions it was compared with.
+The repository is named by `-R` or a link, or is the checkout's, when git's and ssh's settings leave no doubt which one gh would take. All of this when the output is not a terminal, and when the original is gh 2.102.0, 2.103.3 or 2.108.0. Those are the versions it was compared with.
 
 Everything else becomes the original before anything is printed: whatever could change something on GitHub, other commands and flags, other versions, other hosts, proxies and unusual settings. [docs/coverage.md](docs/coverage.md) has the details, and where your token goes.
 

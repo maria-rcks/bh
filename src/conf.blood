@@ -10,6 +10,10 @@ pub struct Setup {
     version: str
     /// Whether `gh auth refresh` can renew the token: one from a login, not from the environment.
     renewable: bool
+    /// Whether no other GitHub is known, so that remotes elsewhere don't count.
+    alone: bool = true
+    /// The checkout's repository, looked up for a call that names none.
+    here: Option<Repo> = .None
 }
 
 bundle Outside = { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Process }
@@ -69,7 +73,7 @@ fn read_setup() -> Setup needs { Outside, Exec } fails { Original } {
     // Then it is in the system's keyring, or nowhere.
     if token == "" { fail Original {} }
     let renewable = !own && token.starts_with("gho_")
-    Setup { token, renewable, socket: yaml_get(general, "http_unix_socket"), agent: agent_name(), version: compared_version()? }
+    Setup { token, renewable, alone: count == 0 || count == 1 && github, socket: yaml_get(general, "http_unix_socket"), agent: agent_name(), version: compared_version()? }
 }
 
 struct Setting { path: str, value: str }

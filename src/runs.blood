@@ -97,7 +97,7 @@ fn run_run_list(words: [str], s: Setup) -> Done needs { Wire, Exec } fails { Ori
     let fields = json_fields(a, RUN_FIELDS)?
     if fields.contains("jobs") { fail Original {} }
     check_filter(a, s)?
-    let repo = repo_flag(a)?
+    let repo = repo_flag(a, s)?
     let limit = read_number(a.last("limit") ?? "20")?
     let status = a.last("status") ?? ""
     if a.has("status") && !listed(RUN_STATES, status) { fail Original {} }
@@ -192,7 +192,7 @@ fn run_run_view(words: [str], s: Setup) -> Done needs { Wire, Exec, std.sys.Env 
     for i in 0..d.len() { if !digit(d, i) { fail Original {} } }
     let fields = json_fields(a, RUN_FIELDS)?
     check_filter(a, s)?
-    let repo = repo_flag(a)?
+    let repo = repo_flag(a, s)?
     let base = "/repos/${repo.owner}/${repo.name}/actions"
     let before = "failed to get run: "
     let line = open_line(s, API)?

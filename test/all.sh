@@ -11,6 +11,7 @@ for v in $VERSIONS; do MARK=$W/bin/mark-$v group "same output as gh $v" ./run.sh
 MARK=$m group "GraphQL" ./run.sh $o $g $RANDOM 60 graph
 group "GraphQL reader" ./doc.sh
 for v in $VERSIONS; do group "settings, $v" python3 conf.py $o "$W/gh/$v/gh" "$W/bin/mark-$v"; done
+for v in $VERSIONS; do group "the checkout's repository, $v" ./alone.sh python3 checkout.py $o "$W/gh/$v/gh" "$W/bin/mark-$v" $RANDOM 200; done
 MARK=$m group "nothing that changes GitHub is sent" ./nomut.sh $o
 for v in $VERSIONS; do group "addresses in replies, $v" python3 urls.py $o "$W/gh/$v/gh" "$W/bin/mark-$v" $RANDOM 1500; done
 group "jq, gojq 0.12.19" ./jq.sh "$RANDOM $RANDOM $RANDOM $RANDOM $RANDOM" 20000

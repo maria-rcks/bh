@@ -10,7 +10,8 @@ A call is either answered whole or handed over whole, before anything is printed
 - A terminal on standard output, `BLOOD_TOOLS_OFF=1`, a proxy, `GH_DEBUG`, `GH_REPO`, a `GH_HOST` other than github.com, a custom certificate file.
 - A token that isn't in the environment or in `hosts.yml`: bh never looks in a keychain. A token that expires, which gh can renew.
 - A `config.yml` or `hosts.yml` with more than plain nested values, bare or in quotes (`src/conf.blood`).
-- No `-R`: gh works out the repository from the checkout.
+- No `-R` in a checkout where anything could change what its remotes mean (`src/checkout.blood`): `insteadOf`, `include`, `GIT_*` variables, a `Match` or an unclear `HostName` for ssh, another GitHub in `hosts.yml`, `GH_REPO`, a folder that belongs to somebody else. bh reads the same files as `git remote -v` and `ssh -G`, prefers the remote that `gh repo set-default` marked, then `upstream`, `github`, `origin`, and starts no other program.
+- No number or link for `pr` and `issue`: gh looks for the branch's pull request.
 - `--template`, the plain text of `pr view`, `issue view`, `run view` and `run list`, logs, and jq features outside `src/jq_parse.blood`.
 - A `--jq` filter that some reply could lead outside of what is covered. That is decided before asking (`src/jq_sure.blood`).
 - A connection that can't be made, or that breaks.

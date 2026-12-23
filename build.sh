@@ -23,6 +23,7 @@ linux)
   ls "$w"/ir/*.ll | xargs -P "$(nproc)" -I{} sh -c 'clang -w -c '"$flags"' -flto=full "$1" -o "$2/$(basename "$1").o"' _ {} "$w/o"
   [ "$a" != x86_64 ] || for f in mem alloc; do clang -O2 -march=x86-64-v3 -fPIC -fno-builtin -c static/$f.c -o "$w/o/$f.o"; done
   wait $tls
+  clang -O2 -fPIC -nostdlibinc -isystem "$c/include" -c static/checkout.c -o "$w/o/checkout.o"
   m=$c/lib
   # The addresses change at every start and the tables are read-only after it, as in a dynamic program.
   clang -O2 $(grep -o -- '-march=[^ ]*' <<< "$flags") -flto=full -fuse-ld=lld -static-pie -nostdlib -Wl,--gc-sections -Wl,-O2 -Wl,-s -Wl,--build-id=none -Wl,-z,relro -Wl,-z,now -Wl,--pack-dyn-relocs=relr \
@@ -30,8 +31,8 @@ linux)
   ! readelf -d "$2" | grep -q NEEDED ;;
 mac-ir) blood build bh.main --target macos-arm64 --emit ir -o "$2" ;;
 mac-link)
-  t=${TLS_DIR:-work/tls}; tls/build.sh "$t"; t=$(cd "$t" && pwd)
-  sed "s#^\(\"\$CC\" .* -lm\)\$#\1 '$t/tls.a'#" "$2/bootstrap.sh" > "$2/link.sh"; grep -q tls.a "$2/link.sh"
+  t=${TLS_DIR:-work/tls}; tls/build.sh "$t"; t=$(cd "$t" && pwd); clang -O2 -c static/checkout.c -o "$t/checkout.o"
+  sed "s#^\(\"\$CC\" .* -lm\)\$#\1 '$t/tls.a' '$t/checkout.o'#" "$2/bootstrap.sh" > "$2/link.sh"; grep -q tls.a "$2/link.sh"
   CC=clang sh "$2/link.sh" && mv "$2/blood0" "$3" ;;
 *) sed -n 2,4p "$0"; exit 2 ;;
 esac

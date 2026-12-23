@@ -287,7 +287,7 @@ const VIEW_FLAGS: [Flag; 4] = [
 ]
 
 /// Which pull request or issue: `N`, `#N` with `-R`, or a github.com URL.
-fn read_target(a: Args, issue: bool) -> (Repo, i64) fails { Original } {
+fn read_target(a: Args, s: Setup, issue: bool) -> (Repo, i64) fails { Original } {
     if a.rest.len() != 1 { fail Original {} }
     let t: view str = a.rest[0]
     if t.starts_with("https://github.com/") {
@@ -301,7 +301,7 @@ fn read_target(a: Args, issue: bool) -> (Repo, i64) fails { Original } {
         return (Repo { owner: parts[0].clone(), name: parts[1].clone() }, n)
     }
     let n = read_number(t[(if t.starts_with("#") { 1 } else { 0 })..t.len()])?
-    (repo_flag(a)?, n)
+    (repo_flag(a, s)?, n)
 }
 
 fn read_number(t: str) -> i64 fails { Original } {
@@ -320,7 +320,7 @@ fn run_view(words: [str], s: Setup, issue: bool) -> Done needs { Wire, Exec, std
     if talk && (!issue || a.has("json") || a.has("jq")) { fail Original {} }
     let fields: Vec<str> = if talk { ["comments"] } else { json_fields(a, known)? }
     check_filter(a, s)?
-    let (repo, number) = read_target(a, issue)?
+    let (repo, number) = read_target(a, s, issue)?
     let paged = false
     for f in fields { if listed(["comments", "reviews", "statusCheckRollup", "closingIssuesReferences", "closedByPullRequestsReferences"], f) { paged = true } }
     let id: str = if paged && !fields.contains("id") { " id" } else { "" }
@@ -470,7 +470,7 @@ fn run_pr_list(words: [str], s: Setup) -> Done needs { Wire, Exec } fails { Orig
     if !export && a.has("jq") { fail Original {} }
     let fields: Vec<str> = if export { json_fields(a, known)? } else { ["number", "title", "state", "headRefName", "headRepositoryOwner", "isCrossRepository", "isDraft", "createdAt"] }
     check_filter(a, s)?
-    let repo = repo_flag(a)?
+    let repo = repo_flag(a, s)?
     let limit = read_number(a.last("limit") ?? "30")?
     // gh warns about more.
     if !export && limit > 1000 { fail Original {} }

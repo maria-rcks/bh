@@ -23,7 +23,7 @@ fn run_issue_list(words: [str], s: Setup) -> Done needs { Wire, Exec } fails { O
     if !export && a.has("jq") { fail Original {} }
     let fields: Vec<str> = if export { json_fields(a, known)? } else { ["number", "title", "state", "updatedAt", "labels"] }
     check_filter(a, s)?
-    let repo = repo_flag(a)?
+    let repo = repo_flag(a, s)?
     let limit = read_number(a.last("limit") ?? "30")?
     if !export && limit > 1000 { fail Original {} }
     let state = std.text.ascii_lower_str(a.last("state") ?? "open")

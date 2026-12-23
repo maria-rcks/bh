@@ -1,0 +1,326 @@
+/// Which repository a call without `-R` means: the one that the checkout's remotes point to.
+///
+/// gh asks `git remote -v`, `git config` and `ssh -G`. This reads the same files, and only as long as they say
+/// something plain. Whatever could give git, ssh or gh another idea ends in `Original`.
+namespace bh
+
+extern service Ground {
+    fn here(mut into: [u8]) -> u64 = "bh_here";
+    fn mine(path: [u8]) -> i32 = "bh_mine";
+    fn home(mut into: [u8]) -> u64 = "bh_home";
+}
+
+struct Remote { name: str, url: str = "", push: bool = false, resolved: str = "" }
+
+/// Variables of git that don't change which repository it sees.
+const HARMLESS: [str; 14] = ["GIT_EDITOR", "GIT_SEQUENCE_EDITOR", "GIT_PAGER", "GIT_ASKPASS", "GIT_TERMINAL_PROMPT", "GIT_AUTHOR_", "GIT_COMMITTER_", "GIT_SSH", "GIT_OPTIONAL_LOCKS", "GIT_MERGE_AUTOEDIT", "GIT_LFS_", "GIT_HTTP_", "GIT_PROMPT", "GIT_PS1_"]
+
+/// The repository, for a login that knows no host but github.com.
+fn repo_here() -> Repo needs { Outside, Ground } fails { Original } {
+    for e in std.sys.Env.vars_bytes() {
+        let k = e.key.to_str() ?? continue
+        if k.starts_with("GIT_") && !HARMLESS.any({ h => k.starts_with(h) }) { fail Original {} }
+    }
+    let home = env_text("HOME")
+    if home == "" { fail Original {} }
+    let remotes: Vec<Remote> = []
+    // Settings for everybody and for the user may be anything but about remotes.
+    for f in system_files()? { read_git(f, false, true, mut remotes)? }
+    let xdg = env_text("XDG_CONFIG_HOME")
+    read_git("${if xdg == "" { "$home/.config" } else { xdg }}/git/config", false, true, mut remotes)?
+    read_git("$home/.gitconfig", false, true, mut remotes)?
+    read_git("${git_folder()?}/config", true, false, mut remotes)?
+    // gh sorts twice, which keeps the order of equals only in short lists.
+    if remotes.len() > 12 { fail Original {} }
+    remotes.sort_by({ a, b => a.name.cmp(b.name) })
+    let first: Option<Repo> = .None
+    for score in [3i32, 2, 1, 0] {
+        for r in remotes {
+            if remote_score(r.name) != score { continue }
+            let .Some(repo) = repo_at(r)? else { continue }
+            // Set by `gh repo set-default`: this one, or another that belongs to it.
+            if r.resolved == "base" { return repo }
+            if r.resolved != "" { return read_repo(r.resolved)? }
+            if first is .None { first = .Some(repo) }
+        }
+    }
+    first ?? fail Original {}
+}
+
+fn remote_score(name: str) -> i32 {
+    let low = std.text.ascii_lower_str(name.clone())
+    if low == "upstream" { 3 } else if low == "github" { 2 } else if low == "origin" { 1 } else { 0 }
+}
+
+fn there(path: str) -> bool needs { std.sys.Fs } fails { Original } { std.sys.Fs.exists(path) ?? fail Original {} }
+
+fn mine(path: str) -> bool needs { Ground } {
+    let b = std.bytes.Bytes.new()
+    b.push_str(path)
+    b.push_byte(0)
+    Ground.mine(b.view_of()) == 1
+}
+
+/// The settings for the whole machine, wherever the git in use may have them.
+fn system_files() -> Vec<str> needs { Outside } fails { Original } {
+    let out: Vec<str> = ["/etc/gitconfig", "/usr/local/etc/gitconfig", "/opt/homebrew/etc/gitconfig"]
+    for dir in env_text("PATH").split(":") {
+        if !dir.starts_with("/") { fail Original {} }
+        if !(std.sys.Fs.exists("$dir/git") ?? false) { continue }
+        let real = std.sys.Fs.resolve("$dir/git") ?? fail Original {}
+        if real.ends_with("/bin/git") { out.push("${real[0..real.len() - 8]}/etc/gitconfig") }
+        return out
+    }
+    // Without git, gh says so.
+    fail Original {}
+}
+
+/// The folder with the repository's settings, for the folder this was started in.
+fn git_folder() -> str needs { Outside, Ground } fails { Original } {
+    let into = std.bytes.Bytes.zeroed(4096)
+    let n = Ground.here(mut into.slice_mut(0, 4096))
+    into.truncate(n)
+    let at: str = into.to_str() ?? fail Original {}
+    if at == "" { fail Original {} }
+    let disk = std.sys.Fs.stat(at) ?? fail Original {}
+    loop {
+        let dir = if at == "/" { "" } else { at.clone() }
+        // git doesn't look beyond the disk it began on.
+        let now = std.sys.Fs.stat(if dir == "" { "/" } else { dir }) ?? fail Original {}
+        if now.dev != disk.dev { fail Original {} }
+        // A repository without a checkout, or the inside of one.
+        if there("$dir/HEAD")? { fail Original {} }
+        if there("$dir/.git")? {
+            if !mine("$dir/.git") || !mine(if dir == "" { "/" } else { dir }) { fail Original {} }
+            let what = std.sys.Fs.stat("$dir/.git") ?? fail Original {}
+            let git = "$dir/.git"
+            if what.kind is .File {
+                // A worktree or a submodule: one line says where its folder is.
+                let line = one_line(git)?
+                if !line.starts_with("gitdir: ") { fail Original {} }
+                let to = line[8..line.len()].clone()
+                git = if to.starts_with("/") { to } else { "$dir/$to" }
+                if !mine(git) { fail Original {} }
+            }
+            let head = one_line("$git/HEAD")?
+            if !head.starts_with("ref: refs/") {
+                let d: [u8] = head
+                if d.len() != 40 { fail Original {} }
+                for i in 0..40 { if !hex_byte(d, i) { fail Original {} } }
+            }
+            if there("$git/commondir")? {
+                let to = one_line("$git/commondir")?
+                git = if to.starts_with("/") { to } else { "$git/$to" }
+            }
+            if !there("$git/objects")? || !there("$git/refs")? { fail Original {} }
+            return git
+        }
+        if dir == "" { fail Original {} }
+        let cut: u64 = 0
+        let d: [u8] = dir
+        for i in 0..d.len() { if d[i] == '/' { cut = i } }
+        at = if cut == 0 { "/" } else { dir[0..cut].clone() }
+    }
+}
+
+fn one_line(path: str) -> str needs { std.sys.Fs } fails { Original } {
+    let text = std.sys.Fs.read_text(path) ?? fail Original {}
+    let line = if text.ends_with("\n") { text[0..text.len() - 1].clone() } else { text }
+    let d: [u8] = line
+    for c in d { if c < 0x20 || c == 0x7F { fail Original {} } }
+    if line == "" || line.ends_with(" ") { fail Original {} }
+    line
+}
+
+@derive(Copy, Eq) enum Part { Other, Remote, Extension, Core }
+
+/// Reads one file of git's settings. `own` is the repository's: only there remotes are plain to read.
+fn read_git(path: str, own: bool, maybe: bool, mut remotes: Vec<Remote>) needs { std.sys.Fs } fails { Original } {
+    if maybe && !there(path)? { return }
+    let text = std.sys.Fs.read_text(path) ?? fail Original {}
+    let part: Part = .Other
+    let which: u64 = 0
+    let begun = false
+    let more = false
+    for raw in text.split("\n") {
+        let line = raw.trim().clone()
+        let d: [u8] = line
+        if more {
+            more = goes_on(line)
+            continue
+        }
+        if d.len() == 0 || d[0] == '#' || d[0] == ';' { continue }
+        if d[0] == '[' {
+            begun = true
+            part = .Other
+            if d[d.len() - 1] != ']' { fail Original {} }
+            let i: u64 = 1
+            while word_part(d[i]) || d[i] == '-' || d[i] == '.' { i += 1 }
+            let name = std.text.ascii_lower_str(line[1..i].clone())
+            let sub = line[i..d.len() - 1].trim().clone()
+            if name == "" || sub != "" && (sub.len() < 2 || !sub.starts_with("\"") || !sub.ends_with("\"")) { fail Original {} }
+            // These take in other files, or change what an address means.
+            for w in ["include", "url", "remote."] { if name.starts_with(w) { fail Original {} } }
+            if name == "remote" && sub != "" {
+                if !own { fail Original {} }
+                let who = sub[1..sub.len() - 1].clone()
+                let w: [u8] = who
+                if w.len() == 0 { fail Original {} }
+                for c in w { if !(word_part(c) || c == '-') { fail Original {} } }
+                part = .Remote
+                which = remotes.len()
+                for k in 0..remotes.len() { if remotes[k].name == who { which = k } }
+                if which == remotes.len() { remotes.push(Remote { name: who }) }
+            } else if name.starts_with("extensions") { part = .Extension } else if name == "core" { part = .Core }
+            continue
+        }
+        let i: u64 = 0
+        while i < d.len() && (word_part(d[i]) || d[i] == '-') { i += 1 }
+        let key = std.text.ascii_lower_str(line[0..i].clone())
+        let rest = line[i..line.len()].trim().clone()
+        if !begun || i == 0 || digit(d, 0) || rest != "" && !rest.starts_with("=") { fail Original {} }
+        let value: str = if rest == "" { "" } else { rest[1..rest.len()].trim().clone() }
+        more = goes_on(line)
+        if part == .Remote {
+            for w in ["\"", "\\", "#", ";"] { if value.contains(w) { fail Original {} } }
+            match key {
+                "url" => {
+                    if value == "" { fail Original {} }
+                    // The first of several is the one that git fetches from.
+                    if remotes[which].url == "" { remotes[which].url = value.clone() }
+                }
+                "pushurl" => { remotes[which].push = true }
+                "gh-resolved" => {
+                    if value == "" || remotes[which].resolved != "" { fail Original {} }
+                    remotes[which].resolved = value.clone()
+                }
+                "vcs" => fail Original {}
+                _ => {}
+            }
+        }
+        // A format that this git may not know, or a second file of settings.
+        if own && part == .Extension && key != "partialclone" { fail Original {} }
+        if own && part == .Core && key == "repositoryformatversion" && value != "0" && value != "1" { fail Original {} }
+    }
+}
+
+/// Whether a line of settings continues on the next one.
+fn goes_on(line: str) -> bool {
+    let d: [u8] = line
+    let n: u64 = 0
+    while n < d.len() && d[d.len() - 1 - n] == '\\' { n += 1 }
+    n % 2 == 1
+}
+
+/// What a remote points to on github.com, or nothing when it is surely somewhere else.
+fn repo_at(r: Remote) -> Option<Repo> needs { Outside, Ground } fails { Original } {
+    let found = read_url(r.url)?
+    // Then gh looks at the address for pushing.
+    if found is .None && r.push { fail Original {} }
+    found
+}
+
+fn read_url(url: str) -> Option<Repo> needs { Outside, Ground } fails { Original } {
+    let d: [u8] = url
+    if d.len() == 0 { fail Original {} }
+    for c in d { if c <= 0x20 || c >= 0x7F || c == '%' || c == '?' || c == '#' || c == '\\' || c == '[' { fail Original {} } }
+    // A folder on this machine.
+    if d[0] == '/' || d[0] == '.' || url.starts_with("file:///") { return .None }
+    let ssh = false
+    let rest: str = ""
+    if (try url.find("://")) is .Ok(i) {
+        let scheme = url[0..i].clone()
+        if !listed(["https", "http", "git", "git+https", "ssh", "git+ssh"], scheme) { fail Original {} }
+        ssh = scheme.ends_with("ssh")
+        rest = url[i + 3..url.len()].clone()
+    } else {
+        // `git@github.com:owner/name`
+        let i = url.find(":") ?? fail Original {}
+        ssh = true
+        rest = "${url[0..i]}/${url[i + 1..url.len()]}"
+    }
+    let cut = rest.find("/") ?? fail Original {}
+    let host = rest[0..cut].clone()
+    let path = rest[cut..rest.len()].clone()
+    if (try host.find("@")) is .Ok(i) {
+        let user: [u8] = host[0..i]
+        for c in user { if !(word_part(c) || c == '-' || c == '.' || c == '~' || c == ':') { fail Original {} } }
+        host = host[i + 1..host.len()].clone()
+    }
+    if (try host.find(":")) is .Ok(i) {
+        let port: [u8] = host[i + 1..host.len()]
+        if port.len() == 0 || port.len() > 5 { fail Original {} }
+        for k in 0..port.len() { if !digit(port, k) { fail Original {} } }
+        host = host[0..i].clone()
+    }
+    let h: [u8] = host
+    if h.len() == 0 || host.starts_with("www.") || host.starts_with("-") { fail Original {} }
+    for c in h { if !((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-' || c == '.' || c == '_') { fail Original {} } }
+    if ssh { host = ssh_host(host)? }
+    if host != "github.com" { return .None }
+    let p: [u8] = path
+    let from: u64 = 0
+    let to = p.len()
+    while from < to && p[from] == '/' { from += 1 }
+    while to > from && p[to - 1] == '/' { to -= 1 }
+    let inner = path[from..to].clone()
+    let parts = inner.split("/")
+    if parts.len() != 2 { fail Original {} }
+    let name = parts[1].clone()
+    if name.ends_with(".git") { name = name[0..name.len() - 4].clone() }
+    .Some(read_repo("${parts[0]}/$name")?)
+}
+
+/// The machine that ssh connects to for `host`, which its settings can rename.
+fn ssh_host(host: str) -> str needs { Outside, Ground } fails { Original } {
+    if !there("/usr/bin/ssh")? { fail Original {} }
+    let into = std.bytes.Bytes.zeroed(1024)
+    let n = Ground.home(mut into.slice_mut(0, 1024))
+    into.truncate(n)
+    let home: str = into.to_str() ?? fail Original {}
+    if !home.starts_with("/") { fail Original {} }
+    let found: str = ""
+    read_ssh("$home/.ssh/config", host, false, mut found)?
+    read_ssh("/etc/ssh/ssh_config", host, true, mut found)?
+    if found == "" { found = host.clone() }
+    if found == "ssh.github.com" { "github.com" } else { found }
+}
+
+/// Looks for the first `HostName` that counts for `host`.
+fn read_ssh(path: str, host: str, system: bool, mut found: str) needs { Outside } fails { Original } {
+    if !there(path)? { return }
+    let text = std.sys.Fs.read_text(path) ?? fail Original {}
+    // 0: not for this host, 1: for it, 2: perhaps.
+    let counts: i32 = 1
+    for raw in text.split("\n") {
+        let line = raw.trim().clone()
+        let d: [u8] = line
+        if d.len() == 0 || d[0] == '#' { continue }
+        let i: u64 = 0
+        while i < d.len() && word_part(d[i]) { i += 1 }
+        let key = std.text.ascii_lower_str(line[0..i].clone())
+        let value = line[i..line.len()].trim().clone()
+        if value.starts_with("=") { value = value[1..value.len()].trim().clone() }
+        if key == "" || value == "" { fail Original {} }
+        if key == "include" {
+            if !system || value != "/etc/ssh/ssh_config.d/*.conf" || counts != 1 { fail Original {} }
+            if there("/etc/ssh/ssh_config.d")? {
+                let names: Vec<str> = [e.name.clone() for e in std.sys.Fs.list("/etc/ssh/ssh_config.d") ?? fail Original {}]
+                names.sort()
+                for n in names { if n.ends_with(".conf") && !n.starts_with(".") { read_ssh("/etc/ssh/ssh_config.d/$n", host, false, mut found)? } }
+            }
+        } else if key == "match" || key == "canonicalizehostname" { fail Original {} } else if key == "host" {
+            counts = 0
+            if value.contains("\"") { fail Original {} }
+            for p in value.replace("\t", " ").split(" ") {
+                if p == "" { continue }
+                if p == host || p == "*" { if counts == 0 { counts = 1 } } else if p.contains("*") || p.contains("?") || p.contains("!") { counts = 2 } else if std.text.ascii_lower_str(p.clone()) == host { counts = 2 }
+            }
+        } else if key == "hostname" && counts != 0 && found == "" {
+            let v: [u8] = value
+            for c in v { if !((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-' || c == '.') { fail Original {} } }
+            if counts == 2 { fail Original {} }
+            found = value
+        }
+    }
+}

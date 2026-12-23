@@ -38,7 +38,7 @@ fn run_checks(words: [str], s: Setup) -> Done needs { Wire, Exec } fails { Origi
     if !export && a.has("jq") { fail Original {} }
     let fields: Vec<str> = if export { json_fields(a, CHECK_FIELDS)? } else { [] }
     check_filter(a, s)?
-    let (repo, number) = read_target(a, false)?
+    let (repo, number) = read_target(a, s, false)?
     let required = a.has("required")
     // gh finds the pull request, detects features and then asks for its checks. One query does it.
     let line = open_line(s, API)?
@@ -403,7 +403,7 @@ const DIFF_FLAGS: [Flag; 5] = [
 fn run_diff(words: [str], s: Setup) -> Done needs { Wire, Exec } fails { Original, Broken } {
     let a = read_args(words, DIFF_FLAGS)?
     if a.last("color") is .Some(c) { if c != "never" && c != "auto" { fail Original {} } }
-    let (repo, number) = read_target(a, false)?
+    let (repo, number) = read_target(a, s, false)?
     let names = a.has("name-only")
     let kind = if a.has("patch") && !names { "patch" } else { "diff" }
     let line = open_line(s, API)?

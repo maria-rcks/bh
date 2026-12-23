@@ -88,9 +88,12 @@ fn read_repo(s: str) -> Repo fails { Original } {
     Repo { owner, name }
 }
 
-/// The repository from `-R`. Without it gh looks at the checkout's remotes, which is left to it.
-fn repo_flag(a: Args) -> Repo fails { Original } {
-    let .Some(r) = a.last("repo") else { fail Original {} }
+/// The repository from `-R`, or else the checkout's.
+fn repo_flag(a: Args, s: Setup) -> Repo fails { Original } {
+    let .Some(r) = a.last("repo") else {
+        let .Some(here) = s.here else { fail Original {} }
+        return Repo { owner: here.owner.clone(), name: here.name.clone() }
+    }
     read_repo(r)?
 }
 
