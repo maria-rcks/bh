@@ -167,16 +167,18 @@ fn Pipe.secure(host: str) -> Pipe needs { Wire } fails { Broken } {
         let .Some(s) = tls.seal(c, host, move fd) else { fail Broken { step: 6 } }
         // Until the first message is out, a failure is one of this address and the next one may do.
         let reached = try reach(mut s, start + 10 * SECOND)
-        if reached is .Err(_) {
+        let .Ok(open) = reached else {
             s.close()
             continue
         }
         // The session keeps what it needs of the context.
         c.close()
-        let done = try finish_shake(mut s, std.sys.Clock.now() + 10 * SECOND)
-        if done is .Err(e) {
-            s.close()
-            fail e
+        if !open {
+            let done = try finish_shake(mut s, std.sys.Clock.now() + 10 * SECOND)
+            if done is .Err(e) {
+                s.close()
+                fail e
+            }
         }
         return Pipe { way: .Sealed { s } }
     }
@@ -188,11 +190,16 @@ fn open_rules() -> tls.Context needs { Wire } fails { Broken } {
     tls.open_context(roots, ["http/1.1"]) ?? fail Broken { step: 5 }
 }
 
-/// Sends the first message, which waits for the connection.
-fn reach(mut s: tls.Sealed, until: u64) needs { Wire } fails { Broken } {
+/// Sends the first message, which waits for the connection. True when the server's answer was there at once
+/// and the session is open already.
+fn reach(mut s: tls.Sealed, until: u64) -> bool needs { Wire } fails { Broken } {
     loop {
-        if !(s.shake() is .Blocked) { fail Broken { step: 7 } }
-        if !s.wants_write() { return }
+        match s.shake() {
+            .Moved { .. } => return true
+            .Blocked => {}
+            _ => fail Broken { step: 7 }
+        }
+        if !s.wants_write() { return false }
         await_socket(s.socket(), true, until)?
     }
 }

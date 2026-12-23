@@ -94,6 +94,9 @@ try:
         ok = mine == want and (want == A or not leak or o.get("sent")) and not (want == A and theirs == "refuses") and not (want == A and info.get("shake", (0, 0))[1] != "http/1.1"); bad += not ok
         print("%-28s %-12s token sent: %-3s gh %-8s %-9s %s" % (name, mine, "yes" if leak else "no", theirs, info.get("shake", ("",))[0] or "", "ok" if ok else "WRONG " + info.get("why", "")))
     t = time.time(); p, leak, _ = call(ours, "good", {"mute": 1}); t = time.time() - t; ok = judge(p) == H and not leak and 9 < t < 11.5; bad += not ok; print("%-28s %-12s token sent: %-3s after %.1f s %s" % ("a server that says nothing", judge(p), "yes" if leak else "no", t, "ok" if ok else "WRONG"))
+    # The server's answer may come at once, late or in between. With traffic on all processors every order happens.
+    busy = [subprocess.Popen(["timeout", "20", "sh", "-c", "while :; do :; done"]) for _ in range(2 * os.cpu_count())]
+    odd = [x for x in (judge(call(ours, "good", {"drip": 1} if i % 8 == 0 else {})[0]) for i in range(120)) if x != A]; [b.terminate() for b in busy]; bad += bool(odd); print("%-28s %s" % ("120 calls, busy machine", odd[:3] or "ok"))
     for n in ("bundle", "without", "none", "junk"): os.makedirs(n)
     shutil.copy(BUNDLE, "bundle"); open("without/ca-certificates.crt", "w").write(bundle); open("junk/ca-certificates.crt", "w").write("-----BEGIN CERTIFICATE-----\nAAAA\n-----END CERTIFICATE-----\n")
     for name, dir, want in ROOTS:
@@ -102,4 +105,4 @@ finally:
     open("/etc/hosts", "w").write(hosts); open(BUNDLE, "w").write(bundle)
     for l in links: os.unlink(l)
     os.chdir("/"); shutil.rmtree(d)
-print("%d cases, %d wrong" % (len(CASES) + 1 + len(ROOTS), bad)); sys.exit(bad > 0)
+print("%d cases, %d wrong" % (len(CASES) + 2 + len(ROOTS), bad)); sys.exit(bad > 0)

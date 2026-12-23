@@ -137,7 +137,11 @@ def main():
             print("  %s at %d of %d/%d\n    ours %r\n    gh   %r" % (what, at, len(p), len(q), p[max(0, at - 60):at + 90], q[max(0, at - 60):at + 90]))
     log.close()
     used = {}
-    for l in [] if tls else open(d + "/tally"): i, a, b, _ = l.split(" ", 3); u = used.setdefault(int(i), [0, 0]); u[0] += int(a); u[1] += int(b)
+    for l in [] if tls else open(d + "/tally"):
+        i, a, b, path = l.split(" ", 3)
+        # gh asks this once a day, so whoever comes first pays. For a call that was handed over that is gh.
+        if path.strip() == "/event-subscriptions" and int(i) % 2 == 0 and int(i) // 2 < count and got[int(i) // 2][1]: continue
+        u = used.setdefault(int(i), [0, 0]); u[0] += int(a); u[1] += int(b)
     more = []; total = {}
     for i, c in enumerate(cases):
         a, b = used.get(i * 2, [0, 0]), used.get(i * 2 + 1, [0, 0]); t = total.setdefault(" ".join(c[:2]) if c[0] != "api" else "api graphql" if c[1] == "graphql" else "api rest", [0, 0, 0, 0])
