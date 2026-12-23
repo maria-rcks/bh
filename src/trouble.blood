@@ -30,12 +30,12 @@ fn http_trouble(s: Setup, r: Reply, path: str) -> str fails { Original } {
 fn reply_messages(v: J) -> str fails { Original } {
     let .Obj(_) = v else { return "" }
     let lines: Vec<str> = []
-    match (v.get("message") ?? J.Null) {
+    match member(v, "message") {
         .Str(m) => { if m != "" { lines.push(m.clone()) } }
         .Null => {}
         _ => return ""
     }
-    match (v.get("errors") ?? J.Null) {
+    match member(v, "errors") {
         .Null => {}
         .Arr(es) => for e in es {
             match e {
@@ -57,13 +57,24 @@ fn reply_messages(v: J) -> str fails { Original } {
     std.text.join(lines, "\n")
 }
 
+/// The member Go would put into a field named `key`: any spelling in capitals and small letters counts, and
+/// the last one that isn't null wins.
+fn member(v: J, key: str) -> J {
+    let out: J = .Null
+    if v is .Obj(ps) { for p in ps { if p.key.eq_ignore_ascii_case(key) { if !(p.val is .Null) { out = p.val.clone() } } } }
+    out
+}
+
 fn text_in(v: J, key: str) -> str fails { Original } {
-    match (v.get(key) ?? J.Null) {
+    match member(v, key) {
         .Str(t) => t.clone()
         .Null => ""
         _ => fail Original {}
     }
 }
+
+/// How Go's complaint about a value of another kind begins.
+fn wrong_kind(v: J) -> str { "json: cannot unmarshal ${if v is .Bool(_) { "bool" } else { kind_name(v) }} into Go value of type" }
 
 /// `GraphQL: message (path), message`.
 fn graphql_trouble(es: [J], v: J, issues_of: str) -> str fails { Original } {
@@ -72,12 +83,12 @@ fn graphql_trouble(es: [J], v: J, issues_of: str) -> str fails { Original } {
     for e in es {
         let .Obj(_) = e else { fail Original {} }
         let path: str = ""
-        if e.get("path") is .Some(.Arr(ps)) {
+        if member(e, "path") is .Arr(ps) {
             for i in 0..ps.len() {
                 if i > 0 { path.push(".") }
                 match ps[i] {
                     .Str(t) => path.push(t)
-                    .Num(x) => path.push(std.text.fmt_f64_fixed_ties_even(x, 0))
+                    .Num(x) => { if x != x.trunc() || x < 0.0 || x >= 1000000.0 { fail Original {} } else { path.push(std.text.fmt_f64_fixed_ties_even(x, 0)) } }
                     _ => fail Original {}
                 }
             }
@@ -189,13 +200,13 @@ fn without_controls(d: [u8]) -> std.bytes.Bytes {
     out
 }
 
-/// What Go says about bytes that aren't JSON, or "" when it has no complaint.
+/// What Go 1.27 says about bytes that aren't JSON, or "" when it has no complaint.
 fn json_trouble(d: [u8]) -> str {
     let r = Judge {}
     let bad = try r.value(d, 0)
     if bad is .Ok(_) {
         r.space(d)
-        if r.at < d.len() { return "${odd(d[r.at])} after top-level value\n" }
+        if r.at < d.len() { return "${odd(d, r.at)} after top-level value\n" }
         return ""
     }
     if bad is .Err(e) { return "${e.why}\n" }
@@ -205,13 +216,55 @@ fn json_trouble(d: [u8]) -> str {
 struct BadText { why: str }
 struct Judge { at: u64 = 0 }
 
-fn odd(c: u8) -> str {
-    let name: str = if c == '\'' { "\\'" } else if c == '"' { "\"" } else if c == '\\' { "\\\\" } else if c == 10 { "\\n" } else if c == 9 { "\\t" } else if c == 13 { "\\r" } else if c == 7 { "\\a" } else if c == 8 { "\\b" } else if c == 11 { "\\v" } else if c == 12 { "\\f" } else if c < 0x20 || c == 0x7F { "\\x${HEX[(c >> 4).to_u64()..(c >> 4).to_u64() + 1]}${HEX[(c & 15).to_u64()..(c & 15).to_u64() + 1]}" } else if c >= 0x80 && c < 0xA0 { "\\u00${HEX[(c >> 4).to_u64()..(c >> 4).to_u64() + 1]}${HEX[(c & 15).to_u64()..(c & 15).to_u64() + 1]}" } else {
-        let b = std.bytes.Bytes.new()
-        push_scalar(mut b, c.to_u32())
-        b.to_str() ?? "?"
+/// `invalid character 'x'` for the character at `at`. Bytes that aren't UTF-8 show as `\\x89`.
+fn odd(d: [u8], at: u64) -> str { "invalid character '${shown_char(d, at, '\'')}'" }
+
+fn hex2(c: u8) -> str { "${HEX[(c >> 4).to_u64()..(c >> 4).to_u64() + 1]}${HEX[(c & 15).to_u64()..(c & 15).to_u64() + 1]}" }
+
+/// One character as Go quotes it.
+fn shown_char(d: [u8], at: u64, quote: u8) -> str {
+    let c = d[at]
+    if c == quote { return if c == '"' { "\\\"" } else { "\\'" } }
+    if c == '\\' { return "\\\\" }
+    if c == 10 { return "\\n" }
+    if c == 9 { return "\\t" }
+    if c == 13 { return "\\r" }
+    if c == 7 { return "\\a" }
+    if c == 8 { return "\\b" }
+    if c == 11 { return "\\v" }
+    if c == 12 { return "\\f" }
+    if c < 0x20 || c == 0x7F { return "\\x${hex2(c)}" }
+    if c < 0x80 { return std.text.from_utf8_lossy(d[at..at + 1]) }
+    let n = char_size(d, at)
+    if n == 1 { return "\\x${hex2(c)}" }
+    // The ones without a shape of their own that turn up in text.
+    if c == 0xC2 && (d[at + 1] <= 0xA0 || d[at + 1] == 0xAD) { return "\\u00${hex2(d[at + 1])}" }
+    if c == 0xEF && d[at + 1] == 0xBB && d[at + 2] == 0xBF { return "\\ufeff" }
+    if c == 0xEF && d[at + 1] == 0xBF && d[at + 2] == 0xBD { return "\u{FFFD}" }
+    if c == 0xE2 && d[at + 1] == 0x80 && (d[at + 2] <= 0x8F || (d[at + 2] >= 0xA8 && d[at + 2] <= 0xAF)) { return "\\u20${hex2(d[at + 2] - 0x80)}" }
+    std.text.from_utf8_lossy(d[at..at + n])
+}
+
+/// The bytes of the character at `at`, or 1 when it isn't UTF-8.
+fn char_size(d: [u8], at: u64) -> u64 {
+    let c = d[at]
+    let n: u64 = if c < 0xC2 { 1 } else if c < 0xE0 { 2 } else if c < 0xF0 { 3 } else if c < 0xF5 { 4 } else { 1 }
+    if at + n > d.len() || !is_utf8(d[at..at + n]) { 1 } else { n }
+}
+
+/// An escape that means nothing, as far as `to`.
+fn bad_escape(d: [u8], from: u64, to: u64) -> BadText {
+    let plain = true
+    let at = from
+    let quoted: str = ""
+    while at < to {
+        let one = shown_char(d, at, '"')
+        // What needs an escape of its own is shown in quotes, with every backslash doubled.
+        if d[at] == '`' || d[at] == ' ' || (d[at] != '\\' && d[at] != '"' && one.starts_with("\\")) { plain = false }
+        quoted.push(one)
+        at += char_size(d, at)
     }
-    "invalid character '$name'"
+    BadText { why: "invalid escape sequence ${if plain { "`${std.text.from_utf8_lossy(d[from..to])}`" } else { "\"$quoted\"" }} in string" }
 }
 
 fn Judge.space(mut r: Judge, d: [u8]) { while r.at < d.len() && (d[r.at] == ' ' || d[r.at] == 10 || d[r.at] == 13 || d[r.at] == 9) { r.at += 1 } }
@@ -239,17 +292,17 @@ fn Judge.value(mut r: Judge, d: [u8], depth: u64) fails { BadText } {
             if c == '{' {
                 r.space(d)
                 let q = r.peek(d)?
-                if q != '"' { fail BadText { why: "${odd(q)} looking for beginning of object key string" } }
+                if q != '"' { fail BadText { why: "${odd(d, r.at)} looking for beginning of object key string" } }
                 r.text(d)?
                 r.space(d)
                 let k = r.peek(d)?
-                if k != ':' { fail BadText { why: "${odd(k)} after object key" } }
+                if k != ':' { fail BadText { why: "${odd(d, r.at)} after object key" } }
                 r.at += 1
             }
             r.value(d, depth + 1)?
             r.space(d)
             let e = r.peek(d)?
-            if e != ',' && e != end { fail BadText { why: "${odd(e)} after ${if c == '{' { "object key:value pair" } else { "array element" }}" } }
+            if e != ',' && e != end { fail BadText { why: "${odd(d, r.at)} after ${if c == '{' { "object key:value pair" } else { "array element" }}" } }
             r.at += 1
             if e == end { return }
         }
@@ -259,58 +312,65 @@ fn Judge.value(mut r: Judge, d: [u8], depth: u64) fails { BadText } {
         for i in 1..w.len() {
             r.at += 1
             let x = r.peek(d)?
-            if x != w.byte(i) { fail BadText { why: "${odd(x)} in literal $w (expecting '${w[i..i + 1]}')" } }
+            if x != w.byte(i) { fail BadText { why: "${odd(d, r.at)} in literal $w (expecting '${w[i..i + 1]}')" } }
         }
         r.at += 1
         return
     }
-    if c != '-' && !digit(d, r.at) { fail BadText { why: "${odd(c)} looking for beginning of value" } }
+    if c != '-' && !digit(d, r.at) { fail BadText { why: "${odd(d, r.at)} looking for beginning of value" } }
     if c == '-' {
         r.at += 1
-        r.digits(d, "in numeric literal")?
-    } else { r.digits(d, "")? }
+        r.digits(d)?
+    } else { r.digits(d)? }
     if r.at < d.len() && d[r.at] == '.' {
         r.at += 1
-        r.many(d, "after decimal point in numeric literal")?
+        r.many(d)?
     }
     if r.at < d.len() && (d[r.at] == 'e' || d[r.at] == 'E') {
         r.at += 1
         if r.peek(d)? == '+' || d[r.at] == '-' { r.at += 1 }
-        r.many(d, "in exponent of numeric literal")?
+        r.many(d)?
     }
 }
 
 /// One zero, or digits that don't start with one.
-fn Judge.digits(mut r: Judge, d: [u8], where_: str) fails { BadText } {
+fn Judge.digits(mut r: Judge, d: [u8]) fails { BadText } {
     if r.peek(d)? == '0' {
         r.at += 1
         return
     }
-    r.many(d, where_)?
+    r.many(d)?
 }
 
-fn Judge.many(mut r: Judge, d: [u8], where_: str) fails { BadText } {
-    let c = r.peek(d)?
-    if !digit(d, r.at) { fail BadText { why: "${odd(c)} $where_" } }
+fn Judge.many(mut r: Judge, d: [u8]) fails { BadText } {
+    let _ = r.peek(d)?
+    if !digit(d, r.at) { fail BadText { why: "${odd(d, r.at)} in numeric literal" } }
     while digit(d, r.at) { r.at += 1 }
 }
 
 fn Judge.text(mut r: Judge, d: [u8]) fails { BadText } {
     r.at += 1
     loop {
+        r.at = quiet_end(d, r.at)
         let c = r.peek(d)?
+        if c == '"' {
+            r.at += 1
+            return
+        }
+        if c < 0x20 { fail BadText { why: "${odd(d, r.at)} in string" } }
+        let from = r.at
         r.at += 1
-        if c == '"' { return }
-        if c < 0x20 { fail BadText { why: "${odd(c)} in string literal" } }
-        if c != '\\' { continue }
         let e = r.peek(d)?
         r.at += 1
         if e == 'u' {
-            for _ in 0..4 {
-                let h = r.peek(d)?
-                if !hex_byte(d, r.at) { fail BadText { why: "${odd(h)} in \\u hexadecimal character escape" } }
-                r.at += 1
+            let good: u64 = 0
+            while good < 4 && hex_byte(d, r.at + good) { good += 1 }
+            if good < 4 {
+                // Digits up to the end of the text could still go on.
+                if r.at + good >= d.len() { fail BadText { why: "unexpected end of JSON input" } }
+                fail bad_escape(d, from, std.num.min<u64>(from + 6, d.len()))
             }
-        } else if !(e == 'b' || e == 'f' || e == 'n' || e == 'r' || e == 't' || e == '\\' || e == '/' || e == '"') { fail BadText { why: "${odd(e)} in string escape code" } }
+            r.at += 4
+        } else if !(e == 'b' || e == 'f' || e == 'n' || e == 'r' || e == 't' || e == '\\' || e == '/' || e == '"') { fail bad_escape(d, from, from + 2) }
     }
 }

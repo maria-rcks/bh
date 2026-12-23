@@ -19,21 +19,31 @@ const UNUSUAL: [str; 21] = ["GH_FORCE_TTY", "GH_DEBUG", "DEBUG", "GH_COBRA", "GH
 
 fn env_text(name: str) -> str needs { std.sys.Env } { std.sys.Env.var(name) ?? "" }
 
-/// Everything about this call that isn't in its arguments, or the original when any of it is unusual.
-fn read_setup() -> Setup needs { Outside, Exec } fails { Original } {
+/// Hands over on a terminal and when the surroundings change what gh prints or where it connects.
+fn plain_call() needs { Outside, Exec } fails { Original } {
     if std.sys.Stdio.is_tty(1) { fail Original {} }
     // With a closed stream the next file opened takes its place; what gh does then is its own.
     if Exec.fcntl(1, 1) < 0 || Exec.fcntl(2, 1) < 0 { fail Original {} }
     if env_text("BLOOD_TOOLS_OFF") == "1" { fail Original {} }
     for n in UNUSUAL { if std.sys.Env.var_bytes(n) is .Some(v) { if v.len() > 0 { fail Original {} } } }
+}
+
+fn config_folder() -> str needs { std.sys.Env } fails { Original } {
+    let dir = env_text("GH_CONFIG_DIR")
+    if dir != "" { return dir }
+    let xdg = env_text("XDG_CONFIG_HOME")
+    if xdg != "" { return "$xdg/gh" }
+    let home = env_text("HOME")
+    if home == "" { fail Original {} }
+    "$home/.config/gh"
+}
+
+/// Everything about this call that isn't in its arguments, or the original when any of it is unusual.
+fn read_setup() -> Setup needs { Outside, Exec } fails { Original } {
+    plain_call()?
     let host = env_text("GH_HOST")
     if host != "" && host != "github.com" { fail Original {} }
-    let home = env_text("HOME")
-    let dir = env_text("GH_CONFIG_DIR")
-    if dir == "" {
-        let xdg = env_text("XDG_CONFIG_HOME")
-        if xdg != "" { dir = "$xdg/gh" } else if home != "" { dir = "$home/.config/gh" } else { fail Original {} }
-    }
+    let dir = config_folder()?
     let general = read_yaml("$dir/config.yml")?
     // Without this line gh first migrates the file.
     if yaml_get(general, "version") != "1" { fail Original {} }

@@ -207,12 +207,17 @@ fn show_reply(move r: Reply, graph: bool, program: E, newer: bool, filtered: boo
         body = clean.text
         if clean.cut { cut = cut_words(clean.left) }
         // Everything but plain printing reads the whole reply first.
-        if cut != "" && (graph || filtered || status >= 400) { fail Original { said: cut } }
+        if cut != "" && (graph || filtered || status >= 400) { return ended(cut, mut done) }
     }
-    if json && (graph || status >= 400) { message = error_text(body, status)? }
+    if json && (graph || status >= 400) {
+        match error_text(body, status)? {
+            .Ok(m) => { message = m.clone() }
+            .Err(why) => return ended(why, mut done)
+        }
+    }
     if message == "" && filtered {
         let ran = try { run_filter(program, body.view_of(), newer)? } catch {
-            BadJson { .. } => fail Original { said: json_trouble(body.view_of()) }
+            BadJson { .. } => return ended(not_json(body.view_of())?, mut done)
             _ => fail Original {}
         }
         print_outputs(ran.outs, mut done.out)
@@ -259,35 +264,46 @@ fn show_reply(move r: Reply, graph: bool, program: E, newer: bool, filtered: boo
     true
 }
 
+/// Ends the command after what earlier pages printed.
+fn ended(why: str, mut done: Done) -> bool {
+    done.err.push(why)
+    true
+}
+
+/// What is wrong with a reply that couldn't be read, or the original when nothing is by Go's rules.
+fn not_json(d: [u8]) -> str fails { Original } {
+    let why = json_trouble(d)
+    if why == "" { fail Original {} }
+    why
+}
+
 /// What gh takes from an error reply, or "" when it finds nothing to say.
-fn error_text(body: std.bytes.Bytes, status: u64) -> str fails { Original } {
-    let v = parse_json(body, false) ?? fail Original { said: json_trouble(body.view_of()) }
-    let .Obj(ps) = v else { fail Original {} }
-    let message: str = ""
-    let errors: J = .Null
-    for p in ps {
-        if p.key == "message" {
-            match p.val {
-                .Str(s) => { message = s.clone() }
-                .Null => {}
-                _ => fail Original {}
-            }
-        } else if p.key == "errors" { errors = p.val.clone() } else if p.key.eq_ignore_ascii_case("message") || p.key.eq_ignore_ascii_case("errors") { fail Original {} }
+/// `Err` is what Go says about a body that isn't an object.
+fn error_text(body: std.bytes.Bytes, status: u64) -> Result<str, str> fails { Original } {
+    let read: Option<J> = try parse_json(body, false)
+    let .Some(v) = read else { return .Err(not_json(body.view_of())?) }
+    match v {
+        .Null => return .Ok("")
+        .Obj(_) => {}
+        _ => return .Err("${wrong_kind(v)} struct { Message string; Errors jsontext.Value }\n")
     }
-    if errors is .Str(e) { if e != "" { return if message != "" { "$e ($message)" } else { e.clone() } } }
-    if message != "" { return "$message (HTTP $status)" }
-    let .Arr(xs) = errors else { return "" }
+    let message: str = text_in(v, "message")?
+    let errors: J = member(v, "errors")
+    if errors is .Str(e) { if e != "" { return .Ok(if message != "" { "$e ($message)" } else { e.clone() }) } }
+    if message != "" { return .Ok("$message (HTTP $status)") }
+    let .Arr(xs) = errors else { return .Ok("") }
     let lines: Vec<str> = []
+    // Go reads every error into the same place, so one without a message repeats the last.
+    let last: str = ""
     for x in xs {
         match x {
             .Str(e) => lines.push(e.clone())
-            .Obj(qs) => {
-                let own: Option<str> = .None
-                for q in qs { if q.key.eq_ignore_ascii_case("message") { if q.val is .Str(m) { if q.key == "message" && own is .None { own = .Some(m.clone()) } else { fail Original {} } } else { fail Original {} } } }
-                lines.push(own ?? fail Original {})
+            .Obj(_) => {
+                if !(member(x, "message") is .Null) { last = text_in(x, "message")? }
+                lines.push(last.clone())
             }
             _ => {}
         }
     }
-    std.text.join(lines, "\n")
+    .Ok(std.text.join(lines, "\n"))
 }

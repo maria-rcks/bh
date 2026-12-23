@@ -59,7 +59,7 @@ fn pour(packed: [u8]) -> str needs { std.sys.Stdio } fails { std.sys.IoError } {
         let clean = sanitize(std.bytes.Bytes.from_vec(move buf))
         buf = rest
         if clean.text.len() > 0 { std.sys.Stdio.write_out(clean.text)? }
-        if clean.cut { return cut_words(whole - z.bytes_out() + buf.len() + clean.left) }
+        if clean.cut { return cut_words((whole + buf.len() + clean.left).saturating_sub(z.bytes_out())) }
         if last { return "" }
     }
 }
@@ -86,9 +86,14 @@ fn write_trouble(kind: std.sys.IoKind) -> str {
 }
 
 fn run(words: [str]) -> Done needs { Wire, Outside, Exec } fails { Original, Broken } {
-    if words.len() < 2 { fail Original {} }
     // Words that aren't UTF-8 arrive changed. The original gets the bytes.
     for w in words { if w.contains("\u{FFFD}") { fail Original {} } }
+    if words.len() == 1 && (words[0] == "--version" || words[0] == "version") {
+        let out = std.bytes.Bytes.new()
+        out.push_str(version_text()?)
+        return Done { out }
+    }
+    if words.len() < 2 { fail Original {} }
     let mine = words[0] == "api" || (words[0] == "pr" && listed(["view", "list", "ls", "diff", "checks"], words[1])) || (words[0] == "issue" && words[1] == "view")
     if !mine { fail Original {} }
     let s = read_setup()?

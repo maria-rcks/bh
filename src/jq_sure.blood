@@ -9,7 +9,9 @@ fn sure(e: E, newer: bool) -> bool {
         .Slice { of, from, to } => sure(of, newer) && maybe_sure(from, newer) && maybe_sure(to, newer)
         .Text { how, parts } => (how == "" || format_known(how)) && parts.all({ p => sure(p, newer) })
         .Format(how) => format_known(how)
-        .Pipe { l, r } | .Comma { l, r } | .And { l, r } | .Or { l, r } | .Alt { l, r } | .Op { op: _, l, r } => sure(l, newer) && sure(r, newer)
+        // 0.12.20 also gets a constant list or object right behind an `if` wrong.
+        .Pipe { l, r } => !(newer && l is .If { .. } && written_out(if r is .Pipe { l: first, r: _ } { first } else { r })) && sure(l, newer) && sure(r, newer)
+        .Comma { l, r } | .And { l, r } | .Or { l, r } | .Alt { l, r } | .Op { op: _, l, r } => sure(l, newer) && sure(r, newer)
         .Neg(x) => sure(x, newer)
         .List(x) => maybe_sure(x, newer)
         .Object(entries) => entries.all({ p => sure(p.key, newer) && sure(p.val, newer) })
@@ -20,6 +22,13 @@ fn sure(e: E, newer: bool) -> bool {
         .Reduce { from, name: _, start, step } => sure(from, newer) && sure(start, newer) && sure(step, newer)
         .Call { name, args } => args.all({ a => sure(a, newer) }) && call_sure(name, args, newer)
     }
+}
+
+/// Whether `e` is a value written out, which looks at nothing.
+fn written_out(e: E) -> bool {
+    if !(e is .List(_) || e is .Object(_) || e is .Lit(_)) { return false }
+    let .Some { keys, each } = need_of(e, .All) else { return false }
+    keys.len() == 0 && each is .None
 }
 
 fn maybe_sure(e: Option<E>, newer: bool) -> bool { if e is .Some(x) { sure(x, newer) } else { true } }

@@ -22,7 +22,7 @@ bh was written by an AI agent that had the source of the GitHub CLI open. Everyt
 
 **gojq** ([itchyny/gojq](https://github.com/itchyny/gojq), MIT), at 0.12.19 and 0.12.20: `builtin.jq`, `func.go`, `compare.go`, `operator.go`, `encoder.go`, `compiler.go`, `number.go`, `error.go`, `preview.go`, parts of `execute.go` and `lexer.go`, the precedence table and some rules of `parser.go.y`, and `CHANGELOG.md`. Used in `src/jq_parse.blood`, `src/jq_run.blood`, `src/jq_regex.blood` and `src/json.blood`.
 
-**Go** (BSD-3-Clause), at 1.23 and 1.27.1: `src/sort/{sort,slice,zsortfunc}.go`. The sort in `src/checks.blood` is a port: `gh pr checks` compares in a way that isn't a consistent order, so its output depends on the algorithm.
+**Go** (BSD-3-Clause), at 1.23 and 1.27.1: `src/sort/{sort,slice,zsortfunc}.go`, and parts of `src/encoding/json` for the words of its errors: `v2_scanner.go`, `v2_inject.go`, `jsontext/errors.go`, `internal/jsonwire/{decode,wire}.go`. Those are followed in `src/trouble.blood`. The sort in `src/checks.blood` is a port: `gh pr checks` compares in a way that isn't a consistent order, so its output depends on the algorithm.
 
 **Blood** ([anomalyco/blood](https://github.com/anomalyco/blood), MIT): the guides, the standard library, the packages `http`, `tls`, `regex` and `jni`, and the example `bjq`. `std/sys/darwin_tls_roots.blood` and `pkg/jni/jni.blood` showed how to call a library that is opened at run time, for `src/openssl.blood`.
 
@@ -33,10 +33,12 @@ bh was written by an AI agent that had the source of the GitHub CLI open. Everyt
 - The tests of the GitHub CLI, go-gh and gojq. Their lines were counted, no more.
 - The source and headers of OpenSSL, and the source of any other TLS client. `src/openssl.blood` was written from what is publicly known about OpenSSL's functions.
 - `shurcooL/graphql` and `google/shlex`.
-- For cobra and pflag (Apache-2.0 and BSD-3-Clause), Go's `encoding/json` (BSD-3-Clause) and the YAML library in go-gh (MIT and Apache-2.0), no record was found that they were opened. `src/args.blood`, `src/json.blood` and `src/conf.blood` follow what gh does with them.
+- For cobra and pflag (Apache-2.0 and BSD-3-Clause), the rest of Go's `encoding/json` (BSD-3-Clause) and the YAML library in go-gh (MIT and Apache-2.0), no record was found that they were opened. `src/args.blood`, `src/json.blood` and `src/conf.blood` follow what gh does with them.
 
 An AI model also knows such projects from its training. What it wrote from there was checked against gh by running both.
 
-## Only run, for the tests
+## Only run, for the tests and the measurements
 
-gh itself, gojq through go-gh, and graphql-core. `test/setup.sh` and `test/jq.sh` fetch them. No test and no test file of another project is in this repository.
+gh itself, gojq through go-gh, and graphql-core. `test/setup.sh` and `test/jq.sh` fetch them. The other clients in `bench/rivals.sh` are only run too. In gcli (BSD-2-Clause), gh-rs and gitar (MIT) a few lines were looked up to learn where they take their settings from and which header they send.
+
+No test and no test file of another project is in this repository.

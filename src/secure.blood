@@ -158,6 +158,8 @@ fn Pipe.plain(path: str) -> Pipe needs { Wire } fails { Broken } {
 /// The roots `gh` would trust: the system's folder when its files are named by hash, else its bundle.
 fn system_roots() -> openssl.Roots needs { Wire } fails { Broken } {
     let folder = "/etc/ssl/certs"
+    // Reading the folder's 250 names takes longer than looking for a few roots that are in nearly every one.
+    for n in ["f30dd6ad", "3513523f", "607986c7", "ce5e74ef"] { if std.sys.Fs.exists("$folder/$n.0") ?? false { return .Folder { path: folder } } }
     let listed = std.sys.Fs.list(folder) ?? []
     for e in listed {
         let d: [u8] = e.name

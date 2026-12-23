@@ -17,11 +17,14 @@ fn graphql(s: Setup, mut l: Line, query: str, vars: Vec<Pair>, issues_of: str) -
     let r = l.ask(Ask { host: API, path: "/graphql", body: b.to_str() ?? fail Original {}, headers, token: s.token.clone() })?
     open_up(mut r)?
     if r.status < 200 || r.status > 299 { fail Original { said: http_trouble(s, r, "/graphql")? } }
-    if r.status != 200 || !r.is_json() { fail Original {} }
-    let clean = sanitize(std.mem.take(mut r.body))
+    if r.status != 200 { fail Original {} }
+    // Only JSON goes through gh's cleaning; it reads whatever comes as JSON, though.
+    let clean = if r.is_json() { sanitize(std.mem.take(mut r.body)) } else { Clean { text: std.mem.take(mut r.body) } }
     if clean.cut { fail Original {} }
-    let v = parse_reply(clean.text) ?? fail Original { said: json_trouble(clean.text.view_of()) }
-    if v.get("errors") is .Some(.Arr(es)) { if es.len() > 0 { fail Original { said: "${graphql_trouble(es, v, issues_of)?}\n${sso_note(r)}" } } }
+    let read: Option<J> = try parse_reply(clean.text)
+    let .Some(v) = read else { fail Original { said: "${not_json(clean.text.view_of())?}${sso_note(r)}" } }
+    if !(v is .Obj(_) || v is .Null) { fail Original { said: "${wrong_kind(v)} api.graphQLResponse\n${sso_note(r)}" } }
+    if member(v, "errors") is .Arr(es) { if es.len() > 0 { fail Original { said: "${graphql_trouble(es, v, issues_of)?}\n${sso_note(r)}" } } }
     let .Some(data) = v.get("data") else { fail Original {} }
     data.to_owned()
 }

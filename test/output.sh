@@ -19,4 +19,7 @@ one $o $g "closed input" "\$g ${c[*]} <&- | md5sum; echo \$?"
 one $o $g "C locale" "LC_ALL=C \$g pr view 7 -R o/r --json title,body,comments | md5sum"
 one $o $g "UTF-8 locale" "LC_ALL=C.UTF-8 \$g pr view 7 -R o/r --json title,body,comments | md5sum"
 one $o $g "no such folder" "cd $d && mkdir gone && cd gone && rmdir ../gone && \$g ${e[*]}; echo \$?"
+one $o $g "version" "\$g --version; \$g version; echo \$?"
+one $o $g "version, broken settings" "mkdir -p $d/bad; echo 'a: [' > $d/bad/config.yml; GH_CONFIG_DIR=$d/bad \$g --version; echo \$?"
+one $o $g "version, no settings" "GH_CONFIG_DIR=$d/none \$g --version; echo \$?"
 kill $f; rm -rf $d; exit $bad

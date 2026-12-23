@@ -24,6 +24,23 @@ fn compared_version() -> str needs { std.sys.Env, std.sys.Fs, std.sys.Process } 
     version
 }
 
+/// `gh --version` in the original's own words, for any version of it. It is asked once, like above.
+fn version_text() -> str needs { Outside, Exec } fails { Original } {
+    plain_call()?
+    // With settings that it can't read, gh doesn't get as far as its version.
+    let settings = config_folder()?
+    for f in ["config.yml", "hosts.yml"] { if std.sys.Fs.exists("$settings/$f") ?? true { let _ = read_yaml("$settings/$f")? } }
+    let path = original_path() ?? fail Original {}
+    let mark = file_mark(path)?
+    let dir = cache_folder() ?? fail Original {}
+    for again in [false, true] {
+        let known = std.sys.Fs.read_text("$dir/words") ?? ""
+        if known.starts_with(mark) { return known[mark.len()..known.len()].clone() }
+        if !again { let _ = ask_version(path, mark, dir, "$dir/original")? }
+    }
+    fail Original {}
+}
+
 /// Where notes are kept from one call to the next.
 fn cache_folder() -> Option<str> needs { std.sys.Env } {
     let base = env_text("XDG_CACHE_HOME")
@@ -62,10 +79,12 @@ fn ask_version(path: str, mark: str, dir: str, note: str) -> str needs { std.sys
     cmd.stderr = .Null
     let said = try std.sys.Process.run_status(cmd)
     let version: str = ""
+    let text: str = ""
     if said is .Ok(o) {
         // `gh version 2.102.0 (2026-09-30)`
         let words = o.stdout.split(" ")
         if words.len() > 2 && words[0] == "gh" && words[1] == "version" { version = words[2].trim().clone() }
+        text = o.stdout.clone()
     }
     // An ask that failed says nothing about gh. Kept, it would send every later call away.
     if version == "" {
@@ -73,6 +92,8 @@ fn ask_version(path: str, mark: str, dir: str, note: str) -> str needs { std.sys
         fail Original {}
     }
     let kept = try {
+        std.sys.write_text(draft, "$mark$text")?
+        std.sys.Fs.rename(draft, "$dir/words")?
         std.sys.write_text(draft, "$mark$version\n")?
         std.sys.Fs.rename(draft, note)?
         true

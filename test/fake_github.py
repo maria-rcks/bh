@@ -265,6 +265,7 @@ class Handler(BaseHTTPRequestHandler):
             kind, n, repo = e.args
             # Other ways to fail, by the last digit.
             if n % 10 == 1: return self.send(502, b"<html>bad gateway</html>", "text/html")
+            if n % 20 == 16: return self.send(200, b"<html>sign in to the network</html>", "text/html", headers=[("X-GitHub-SSO", "required; url=https://github.com/orgs/o/sso?x=1")])
             if n % 10 == 2: return self.send(401, b'{"message":"Bad credentials","documentation_url":"https://docs"}')
             if n % 10 == 3: return self.send(403, b'{"message":"You have exceeded a secondary rate limit.\\nWait a <b>","errors":["one",{"resource":"R","field":"f","code":"invalid"}]}', headers=[("X-GitHub-SSO", "required; url=https://github.com/orgs/o/sso?x=1")] if n % 20 == 3 else [("X-OAuth-Scopes", "gist, admin:org"), ("X-Accepted-OAuth-Scopes", "read:org, repo")])
             if n % 10 == 4: out = {"errors": [{"type": "RATE_LIMITED", "message": "API rate limit exceeded for user ID 1."}]}
@@ -304,7 +305,7 @@ class Handler(BaseHTTPRequestHandler):
             return self.send(200, body)
         if p == "/fake/moved": return self.send(301, b'{"message":"Moved Permanently"}', headers=[("Location", "https://api.github.com/fake/any/%s" % u.query)])
         if p.startswith("/fake/status/"):
-            n = int(p.rsplit("/", 1)[1]); body = r.choice([{"message": "Not Found", "documentation_url": "u", "status": str(n)}, {"message": "Validation <Failed>\nx", "errors": [{"resource": "Search", "code": "invalid"}]}, {"message": "No commit found for SHA: x"}, {"errors": ["one", {"message": "two"}]}, {"message": "", "errors": "text"}, {"other": 1}])
+            n = int(p.rsplit("/", 1)[1]); body = r.choice([["a", {"b": 1}], None, "text", {"Message": "In capitals", "ERRORS": [{"Message": "x"}]}, {"errors": [{"message": "one"}, {}, "three"]}, {"message": "Not Found", "documentation_url": "u", "status": str(n)}, {"message": "Validation <Failed>\nx", "errors": [{"resource": "Search", "code": "invalid"}]}, {"message": "No commit found for SHA: x"}, {"errors": ["one", {"message": "two"}]}, {"message": "", "errors": "text"}, {"other": 1}])
             return self.send(n, self.dump(body, r), headers=scopes)
         if p.startswith("/fake/scope"): return self.send(404, b'{"message":"Not Found"}', headers=[("X-OAuth-Scopes", "gist"), ("X-Accepted-OAuth-Scopes", "repo")])
         if p.startswith("/fake/html"): return self.send(502, b"<html>bad gateway</html>", "text/html")
