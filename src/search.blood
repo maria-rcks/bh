@@ -154,7 +154,12 @@ fn run_search(words: [str], s: Setup, prs: bool) -> Done needs { Wire, Exec } fa
         let r = ask_rest(s, mut line, "/search/issues$q", "application/vnd.github.v3+json")?
         if r.status < 200 || r.status > 299 { fail Original { said: search_trouble(r, query)? } }
         let next = page_number(r)?
-        for x in list_at(rest_value(s, mut r, "")?, "items")? {
+        // gh reads a search as a stream: it stops after the first value and has other words for one that ends early.
+        let v = try { rest_value(s, mut r, "")? } catch {
+            Original { said } => fail Original { said: if s.single || said.starts_with("invalid character") && !said.contains("after top-level value") { said } else { "" } }
+        }
+        if !fits(v, FOUND_NAMES) { fail Original {} }
+        for x in list_at(v, "items")? {
             if left == 0 { break }
             found.push(x.clone())
             left -= 1

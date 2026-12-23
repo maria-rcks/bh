@@ -186,7 +186,7 @@ def job(repo, run, i):
     r = rng("job", repo, run, i); long = r.random() < .1
     step = lambda k: {"name": text(r, 3), "status": "completed", "conclusion": r.choice(["success", "failure", "failure", "timed_out", None]), "number": k, "started_at": maybe(r, when(r)), "completed_at": maybe(r, when(r))}
     steps = r.choice([None, [step(k) for k in range(1, r.randrange(1, 5))], [step(k) for k in range(1, r.randrange(2, 5))]]); steps and r.random() < .2 and steps.reverse()
-    return {"id": 5 * 10**10 + (run - 10**10) * 1000 + i, "run_id": run, "status": r.choice(["completed"] * 12 + ["in_progress"]), "conclusion": r.choice(["success", "failure", "failure", "skipped", "cancelled", None]), "name": r.choice([text(r, 3), "build / test (a: b, %d)" % i, "Ünit 😀 " + "x" * r.randrange(75, 95) + "😀😀 end" if long else "job %d" % i]), "steps": steps, "started_at": when(r), "completed_at": maybe(r, when(r)), "html_url": "https://github.com/%s/job/%d" % (repo, i)}
+    return {"id": 5 * 10**10 + (run - 10**10) * 1000 + i, "run_id": run, "status": r.choice(["completed"] * 12 + ["in_progress"]), "conclusion": r.choice(["success", "failure", "failure", "skipped", "cancelled", None]), "name": r.choice([text(r, 3), "build / test (a: b, %d)" % i, "Ünit 😀 " + "x" * r.randrange(75, 95) + "😀😀 end" if long else "job %d" % i]), "steps": steps, "started_at": when(r), "completed_at": maybe(r, when(r)), "html_url": "https://github.com/%s/job/%d" % (repo, i), "labels": ["ubuntu-latest"]}
 
 
 def log_text(r):
@@ -333,10 +333,21 @@ class Handler(BaseHTTPRequestHandler):
             self.wfile.write(b"0\r\n\r\n")
         else: self.send_header("Content-Length", str(len(body))); self.end_headers(); self.wfile.write(body)
 
-    def dump(self, x, r): return json.dumps(x, ensure_ascii=r.random() < .5, separators=r.choice([(",", ":"), (", ", ": ")])).encode("utf-8", "surrogatepass")
+    asked = b""
+
+    def dump(self, x, r):
+        t = json.dumps(x, ensure_ascii=r.random() < .5, separators=r.choice([(",", ":"), (", ", ": ")])).encode("utf-8", "surrogatepass")
+        # A repository named odd-FIELD-HOW gets that field with a value of another type, twice or in capitals.
+        m = re.search(rb"odd-(\w+)-(text|number|yes|list|object|twice|upper)", self.path.encode() + b" " + self.asked)
+        if not m: return t
+        key = b'"' + m[1] + b'":'; value = {b"text": b'"true"', b"number": b"1", b"yes": b"true", b"list": b"[true]", b"object": b'{"a":1}'}.get(m[2]); assert key in t, "nothing to bend"
+        if m[2] == b"twice": return t.replace(key, key + b'"first",' + key)
+        if m[2] == b"upper": return t.replace(key, key.upper())
+        # The bent one comes last, so it counts for whoever takes the last.
+        return re.sub(re.escape(key) + rb'\s*(?:"(?:[^"\\]|\\.)*"|[-\w.]+|(?=[\[{]))', lambda h: key + value + (b',"was":' if h[0].rstrip().endswith(b":") else b""), t)
 
     def do_POST(self):
-        raw = self.rfile.read(int(self.headers["Content-Length"]))
+        raw = self.asked = self.rfile.read(int(self.headers["Content-Length"]))
         q = json.loads(raw); r = rng(json.dumps(q, sort_keys=True))
         try: d = Doc(q["query"]); self.count(0, max(1, round(points(d, d.op, q.get("variables") or {}) / 100)))
         except Exception: self.count(0, 1)
@@ -393,11 +404,11 @@ class Handler(BaseHTTPRequestHandler):
 
     def actions(self, repo, what, q, r, p, scopes):
         w = rng("workflows", repo); many = w.choice([0, 1, 3, 5, 100, 130])
-        flows = [{"id": 100 + i, "name": w.choice(["CI", "ci", "Release", "Déploy", "a, b", text(w, 2), ""]) if i % 3 else "CI %d" % i, "path": ".github/workflows/w%d.yml" % i, "state": w.choice(["active"] * 4 + ["disabled_manually", "disabled_inactivity", "deleted"])} for i in range(many)]
+        flows = [{"id": 100 + i, "name": w.choice(["CI", "ci", "Release", "Déploy", "a, b", text(w, 2), ""]) if i % 3 else "CI %d" % i, "path": ".github/workflows/w%d.yml" % i, "state": w.choice(["active"] * 4 + ["disabled_manually", "disabled_inactivity", "deleted"]), "created_at": "2020-01-10T23:10:37.000Z"} for i in range(many)]
         def one(r, i):
             done = r.random() < .8
             return {"id": 10**10 + i, "name": text(r, 2), "display_title": r.choice(["", text(r, 6)]), "head_branch": r.choice([None, "main", "b x/é"]), "head_sha": "%040x" % r.getrandbits(160), "created_at": when(r), "updated_at": when(r), "run_started_at": maybe(r, when(r)), "run_attempt": r.choice([1, 2]), "status": "completed" if done else r.choice(["queued", "in_progress", None]), "conclusion": r.choice(["success", "failure", "cancelled", "skipped"]) if done else None,
-                    "event": "push", "run_number": r.randrange(9999), "workflow_id": 100 + r.randrange(max(1, many) + 2), "html_url": "https://github.com/%s/actions/runs/%d" % (repo, i), "jobs_url": "https://api.github.com/repos/%s/actions/runs/%d/jobs" % (repo, 10**10 + i), "head_repository": r.choice([None, {"name": repo.split("/")[1], "owner": {"login": repo.split("/")[0]}}]), "head_commit": {"message": text(r)}, "pull_requests": []}
+                    "event": "push", "run_number": r.randrange(9999), "workflow_id": 100 + r.randrange(max(1, many) + 2), "html_url": "https://github.com/%s/actions/runs/%d" % (repo, i), "jobs_url": "https://api.github.com/repos/%s/actions/runs/%d/jobs" % (repo, 10**10 + i), "head_repository": r.choice([None, {"name": repo.split("/")[1], "owner": {"login": repo.split("/")[0]}}]), "head_commit": {"id": "%040x" % r.getrandbits(160), "message": text(r), "timestamp": when(r), "author": {"name": "Ada", "email": "a@b"}}, "pull_requests": []}
         if r.random() < .07: return self.fail(r, scopes)
         if what == "workflows":
             n, per = int(q["page"][0]), int(q["per_page"][0]); return self.send(200, self.dump({"total_count": many, "workflows": flows[(n - 1) * per:n * per]}, r))
@@ -428,7 +439,7 @@ class Handler(BaseHTTPRequestHandler):
         def item(r, i):
             pull = r.random() < .5
             x = {"node_id": "I_%d" % i, "number": i + 1, "title": r.choice([text(r, 6), "  two  spaces\n and\ttab ", "x"]), "user": user(r), "assignees": [user(r) for _ in range(r.randrange(3))], "author_association": r.choice(["NONE", "MEMBER"]), "body": maybe(r, text(r, 20)), "closed_at": maybe(r, when(r)), "comments": r.randrange(9), "created_at": when(r), "updated_at": when(r), "labels": [{"color": "ff0000", "description": maybe(r, "d"), "node_id": "L", "name": r.choice(["bug", "a b", "é"]), "id": 1} for _ in range(r.randrange(3))],
-                 "locked": r.random() < .2, "repository_url": "https://api.github.com/repos/o%d/r-%d" % (r.randrange(3), r.randrange(3)), "state": r.choice(["open", "closed"]), "state_reason": None, "html_url": "https://github.com/o/r/issues/%d" % i}
+                 "locked": r.random() < .2, "repository_url": "https://api.github.com/repos/o%d/r-%d" % (r.randrange(3), r.randrange(3)), "state": r.choice(["open", "closed"]), "state_reason": None, "html_url": "https://github.com/o/r/issues/%d" % i, "status": {"id": 1, "name": "Todo"}, "type": maybe(r, {"id": 5, "name": "Bug"}), "milestone": None}
             if pull: x.update(draft=r.random() < .3, pull_request={"html_url": "https://github.com/o/r/pull/%d" % i, "merged_at": maybe(r, when(r))})
             return x
         go = "https://api.github.com/search/issues?q=x&per_page=%d&page=%d"; links = [("Link", "<%s>; rel=\"next\"" % (go % (per, n + 1)))] if n * per < total else []

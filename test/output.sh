@@ -13,8 +13,9 @@ one $o $g "full disk" "\$g ${c[*]} > /dev/full; echo \$?"
 one $o $g "full disk, error reply" "\$g ${e[*]} > /dev/full; echo \$?"
 one $o $g "closed output" "\$g ${c[*]} >&-; echo \$?"
 one $o $g "closed error stream" "\$g ${e[*]} 2>&-; echo \$?"
-one $o $g "reader leaves early" "for i in 1 2 3; do \$g ${c[*]} | head -c 1 > /dev/null; echo \${PIPESTATUS[0]}; done"
-one $o $g "reader never reads" "\$g ${c[*]} | true; echo \${PIPESTATUS[0]}"
+# More than a pipe holds, or it's chance whether the reader has left by the time of the last write.
+one $o $g "reader leaves early" "for i in 1 2 3; do \$g api fake/large/2 | head -c 1 > /dev/null; echo \${PIPESTATUS[0]}; done"
+one $o $g "reader never reads" "\$g api fake/large/2 | true; echo \${PIPESTATUS[0]}"
 one $o $g "closed input" "\$g ${c[*]} <&- | md5sum; echo \$?"
 one $o $g "C locale" "LC_ALL=C \$g pr view 7 -R o/r --json title,body,comments | md5sum"
 one $o $g "UTF-8 locale" "LC_ALL=C.UTF-8 \$g pr view 7 -R o/r --json title,body,comments | md5sum"
@@ -47,5 +48,15 @@ one $o $g "version, full disk" "\$g --version > /dev/full; echo \$?"
 one $o $g "version, settings a file" "echo x > $d/file; GH_CONFIG_DIR=$d/file \$g --version > $d/v 2>&1; echo \$?; head -c 60 $d/v"
 for n in 1 4 5 8; do one $o $g "reply without its last $n" "\$g api fake/cut/$n > $d/v; echo \$?"; done
 for n in 0 1 2 3 8 9 40 41 100 101; do one $o $g "reply, more after its end, $n" "\$g api fake/more/$n | md5sum; echo \${PIPESTATUS[0]}"; done
+# gh gives up when a value has another type, and takes the last of two in any letters. Half a list would look whole.
+while IFS='|' read -r w k; do for x in $k; do one $o $g "odd reply: $w, $x" "\$g $w -R o/odd-$x | md5sum; echo \${PIPESTATUS[0]}"; done; done <<'Q'
+issue list -L 150|hasNextPage-text hasNextPage-number hasNextPage-list hasNextPage-object endCursor-number title-twice title-upper number-text labels-list
+pr list -L 150 --json number,isDraft,createdAt|hasNextPage-text hasNextPage-list isDraft-number createdAt-text createdAt-yes number-twice number-upper
+pr checks 7|hasNextPage-text name-number conclusion-list
+run list --json name|total_count-yes head_commit-list id-text run_attempt-text event-object name-twice name-upper
+run view 10000000007 --json name|jobs_url-number head_repository-text head_branch-yes
+release list|hasNextPage-text isDraft-text publishedAt-text
+search issues x|total_count-text incomplete_results-number created_at-text labels-text site_admin-text title-twice title-upper
+Q
 for n in 150 300 9999 10001; do one $o $g "error, $n deep" "\$g api fake/deep/$n --jq .a | md5sum; echo \$?"; done
 kill $f; rm -rf $d; exit $bad

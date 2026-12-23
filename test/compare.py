@@ -271,6 +271,9 @@ def main():
     for l in list(dict.fromkeys(open(d + "/fake.log").read().split("\n")))[:6]:
         if l: print("fake github said:", l[:400])
     for k in sorted(own | over): print("%-13s %5d here, %4d handed over" % (k, own[k], over[k]))
+    # What bh asks about and then leaves to gh costs twice. Some of these calls are odd on purpose, most aren't.
+    for k in sorted(own | over):
+        if k[:3] != "api" and own[k] + over[k] >= 20 and over[k] > .4 * (own[k] + over[k]): print("TOO MANY handed over:", k); bad += 1
     print("%d of %d equal, %d different%s (seed %d)" % (count - bad - len(spared), count, bad, ", %d where gh is refused what it doesn't print" % len(spared) if spared else "", seed))
     if "TOKEN SENT" in open(d + "/fake.log").read(): print("Traceback: the token went to another host"); bad += 1
     sys.exit(bad + len(more) > 0)

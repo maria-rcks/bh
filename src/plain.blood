@@ -362,7 +362,9 @@ fn shown_run(a: Args, s: Setup, mut line: Line, repo: Repo, run: J, jobs: [J], w
         if clean.cut { fail Original {} }
         let read: Option<J> = try parse_reply(clean.text)
         let .Some(.Arr(xs)) = read else { fail Original {} }
+        let slots = slots_of(REST_NAMES)
         for x in xs {
+            if !fits_in(x, REST_NAMES, slots) { fail Original {} }
             let level = text_at(x, "annotation_level")?
             if notes.len() > 0 { notes.push_byte(10) }
             notes.push_str("${if level == "failure" { "X" } else if level == "warning" { "!" } else { "-" }} ${text_at(x, "message")?}\n${text_at(j, "name")?}: ${text_at(x, "path")?}#${whole_at(x, "start_line")?}\n")

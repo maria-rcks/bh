@@ -32,6 +32,8 @@ fn post_vars(s: Setup, mut l: Line, query: str, vars: Vec<Pair>) -> Reply needs 
     headers.push(Header { name: "Accept", value: "application/vnd.github.merge-info-preview+json, application/vnd.github.nebula-preview" })
     headers.push(Header { name: "GraphQL-Features", value: "merge_queue" })
     let r = l.ask(Ask { host: API, path: "/graphql", body: b.to_str() ?? fail Original {}, headers, token: l.token.clone() })?
+    // Go asks again at the other place, with the same question.
+    if r.status == 307 || r.status == 308 { fail Original {} }
     open_up(mut r)?
     r
 }
@@ -45,7 +47,9 @@ fn graphql_data(move r: Reply, issues_of: str) -> J fails { Original } {
     let read: Option<J> = try parse_reply(clean.text)
     let .Some(v) = read else { fail Original { said: "${not_json(clean.text.view_of())?}${sso_note(r)}" } }
     if !(v is .Obj(_) || v is .Null) { fail Original { said: "${wrong_kind(v)} api.graphQLResponse\n${sso_note(r)}" } }
-    if member(v, "errors") is .Arr(es) { if es.len() > 0 { fail Original { said: "${graphql_trouble(es, v, issues_of)?}\n${sso_note(r)}" } } }
+    let errors: J = member(v, "errors")
+    if !(errors is .Arr(_) || errors is .Null) || !fits(v, GRAPH_NAMES) { fail Original {} }
+    if errors is .Arr(es) { if es.len() > 0 { fail Original { said: "${graphql_trouble(es, v, issues_of)?}\n${sso_note(r)}" } } }
     let .Some(data) = v.get("data") else { fail Original {} }
     data.to_owned()
 }

@@ -1,0 +1,120 @@
+/// gh reads replies into types of its own and gives up when one value has another type, even one that it never
+/// shows. So every reply is looked at as a whole first, and an odd one is left to gh.
+namespace bh
+
+/// The names in GraphQL replies: text, whole numbers, yes or no, times, objects, lists.
+const GRAPH_NAMES: [str; 7] = [
+    "__typename status id name title body state url login oid content context targetUrl description color slug path changeType email messageHeadline messageBody headRefName baseRefName headRefOid baseRefOid mergeStateStatus mergeable reviewDecision stateReason authorAssociation minimizedReason endCursor nameWithOwner detailsUrl conclusion tagName optionId mergeMethod authorEmail commitBody commitHeadline sshUrl mirrorUrl homepageUrl openGraphImageUrl visibility viewerPermission viewerSubscription key nickname fullDatabaseId event",
+    "number totalCount databaseId additions deletions changedFiles total completed percentCompleted count checkRunCount statusContextCount forkCount stargazerCount diskUsage requiredApprovingReviewCount",
+    "",
+    "closed isDraft isCrossRepository isPinned isInMergeQueue isMinimized isLatest isPrerelease isArchived isEmpty isFork isPrivate isInOrganization isMirror isTemplate isBlankIssuesEnabled isSecurityPolicyEnabled isUserConfigurationRepository hasNextPage hasIssuesEnabled hasProjectsEnabled hasWikiEnabled hasDiscussionsEnabled includesCreatedEdit viewerDidAuthor viewerCanAdminister viewerHasStarred maintainerCanModify immutable mergeCommitAllowed squashMergeAllowed rebaseMergeAllowed deleteBranchOnMerge usesCustomOpenGraphImage requiresStrictStatusChecks isRequired",
+    "createdAt updatedAt closedAt mergedAt submittedAt startedAt completedAt enabledAt committedDate authoredDate publishedAt pushedAt archivedAt dueOn",
+    "data repository viewer node search issue pullRequest issues pullRequests releases release author mergedBy enabledBy owner organization user headRepository headRepositoryOwner assignees labels milestone users mergeCommit potentialMergeCommit autoMergeRequest comments reviewRequests requestedReviewer reviews latestReviews files commits commit authors statusCheckRollup contexts checkSuite workflowRun workflow closingIssuesReferences closedByPullRequestsReferences issueType parent subIssues subIssuesSummary blockedBy blocking projectItems project pageInfo defaultBranchRef viewerCreated reviewRequested baseRef branchProtectionRule templateRepository licenseInfo primaryLanguage watchers",
+    "nodes edges reactionGroups checkRunCountsByState statusContextCountsByState",
+]
+
+/// The same for runs, jobs, workflows and releases in REST. What gh doesn't read isn't named, and isn't looked at.
+const REST_NAMES: [str; 7] = [
+    "name display_title head_branch head_sha path status conclusion event jobs_url html_url url node_id login state body tag_name target_commitish tarball_url zipball_url upload_url assets_url annotation_level message content encoding digest content_type label browser_download_url",
+    "id number run_number workflow_id run_id total_count start_line size download_count",
+    "run_attempt",
+    "draft prerelease immutable expired",
+    "created_at updated_at run_started_at started_at completed_at published_at",
+    "head_commit head_repository owner author",
+    "workflow_runs workflows jobs steps assets artifacts",
+]
+
+/// The same for a search. There a name can mean something else: a found issue's `status` and `type` are objects.
+const FOUND_NAMES: [str; 7] = [
+    "title state state_reason body name color description repository_url author_association node_id login html_url",
+    "total_count number comments",
+    "",
+    "incomplete_results locked draft site_admin",
+    "created_at updated_at closed_at merged_at",
+    "user pull_request",
+    "items labels assignees",
+]
+
+/// Where each name is, by a hash that takes capitals and small letters for the same. 0 is an empty slot; else, from
+/// the lowest bit: its list, which is its kind, its place there, its length, and which one it is, from 1.
+const SLOTS: u64 = 512
+
+fn slot_of(d: [u8]) -> u64 {
+    let h: u64 = 0
+    for i in 0..d.len() { h = (h * 31 + (d[i] | 32).to_u64()) & 0xFFFF_FFFF }
+    (h ^ h >> 9) & (SLOTS - 1)
+}
+
+fn slots_of(names: [str]) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for _ in 0..SLOTS { out.push(0) }
+    let which: u64 = 1
+    for kind in 0..names.len() {
+        let d: [u8] = names[kind]
+        let from: u64 = 0
+        while from < d.len() {
+            let to = d.find_byte(from, d.len(), 32)
+            let at = slot_of(d[from..to])
+            while out[at] != 0 { at = (at + 1) & (SLOTS - 1) }
+            out[at] = kind | from << 3 | (to - from) << 19 | which << 32
+            which += 1
+            from = to + 1
+        }
+    }
+    out
+}
+
+/// Whether gh's types take the value. Null fits everywhere. A name that comes twice or in other letters doesn't
+/// fit, though gh takes it: which one counts is gh's to say.
+fn fits(v: J, names: [str]) -> bool { fits_in(v, names, slots_of(names)) }
+
+fn fits_in(v: J, names: [str], slots: [u64]) -> bool {
+    let .Obj(ps) = v else { return v is .Null }
+    let seen: [u64; 4] = [0, 0, 0, 0]
+    for p in ps {
+        if p.key == "" { continue }
+        let key: [u8] = p.key
+        let at = slot_of(key)
+        let n: u64 = 0
+        loop {
+            n = slots[at]
+            if n == 0 { break }
+            let from = n >> 3 & 0xFFFF
+            let long = n >> 19 & 0xFF
+            if long == key.len() {
+                let name: str = names[n & 7][from..from + long]
+                if name == p.key { break }
+                if name.eq_ignore_ascii_case(p.key) { return false }
+            }
+            at = (at + 1) & (SLOTS - 1)
+        }
+        if n == 0 { continue }
+        let bit: u64 = 1 << (n >> 32 & 63)
+        let part = n >> 38
+        if seen[part] & bit != 0 { return false }
+        seen[part] = seen[part] | bit
+        let kind = n & 7
+        let good = match p.val {
+            .Null => true
+            .Str(t) => kind == 0 || kind == 4 && some_time(t)
+            .Num(x) => (kind == 1 || kind == 2 && x >= 0.0) && x == x.trunc() && x <= 9007199254740991.0 && x >= -9007199254740991.0
+            .Int(_) => false
+            .Bool(_) => kind == 3
+            // Of a commit gh reads the message alone. Its id is text, unlike all others here. And a project's
+            // column goes by the name of a status.
+            .Obj(_) => if p.key == "head_commit" { at_text(p.val, "message") } else { (kind == 5 || p.key == "status") && fits_in(p.val, names, slots) }
+            .Arr(xs) => kind == 6 && xs.all({ x => fits_in(x, names, slots) })
+        }
+        if !good { return false }
+    }
+    true
+}
+
+fn at_text(v: J, key: str) -> bool { at(v, key) is .Str(_) || at(v, key) is .Null }
+
+/// Workflows have times with thousandths of a second.
+fn some_time(t: str) -> bool {
+    let d: [u8] = t
+    if d.len() == 24 && d[19] == '.' && digit(d, 20) && digit(d, 21) && digit(d, 22) && d[23] == 'Z' { return plain_time("${t[0..19]}Z") }
+    plain_time(t)
+}

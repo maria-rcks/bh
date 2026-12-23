@@ -17,7 +17,7 @@ fn rest_value(s: Setup, mut r: Reply, before: str) -> J fails { Original } {
     if clean.cut { fail Original {} }
     let read: Option<J> = try parse_reply(clean.text)
     let .Some(v) = read else { fail Original { said: "$before${not_json(clean.text.view_of())?}" } }
-    if !(v is .Obj(_)) { fail Original {} }
+    if !(v is .Obj(_)) || !fits(v, REST_NAMES) { fail Original {} }
     v
 }
 
