@@ -14,9 +14,13 @@ A client in C did the same request with each, in one process per request, on the
 | LibreSSL 4.4.1 | 2.63 ms | 2.1 MB | 2.2 MB | yes |
 | OpenSSL 3.5.10, trimmed | 3.37 ms | 4.7 MB | 4.8 MB | yes |
 
+## The same file for everybody
+
+Both libraries are fixed by version and checksum, and nothing of the machine that builds gets into the file, neither its folders nor its C library. Two builds in different folders are the same byte for byte. Another version of clang gives another file.
+
 ## What is checked
 
-TLS 1.2 or 1.3, a fresh key for each connection, sealed ciphers only. The certificate has to lead to a root that the system trusts, be valid now, and name the host as an alternative name; a common name doesn't count. No SHA-1 signature and no RSA key under 2,048 bits anywhere in the chain. The token is sent after all of that. `test/tls.py` tries 41 cases, most of them bad ones.
+TLS 1.2 or 1.3, a fresh key for each connection, sealed ciphers only. The certificate has to lead to a root that the system trusts, be valid now, and name the host as an alternative name; a common name doesn't count. No SHA-1 signature and no RSA key under 2,048 bits anywhere in the chain. The token is sent after all of that. `test/tls.py` tries 42 cases, most of them bad ones.
 
 The system's folder of trusted roots is used where its files are named by hash, else its bundle. A certificate that a company adds there works.
 
@@ -30,4 +34,4 @@ An update of the system doesn't reach a library inside a program, so somebody ha
 2. Put the new version, commit and checksum into `tls/build.sh` and run `test/all.sh`.
 3. Commit, and build again wherever bh is installed.
 
-musl comes from the machine that builds. bh uses it for memory, files, sockets and names. It looks a name up in `/etc/hosts` and then asks the servers of `/etc/resolv.conf`, as gh's own releases do, and doesn't read `/etc/nsswitch.conf`.
+The C library in the file is musl 1.2.6, built from its release with the checksum in `static/musl.sh`. bh uses it for memory, files, sockets and names. It looks a name up in `/etc/hosts` and then asks the servers of `/etc/resolv.conf`, as gh's own releases do, and doesn't read `/etc/nsswitch.conf`.

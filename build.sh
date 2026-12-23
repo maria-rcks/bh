@@ -7,8 +7,9 @@ set -euo pipefail; cd "$(dirname "$0")"
 case ${1-} in linux | mac-ir) blood pkg fetch > /dev/null ;; esac
 case ${1-} in
 linux)
-  a=$(uname -m); m=${MUSL:-/usr/lib/$a-linux-musl}; [ -f "$m/libc.a" ] || { echo "no libc.a in $m; install musl-tools or set MUSL" >&2; exit 1; }
-  t=${TLS_DIR:-work/tls}; tls/build.sh "$t" & tls=$!
+  # The C library and the TLS library are built from pinned sources, once, into work/.
+  a=$(uname -m); c=${MUSL_DIR:-work/musl}; t=${TLS_DIR:-work/tls}
+  (static/musl.sh "$c" && MUSL_INCLUDE=$(realpath "$c/include") tls/build.sh "$t") & tls=$!
   w=$(mktemp -d); trap 'rm -rf "$w"' EXIT; blood build bh.main --emit ir -o "$w/ir"; mkdir "$w/o"
   # Blood's crash reporter costs seven system calls at every start. Without it a crash ends the program with
   # its signal, as in any C program. Its block cache reads the environment and maps 2 MB before the first
@@ -18,8 +19,9 @@ linux)
   sed -i '/^@__blood_rt_tls = /s/{ i64 4294967296, /{ i64 6979321856, /' "$w"/ir/*-rt.ll
   flags=$(sed -n 's/^cflags: //p' "$w/ir/MANIFEST.txt")
   ls "$w"/ir/*.ll | xargs -P "$(nproc)" -I{} sh -c 'clang -w -c '"$flags"' -flto=full "$1" -o "$2/$(basename "$1").o"' _ {} "$w/o"
-  [ "$a" != x86_64 ] || for c in mem alloc; do clang -O2 -march=x86-64-v3 -fPIC -fno-builtin -c static/$c.c -o "$w/o/$c.o"; done
+  [ "$a" != x86_64 ] || for f in mem alloc; do clang -O2 -march=x86-64-v3 -fPIC -fno-builtin -c static/$f.c -o "$w/o/$f.o"; done
   wait $tls
+  m=$c/lib
   # The addresses change at every start and the tables are read-only after it, as in a dynamic program.
   clang -O2 $(grep -o -- '-march=[^ ]*' <<< "$flags") -flto=full -fuse-ld=lld -static-pie -nostdlib -Wl,--gc-sections -Wl,-O2 -Wl,-s -Wl,--build-id=none -Wl,-z,relro -Wl,-z,now -Wl,--pack-dyn-relocs=relr \
     "$m/rcrt1.o" "$m/crti.o" "$w"/o/*.o "$t/tls.a" "$m/libc.a" "$(clang --print-libgcc-file-name)" "$m/crtn.o" -o "$2"

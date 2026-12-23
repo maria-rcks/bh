@@ -19,7 +19,7 @@ Fastest in 31 of 44 tests, tied in 11, behind in 2. The two behind are calls tha
 ## Build
 
 ```sh
-./build.sh linux gh        # needs Blood 0.0.19, clang, lld, cmake, ninja, g++ and musl-tools
+./build.sh linux gh        # needs Blood 0.0.19, clang, lld, cmake, ninja and g++
 export PATH=$PWD:$PATH     # ahead of the original, which has to stay installed
 gh pr view 1 -R cli/cli --json title,state
 ```
