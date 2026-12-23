@@ -46,14 +46,19 @@ const NOT_HERE: str = "gh: this needs GitHub's own gh, which isn't installed her
 
 /// Becomes the original with the same arguments, byte for byte. Returns only when that failed.
 fn run_original() -> u8 needs { Exec, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } {
-    let .Some(path) = original_path() else {
+    let path = std.bytes.Bytes.new()
+    // A path is bytes, whether they are text or not.
+    if std.sys.Env.var_bytes("BLOOD_GH_ORIGINAL") is .Some(v) { if v.len() > 0 && v.view_of()[0] == '/' { path.push_bytes(v) } }
+    if path.len() == 0 { if original_path() is .Some(p) { path.push_str(p) } }
+    if path.len() == 0 {
         std.sys.Stdio.eprintln("gh: the original gh was not found; set BLOOD_GH_ORIGINAL to its absolute path")
         return 127
     }
     // The path and all words in one buffer, each with a zero at its end. `argv` points into it, so it must
     // not grow after that.
     let text = std.bytes.Bytes.new()
-    text.push_str("$path\0")
+    text.push_bytes(path.view_of())
+    text.push_byte(0)
     let starts: Vec<u64> = [text.len()]
     text.push_str("gh\0")
     let i: u64 = 0
@@ -68,7 +73,7 @@ fn run_original() -> u8 needs { Exec, std.sys.Env, std.sys.Fs, std.sys.Process, 
     for s in starts { argv.push(Exec.place(all[s..], all[s].to_i32())) }
     argv.push(0u64)
     try { let _ = Exec.execv(all, argv)? } catch {
-        std.os.Errno { code } => std.sys.Stdio.eprintln("gh: cannot run $path: ${std.sys.io_of(code, "")}")
+        std.os.Errno { code } => std.sys.Stdio.eprintln("gh: cannot run ${std.text.from_utf8_lossy(path.view_of())}: ${std.sys.io_of(code, "")}")
     }
     127
 }

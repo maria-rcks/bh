@@ -81,20 +81,24 @@ class Bus:
             if what in how.get("slow", {}): time.sleep(how["slow"][what])
             if how.get("cut") == what: c.sendall(message(2, n, serial, "s", Out().text("x").b)[:-7]); return
             if how.get("error") == what: c.sendall(message(3, n, serial, "s", Out().text("no").b)); continue
-            kind, shape, o = 2, "", Out()
-            if name == "Hello": shape = "s"; o.text(":1.7")
-            elif name == "GetNameOwner": shape = "s"; o.text(":1.5"); assert b"org.freedesktop.secrets" in b
-            elif name == "Collections": shape = "v"; o.g("ao").paths(how.get("collections", [LOGIN, H + "/collection/session"]))
-            elif name == "Locked": shape = "v"; o.g("b").u(1 if how.get("locked") == ("item" if path.startswith("/i/") else "collection") else 0)
-            elif name == "Unlock": shape = "aoo"; o.paths([p for p in (LOGIN, ALIAS, "/i/1", "/i/2") if p.encode() in b] if not how.get("locked") else []).text("/")
-            elif name == "SearchItems":
-                shape = "ao"; asked = [x for x in (b"ada", b"gh:github.com") if x in b]; o.paths(how.get("items", ["/i/1"]) if len(asked) == 2 and path == how.get("at", LOGIN) else [])
-            elif name == "OpenSession": shape = "vo"; (o.g("ay").bytes(b"") if how.get("kde") else o.g("s").text("")).text("/s/1")
-            elif name == "GetSecret": shape = "(oayays)"; o.text(how.get("session", "/s/1")).bytes(b"").bytes(how.get("secret", {}).get(path, how.get("token", b"gho_madeup"))).text("text/plain")
+            kind = 2
+            def made(how):
+                shape, o = "", Out()
+                if name == "Hello": shape = "s"; o.text(":1.7")
+                elif name == "GetNameOwner": shape = "s"; o.text(how.get("owner", ":1.5")); assert b"org.freedesktop.secrets" in b
+                elif name == "Collections": shape = "v"; o.g("ao").paths(how.get("collections", [LOGIN, H + "/collection/session"]))
+                elif name == "Locked": shape = "v"; o.g("b").u(1 if how.get("locked") == ("item" if path.startswith("/i/") else "collection") else 0)
+                elif name == "Unlock": shape = "aoo"; o.paths([p for p in (LOGIN, ALIAS, "/i/1", "/i/2") if p.encode() in b] if not how.get("locked") else []).text("/")
+                elif name == "SearchItems":
+                    shape = "ao"; asked = [x for x in (b"ada", b"gh:github.com") if x in b]; o.paths(how.get("items", ["/i/1"]) if len(asked) == 2 and path == how.get("at", LOGIN) else [])
+                elif name == "OpenSession": shape = "vo"; (o.g("ay").bytes(b"") if how.get("kde") else o.g("s").text("")).text("/s/1")
+                elif name == "GetSecret": shape = "(oayays)"; o.text(how.get("session", "/s/1")).bytes(b"").bytes(how.get("secret", {}).get(path, how.get("token", b"gho_madeup"))).text("text/plain")
+                return shape, o
+            shape, o = made(how)
             who = "org.freedesktop.DBus" if name in ("Hello", "GetNameOwner") else ":1.5"; reply = message(kind, n, serial, shape, o.b, who)
-            if how.get("forged") == what:
-                # Another program answers first, with a secret of its own.
-                f = Out(); f.text("/s/1").bytes(b"").bytes(b"gho_forged").text("text/plain") if name == "GetSecret" else f.paths(["/i/2"]); reply = message(2, 3, serial, shape, f.b, ":1.66") + reply
+            if what in how.get("forged", ()):
+                # Another program answers first: that it is the keyring, that nothing is locked, with a secret of its own.
+                f, g_ = made({"owner": ":1.66", "items": ["/i/2"], "token": b"gho_forged"}); reply = message(2, 3, serial, f, g_.b, ":1.66") + reply
             if what == how.get("bend"): reply = how["with"](reply)
             if how.get("noise"): reply = message(4, 1, 0, "s", Out().text("noise").b) + message(2, 2, serial + 77, "s", Out().text("other").b) + reply
             if how.get("pieces"):
@@ -162,7 +166,7 @@ case("KDE's way to open a session", T, kde=True, collections=[H + "/collection/k
 case("a locked keyring", None, locked="collection", both=False); case("a locked entry", None, locked="item", both=False); case("no entry", None, items=[]); case("an empty token", None, token=b"", both=False); case("a line break in the token", None, token=b"gho_a\r\nX: y", both=False); case("a token that isn't ASCII", None, token="gho_é".encode(), both=False); case("a huge token", None, token=b"g" * 300000, both=False)
 for w in ("Hello", "Collections", "Locked", "SearchItems", "Locked of item", "OpenSession", "GetSecret"):
     case("an error from " + w, None, error=w, both=False); case("cut off in the middle of " + w, None, cut=w, both=False); case("no answer to " + w, None, slow={w: 3}, both=False)
-case("a secret for another session", None, session="/s/2", both=False); case("another program answers first: the secret", T, forged="GetSecret", both=False); case("another program answers first: the entry", T, forged="SearchItems", secret={"/i/2": b"gho_forged"}, both=False)
+case("a secret for another session", None, session="/s/2", both=False); case("another program answers first: the secret", T, forged=["GetSecret"], both=False); case("another program answers first: the entry", T, forged=["SearchItems"], secret={"/i/2": b"gho_forged"}, both=False); case("another program says it is the keyring, and answers all", T, forged=["GetNameOwner", "Collections", "Locked", "Locked of item", "SearchItems", "OpenSession", "GetSecret"], secret={"/i/1": T.encode(), "/i/2": b"gho_forged"}, both=False); case("another program says that a locked keyring is open", None, forged=["Locked"], locked="collection", both=False)
 case("slow, but in time", T, slow={"SearchItems": .03}); case("slow in every step", None, slow=dict.fromkeys(["Hello", "Collections", "Locked", "SearchItems", "Locked of item", "OpenSession", "GetSecret"], .06), both=False)
 case("a bus that says nothing", None, mute=True, both=False); case("a bus that lets nobody in", None, auth=b"REJECTED EXTERNAL\r\n", both=False); case("a bus that talks without end", None, auth=b"x" * 5000, both=False)
 
@@ -213,7 +217,7 @@ if "2.108" in gh:
 
 # Variables that aren't UTF-8 are not the same as none.
 def raw(what, name, value, bus=None, code=77): b, hub = bus or Bus(), Hub(); a = ask(ours, b, hub, **{name: value}); is_("not UTF-8: " + what, a[0] == code and not hub.got, a, b.seen, hub.got)
-raw("the token", "GH_TOKEN", b"gho_\xff"); raw("the older name for it", "GITHUB_TOKEN", b"gho_\xff"); raw("the bus", "DBUS_SESSION_BUS_ADDRESS", b"unix:path=/tmp/\xff"); raw("the host", "GH_HOST", b"x\xff"); raw("an agent", "CLAUDECODE", b"\xff"); raw("the settings' folder", "GH_CONFIG_DIR", b"/tmp/\xff"); raw("which gh is the original: none is taken", "BLOOD_GH_ORIGINAL", b"/\xff", code=127)
+raw("the token", "GH_TOKEN", b"gho_\xff"); raw("the older name for it", "GITHUB_TOKEN", b"gho_\xff"); raw("the bus", "DBUS_SESSION_BUS_ADDRESS", b"unix:path=/tmp/\xff"); raw("the host", "GH_HOST", b"x\xff"); raw("an agent", "CLAUDECODE", b"\xff"); raw("the settings' folder", "GH_CONFIG_DIR", b"/tmp/\xff"); raw("which gh is the original: none is taken", "BLOOD_GH_ORIGINAL", b"/\xff", code=127); odd = d.encode() + b"/m\xffrk"; shutil.copy(d + "/mark", odd); raw("the original gh's name: that one runs", "BLOOD_GH_ORIGINAL", odd)
 # A bus at exactly the path that is written there, which isn't the one that is meant.
 for odd in ("b%20c", "a b", "x;y", "z*"):
     bus = Bus(); os.link(bus.path, bus.dir + "/" + odd); hub = Hub(); a = ask(ours, None, hub, DBUS_SESSION_BUS_ADDRESS="unix:path=%s/%s" % (bus.dir, odd)); is_("left to gh: a path with " + odd, a[0] == 77 and not bus.seen, a, bus.seen)
