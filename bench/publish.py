@@ -36,7 +36,7 @@ def verdict(best, what="ms", name=""):
 
 
 # The tests in the picture, with everyday words. One that is lost belongs in it.
-PICTURE = [("View a pull request", "pr view, title, state and text"), ("Read one repository", "api, one repository"), ("Filter 1,000 pull requests", "api, 1000 pull requests, --jq"), ("Read a diff", "pr diff, 300 KB")]
+PICTURE = [("View a pull request", "pr view, title, state and text"), ("Read one repository", "api, one repository"), ("Filter 1,000 pull requests", "api, 1000 pull requests, --jq"), ("Read a diff", "pr diff, 300 KB"), ("Pass a call on to gh", "handed over to gh")]
 
 
 def count(rows, what):

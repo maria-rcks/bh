@@ -30,7 +30,8 @@ Rules: one change at a time, old and new measured in turn by `bench/run.sh --mor
 
 ## Behind
 
-The published numbers are from before AWS-LC: `pr view` nearby against gitar, and handed-over calls. New ones follow when the climb is over.
+- Handed-over calls, by the 0.16 ms of looking first.
+- Tied are the calls 25 and 60 ms away: three round trips take 75 and 180 ms, and the best other client is within 10% of that.
 
 ## Limits
 
