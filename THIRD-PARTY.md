@@ -6,6 +6,8 @@ bh is MIT licensed, see [LICENSE](LICENSE). It copies the behaviour of these pro
 |---|---|---|---|
 | [GitHub CLI](https://github.com/cli/cli) | 2019 GitHub Inc. | [MIT](licenses/cli.txt) | commands, queries, messages, settings, output |
 | [go-gh](https://github.com/cli/go-gh) | 2021 GitHub Inc. | [MIT](licenses/go-gh.txt) | settings, tokens, escape sequences, tables, `--jq` output |
+| [go-keyring](https://github.com/zalando/go-keyring) | 2016 Zalando SE | [MIT](licenses/go-keyring.txt) | which entry of the keyring is asked for, and in which order |
+| [godbus](https://github.com/godbus/dbus) | 2013 Georg Reinke, Google | [BSD-2-Clause](licenses/godbus.txt) | where the session bus is looked for |
 | [gojq](https://github.com/itchyny/gojq) | 2019-2026 itchyny | [MIT](licenses/gojq.txt) | `--jq` |
 | [Go](https://go.dev) | 2009 The Go Authors | [BSD-3-Clause](licenses/go.txt) | the sort in `src/checks.blood` |
 | [Blood](https://github.com/anomalyco/blood) | 2026 Anomaly | [MIT](licenses/blood.txt) | its standard library and its packages `regex` and `zip` are built into the program |

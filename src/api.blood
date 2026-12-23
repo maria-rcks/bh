@@ -10,6 +10,8 @@ struct Done {
     before: str = ""
     err: str = ""
     code: u8 = 0
+    /// Whether gh doesn't care if its output can be written.
+    deaf: bool = false
     /// A large JSON reply, still compressed, to print instead of `out`.
     packed: std.bytes.Bytes = std.bytes.Bytes.new()
 }
@@ -19,7 +21,37 @@ fn base_headers(s: Setup) -> Vec<Header> {
     [Header { name: "User-Agent", value: ua }, Header { name: "X-GitHub-Api-Version", value: "2022-11-28" }]
 }
 
+/// A connection to the API with the token that goes there. The keyring is asked here and not before, so not
+/// for a call that the original gets. It is found open first, and gives the token while GitHub's first answer
+/// is on its way.
 fn open_line(s: Setup, host: str) -> Line needs { Wire } fails { Broken } {
+    if host != API { fail Broken { step: 21 } }
+    if s.token != "" {
+        let l = connect_line(s, host)?
+        l.token = s.token.clone()
+        return l
+    }
+    let talk = knock(s.vault)?
+    let met = try connect_line(s, host)
+    match move met {
+        .Err(e) => {
+            Bus.close(talk.fd)
+            fail e
+        }
+        .Ok(l) => {
+            match (try fetch(move talk)) {
+                .Ok(token) => { l.token = token }
+                .Err(e) => {
+                    close_line(move l)
+                    fail e
+                }
+            }
+            l
+        }
+    }
+}
+
+fn connect_line(s: Setup, host: str) -> Line needs { Wire } fails { Broken } {
     let pipe = if s.socket != "" { Pipe.plain(s.socket)? } else { Pipe.secure(host)? }
     Line { pipe, until: std.sys.Clock.now() + 300 * SECOND }
 }
@@ -27,13 +59,14 @@ fn open_line(s: Setup, host: str) -> Line needs { Wire } fails { Broken } {
 /// gh's socket setting closes after each reply, so the next request needs a new connection.
 fn next_line(s: Setup, mut l: Line) needs { Wire } fails { Broken } {
     if s.socket == "" { return }
-    let fresh = open_line(s, API)?
+    let fresh = connect_line(s, API)?
+    fresh.token = l.token.clone()
     close_line(std.mem.replace(mut l, move fresh))
 }
 
 /// One request on a connection of its own.
 fn ask_away(s: Setup, a: Ask) -> Reply needs { Wire, Exec } fails { Broken } {
-    let l = open_line(s, a.host)?
+    let l = connect_line(s, a.host)?
     let got = try l.ask(a)
     close_line(move l)
     match move got {
@@ -53,11 +86,12 @@ fn get(s: Setup, mut l: Line, path: str, extra: [Header]) -> Reply needs { Wire,
     for _ in 0..10 {
         let headers = base_headers(s)
         for h in extra { headers.push(Header { name: h.name.clone(), value: h.value.clone() }) }
-        let a = Ask { host: host.clone(), path: at.clone(), headers, token: if away { "" } else { s.token.clone() } }
+        let a = Ask { host: host.clone(), path: at.clone(), headers, token: if away { "" } else { l.token.clone() } }
         let r = if reuse { l.ask(a)? } else { ask_away(s, a)? }
         if !(r.status == 301 || r.status == 302 || r.status == 303 || r.status == 307 || r.status == 308) {
             r.away = away
             r.at = at
+            r.login = l.token.starts_with("gho_")
             return r
         }
         let Place { host: to, target } = read_place(r.header("location") ?? fail Broken { step: 20 })?

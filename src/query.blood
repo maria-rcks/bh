@@ -97,7 +97,7 @@ fn typed_value(t: str) -> J fails { Original } {
 fn post_query(s: Setup, mut l: Line, body: str, extra: [Header]) -> Reply needs { Wire } fails { Broken } {
     let headers = base_headers(s)
     for h in extra { headers.push(Header { name: h.name.clone(), value: h.value.clone() }) }
-    l.ask(Ask { host: API, path: "/graphql", body: body.clone(), headers, token: s.token.clone() })?
+    l.ask(Ask { host: API, path: "/graphql", body: body.clone(), headers, token: l.token.clone() })?
 }
 
 /// The document says something other than what the GraphQL grammar allows a query to say.

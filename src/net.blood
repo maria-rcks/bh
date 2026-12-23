@@ -21,6 +21,8 @@ pub struct Reply {
     body: std.bytes.Bytes
     /// Whether another host answered, or a redirect passed through one.
     away: bool = false
+    /// Whether the token that was sent is one from `gh auth login`.
+    login: bool = false
     /// The path it came from in the end, after any redirect.
     at: str = ""
     /// Whether `body` is still compressed, which only a large one is.
@@ -56,10 +58,10 @@ pub fn Reply.is_json(r: Reply) -> bool {
 }
 
 /// A connection that requests go over, one after another.
-struct Line { pipe: Pipe, until: u64 }
+struct Line { pipe: Pipe, until: u64, token: str = "" }
 
 fn close_line(move l: Line) needs { Wire } {
-    let Line { pipe, until: _ } = move l
+    let Line { pipe, until: _, token: _ } = move l
     pipe.close()
 }
 
@@ -104,7 +106,9 @@ fn request_bytes(a: Ask) -> std.bytes.Bytes fails { Broken } {
 /// Sends `ask` and reads its whole reply, decompressed.
 fn Line.ask(mut l: Line, a: Ask) -> Reply needs { Wire } fails { Broken } {
     l.pipe.send(request_bytes(a)?, l.until)?
-    unpack(l.reply()?)?
+    let r = unpack(l.reply()?)?
+    r.login = l.token.starts_with("gho_")
+    r
 }
 
 fn unpack(move r: Reply) -> Reply fails { Broken } {

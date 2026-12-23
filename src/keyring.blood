@@ -1,0 +1,330 @@
+/// The token from the desktop's keyring, where `gh auth login` puts it when there is one: GNOME's, KDE's wallet,
+/// or whatever else answers as `org.freedesktop.secrets` on the user's session bus.
+///
+/// It only reads. It asks first whether the keyring is locked, never unlocks it, never starts one that isn't
+/// running, and so never opens a window. Locked, slow, missing or unclear: the original gets the call. The token
+/// stays in memory, in a process that leaves no core file.
+namespace bh
+
+pub extern service Bus {
+    fn quiet() -> i64 = "bh_bus_quiet";
+    fn open(path: [u8]) -> i32 = "bh_bus_open";
+    fn put(fd: i32, data: [u8]) -> i32 = "bh_bus_put";
+    fn get(fd: i32, mut into: [u8], ms: i32) -> u64 = "bh_bus_get";
+    fn close(fd: i32) = "bh_bus_close";
+}
+
+/// Whose token to look for, and where.
+struct Vault { user: str = "", path: str = "", uid: i64 = -1 }
+
+/// Each of the two halves may take this long. A keyring that is awake needs a few milliseconds for both.
+const PATIENCE: u64 = 125_000_000
+const MOST: u64 = 262_144
+
+const SECRETS: str = "org.freedesktop.secrets"
+const SECRET: str = "org.freedesktop.Secret"
+const HOME: str = "/org/freedesktop/secrets"
+
+/// Before anything secret is read: makes sure that it can't end up in a core file, and finds the bus.
+fn find_vault(user: str) -> Vault needs { std.sys.Env, std.sys.Fs, Bus } fails { Original } {
+    if user == "" { fail Original {} }
+    let uid = Bus.quiet()
+    if uid < 0 { fail Original {} }
+    let address = env_text("DBUS_SESSION_BUS_ADDRESS")
+    if address == "" || address == "autolaunch:" {
+        let path = "/run/user/$uid/bus"
+        if !(std.sys.Fs.exists(path) ?? false) { fail Original {} }
+        return Vault { user: user.clone(), path, uid }
+    }
+    let start = "unix:path=/"
+    if !address.starts_with(start) { fail Original {} }
+    let parts = address.split(",")
+    for i in 1..parts.len() { if !parts[i].starts_with("guid=") { fail Original {} } }
+    let path = parts[0][start.len() - 1..parts[0].len()].clone()
+    let d: [u8] = path
+    for c in d { if !(word_part(c) || c == '-' || c == '.' || c == '/') { fail Original {} } }
+    Vault { user: user.clone(), path, uid }
+}
+
+struct Talk { fd: i32, uid: i64, user: str, rx: std.bytes.Bytes, tx: std.bytes.Bytes, heard: Vec<Said> = [], serial: u32 = 0, until: u64, place: str = "", session: str = "" }
+/// One message. `to` is the call that it answers.
+struct Said { kind: u8, to: u32, shape: str, body: std.bytes.Bytes }
+
+/// The first half: finds the keyring open, or fails. Every question that needs no other's answer goes out at
+/// once, because the keyring takes longer to wake up than to answer.
+fn knock(v: Vault) -> Talk needs { Wire } fails { Broken } {
+    let path = std.bytes.Bytes.new()
+    path.push_str(v.path)
+    path.push_byte(0)
+    let fd = Bus.open(path.view_of())
+    if fd < 0 { fail Broken { step: 30 } }
+    let t = Talk { fd, uid: v.uid, user: v.user.clone(), rx: std.bytes.Bytes.new(), tx: std.bytes.Bytes.new(), until: std.sys.Clock.now() + PATIENCE }
+    let done = try t.first_half()
+    if done is .Err(e) {
+        Bus.close(fd)
+        fail e
+    }
+    t
+}
+
+fn Talk.first_half(mut t: Talk) needs { Wire } fails { Broken } {
+    // Who this is, by the user's number that the socket itself vouches for.
+    t.tx.push_byte(0)
+    t.tx.push_str("AUTH EXTERNAL ")
+    let id: [u8] = "${t.uid}"
+    for c in id { t.tx.push_str("3${c - '0'}") }
+    t.tx.push_str("\r\nBEGIN\r\n")
+    let hello = t.say("org.freedesktop.DBus", "/org/freedesktop/DBus", "org.freedesktop.DBus", "Hello", "", std.bytes.Bytes.new())
+    let list = t.ask_property(HOME, "$SECRET.Service", "Collections")
+    let login = "$HOME/collection/login"
+    let default = "$HOME/aliases/default"
+    let login_locked = t.ask_property(login, "$SECRET.Collection", "Locked")
+    let default_locked = t.ask_property(default, "$SECRET.Collection", "Locked")
+    let plain = std.bytes.Bytes.new()
+    put_text(mut plain, "plain")
+    put_shape(mut plain, "s")
+    put_text(mut plain, "")
+    let session = t.say(SECRETS, HOME, "$SECRET.Service", "OpenSession", "sv", plain)
+    t.send()?
+    loop {
+        let n = t.rx.len()
+        let end = t.rx.view_of().find(0, n, "\r\n")
+        if end < n {
+            if !t.rx.view_of().starts_with("OK ") { fail Broken { step: 31 } }
+            t.rx = copy_of(t.rx.view_range(end + 2, n))
+            break
+        }
+        if n > 200 { fail Broken { step: 31 } }
+        t.more()?
+    }
+    let _ = t.hear(hello, "s")?
+    let known = t.hear(list, "v")?
+    let at: u64 = 0
+    if get_shape(known, mut at)? != "ao" { fail Broken { step: 37 } }
+    let has_login = path_list(known, mut at)?.contains(login)
+    t.place = if has_login { login } else { default }
+    t.open_already(if has_login { login_locked } else { default_locked })?
+    let opened = t.hear(session, "vo")?
+    at = 0
+    // Without encryption there is nothing to say here. GNOME says it with a text, KDE with a list of bytes.
+    match get_shape(opened, mut at)? {
+        "s" => { let _ = get_text(opened, mut at)? }
+        "ay" => { let _ = get_bytes(opened, mut at)? }
+        _ => fail Broken { step: 33 }
+    }
+    t.session = get_text(opened, mut at)?
+}
+
+/// The second half: the token for github.com. Ends the talk.
+fn fetch(move t: Talk) -> str needs { Wire } fails { Broken } {
+    defer Bus.close(t.fd)
+    t.until = std.sys.Clock.now() + PATIENCE
+    let pairs = std.bytes.Bytes.new()
+    for (k, x) in [("service", "gh:github.com"), ("username", t.user.clone())] {
+        fill(mut pairs, 8)
+        put_text(mut pairs, k)
+        put_text(mut pairs, x)
+    }
+    let q = std.bytes.Bytes.new()
+    put_u32(mut q, pairs.len())
+    fill(mut q, 8)
+    q.push_bytes(pairs.view_of())
+    let search = t.say(SECRETS, t.place, "$SECRET.Collection", "SearchItems", "a{ss}", q)
+    t.send()?
+    let found = t.hear(search, "ao")?
+    let at: u64 = 0
+    let items = path_list(found, mut at)?
+    if items.len() == 0 { fail Broken { step: 32 } }
+    let locked = t.ask_property(items[0], "$SECRET.Item", "Locked")
+    t.send()?
+    t.open_already(locked)?
+    let ask = std.bytes.Bytes.new()
+    put_text(mut ask, t.session)
+    let secret = t.say(SECRETS, items[0], "$SECRET.Item", "GetSecret", "o", ask)
+    t.send()?
+    let got = t.hear(secret, "(oayays)")?
+    at = 0
+    if get_text(got, mut at)? != t.session { fail Broken { step: 34 } }
+    let _ = get_bytes(got, mut at)?
+    let (from, to) = get_bytes(got, mut at)?
+    let d = got.view_range(from, to)
+    if d.len() == 0 || d.len() > 4096 { fail Broken { step: 34 } }
+    for c in d { if c <= 0x20 || c >= 0x7F { fail Broken { step: 34 } } }
+    std.bytes.to_str(d) ?? fail Broken { step: 34 }
+}
+
+fn Talk.send(mut t: Talk) needs { Wire } fails { Broken } {
+    let all = std.mem.take(mut t.tx)
+    if Bus.put(t.fd, all.view_of()) != 1 { fail Broken { step: 38 } }
+}
+
+fn Talk.more(mut t: Talk) needs { Wire } fails { Broken } {
+    let now = std.sys.Clock.now()
+    if now >= t.until || t.rx.len() > MOST { fail Broken { step: 35 } }
+    let into = std.bytes.Bytes.zeroed(8_192)
+    let n = Bus.get(t.fd, mut into.slice_mut(0, 8_192), ((t.until - now) / 1_000_000 + 1).to_i32())
+    if n == 0 { fail Broken { step: 35 } }
+    t.rx.push_bytes(into.view_range(0, n))
+}
+
+/// Goes on only when the answer to `call` is that it isn't locked. Asking doesn't unlock it.
+fn Talk.open_already(mut t: Talk, call: u32) needs { Wire } fails { Broken } {
+    let r = t.hear(call, "v")?
+    let at: u64 = 0
+    if get_shape(r, mut at)? != "b" || get_u32(r, mut at)? != 0 { fail Broken { step: 36 } }
+}
+
+fn Talk.ask_property(mut t: Talk, path: str, of: str, name: str) -> u32 {
+    let b = std.bytes.Bytes.new()
+    put_text(mut b, of)
+    put_text(mut b, name)
+    t.say(SECRETS, path, "org.freedesktop.DBus.Properties", "Get", "ss", b)
+}
+
+/// Puts one call with what is to be sent next, and gives its number.
+fn Talk.say(mut t: Talk, to: str, path: str, of: str, name: str, shape: str, body: std.bytes.Bytes) -> u32 {
+    t.serial += 1
+    let fields = std.bytes.Bytes.new()
+    for (code, kind, x) in [(1u8, "o", path.clone()), (6u8, "s", to.clone()), (2u8, "s", of.clone()), (3u8, "s", name.clone())] {
+        fill(mut fields, 8)
+        fields.push_byte(code)
+        put_shape(mut fields, kind)
+        put_text(mut fields, x)
+    }
+    if shape != "" {
+        fill(mut fields, 8)
+        fields.push_byte(8)
+        put_shape(mut fields, "g")
+        put_shape(mut fields, shape)
+    }
+    let m = std.bytes.Bytes.new()
+    m.push_byte('l')
+    m.push_byte(1)
+    // Don't start the service when it isn't running.
+    m.push_byte(2)
+    m.push_byte(1)
+    put_u32(mut m, body.len())
+    put_u32(mut m, t.serial.to_u64())
+    put_u32(mut m, fields.len())
+    m.push_bytes(fields.view_of())
+    fill(mut m, 8)
+    m.push_bytes(body.view_of())
+    t.tx.push_bytes(m.view_of())
+    t.serial
+}
+
+/// The answer to `call`, which has to have the shape `want`.
+fn Talk.hear(mut t: Talk, call: u32, want: str) -> std.bytes.Bytes needs { Wire } fails { Broken } {
+    for _ in 0..100 {
+        for r in t.heard {
+            if r.to != call { continue }
+            if r.kind != 2 || r.shape != want { fail Broken { step: 38 } }
+            return copy_of(r.body.view_of())
+        }
+        let r = t.next()?
+        if r.kind == 2 || r.kind == 3 { t.heard.push(r) }
+    }
+    fail Broken { step: 38 }
+}
+
+fn Talk.next(mut t: Talk) -> Said needs { Wire } fails { Broken } {
+    while t.rx.len() < 16 { t.more()? }
+    if t.rx.view_of()[0] != 'l' || t.rx.view_of()[3] != 1 { fail Broken { step: 39 } }
+    let at: u64 = 4
+    let long = get_u32(t.rx, mut at)?
+    at = 12
+    let fields = get_u32(t.rx, mut at)?
+    if long > MOST || fields > 4_096 { fail Broken { step: 39 } }
+    let begin = 16 + (fields + 7) / 8 * 8
+    while t.rx.len() < begin + long { t.more()? }
+    let said = Said { kind: t.rx.view_of()[1], to: 0, shape: "", body: copy_of(t.rx.view_range(begin, begin + long)) }
+    let head = copy_of(t.rx.view_range(0, 16 + fields))
+    at = 16
+    while at < head.len() {
+        at = (at + 7) / 8 * 8
+        if at >= head.len() { fail Broken { step: 39 } }
+        let code = head.view_of()[at]
+        at += 1
+        match get_shape(head, mut at)? {
+            "s" => { let _ = get_text(head, mut at)? }
+            "o" => { let _ = get_text(head, mut at)? }
+            "g" => {
+                let g = get_shape(head, mut at)?
+                if code == 8 { said.shape = g }
+            }
+            "u" => {
+                let n = get_u32(head, mut at)?
+                if code == 5 { said.to = n.to_u32() }
+            }
+            _ => fail Broken { step: 39 }
+        }
+    }
+    t.rx = copy_of(t.rx.view_range(begin + long, t.rx.len()))
+    said
+}
+
+fn fill(mut b: std.bytes.Bytes, to: u64) { while b.len() % to != 0 { b.push_byte(0) } }
+
+fn put_u32(mut b: std.bytes.Bytes, n: u64) {
+    fill(mut b, 4)
+    for i in 0..4 { b.push_byte(((n >> (8 * i)) & 255).to_u8()) }
+}
+
+fn put_text(mut b: std.bytes.Bytes, x: str) {
+    put_u32(mut b, x.len())
+    b.push_str(x)
+    b.push_byte(0)
+}
+
+fn put_shape(mut b: std.bytes.Bytes, x: str) {
+    b.push_byte(x.len().to_u8())
+    b.push_str(x)
+    b.push_byte(0)
+}
+
+fn get_u32(b: std.bytes.Bytes, mut at: u64) -> u64 fails { Broken } {
+    at = (at + 3) / 4 * 4
+    if at + 4 > b.len() { fail Broken { step: 40 } }
+    let d = b.view_of()
+    let n = d[at].to_u64() | (d[at + 1].to_u64() << 8) | (d[at + 2].to_u64() << 16) | (d[at + 3].to_u64() << 24)
+    at += 4
+    n
+}
+
+/// Where a run of bytes begins and ends.
+fn get_bytes(b: std.bytes.Bytes, mut at: u64) -> (u64, u64) fails { Broken } {
+    let n = get_u32(b, mut at)?
+    if n > b.len() || at + n > b.len() { fail Broken { step: 40 } }
+    let from = at
+    at += n
+    (from, at)
+}
+
+/// A text or an object's path. Bus names and paths are ASCII, and so has to be all else that is read here.
+fn get_text(b: std.bytes.Bytes, mut at: u64) -> str fails { Broken } {
+    let (from, to) = get_bytes(b, mut at)?
+    if to >= b.len() || b.view_of()[to] != 0 { fail Broken { step: 40 } }
+    let d = b.view_range(from, to)
+    for c in d { if c < 0x20 || c >= 0x7F { fail Broken { step: 40 } } }
+    at = to + 1
+    std.bytes.to_str(d) ?? fail Broken { step: 40 }
+}
+
+fn get_shape(b: std.bytes.Bytes, mut at: u64) -> str fails { Broken } {
+    if at >= b.len() { fail Broken { step: 40 } }
+    let to = at + 1 + b.view_of()[at].to_u64()
+    if to >= b.len() || b.view_of()[to] != 0 { fail Broken { step: 40 } }
+    let d = b.view_range(at + 1, to)
+    at = to + 1
+    std.bytes.to_str(d) ?? fail Broken { step: 40 }
+}
+
+fn path_list(b: std.bytes.Bytes, mut at: u64) -> Vec<str> fails { Broken } {
+    let n = get_u32(b, mut at)?
+    if n > b.len() || at + n > b.len() { fail Broken { step: 40 } }
+    let end = at + n
+    let out: Vec<str> = []
+    while at < end { out.push(get_text(b, mut at)?) }
+    if at != end { fail Broken { step: 40 } }
+    out
+}

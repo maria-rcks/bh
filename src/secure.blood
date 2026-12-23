@@ -6,7 +6,7 @@
 /// of the system's roots and is valid now, that it is `host`. The token is sent right after.
 namespace bh
 
-bundle Wire = { std.sys.Net, std.sys.Unix, std.sys.Clock, std.sys.Fs, tls.Native }
+bundle Wire = { std.sys.Net, std.sys.Unix, std.sys.Clock, std.sys.Fs, tls.Native, Bus }
 
 enum Way {
     Plain { fd: std.os.Fd }

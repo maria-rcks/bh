@@ -21,7 +21,7 @@ fn post_vars(s: Setup, mut l: Line, query: str, vars: Vec<Pair>) -> Reply needs 
     headers.push(Header { name: "Content-Type", value: "application/json; charset=utf-8" })
     headers.push(Header { name: "Accept", value: "application/vnd.github.merge-info-preview+json, application/vnd.github.nebula-preview" })
     headers.push(Header { name: "GraphQL-Features", value: "merge_queue" })
-    let r = l.ask(Ask { host: API, path: "/graphql", body: b.to_str() ?? fail Original {}, headers, token: s.token.clone() })?
+    let r = l.ask(Ask { host: API, path: "/graphql", body: b.to_str() ?? fail Original {}, headers, token: l.token.clone() })?
     open_up(mut r)?
     r
 }

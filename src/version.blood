@@ -29,6 +29,7 @@ fn version_text() -> str needs { Outside, Exec } fails { Original } {
     plain_call()?
     // With settings that it can't read, gh doesn't get as far as its version.
     let settings = config_folder()?
+    if std.sys.Fs.exists(settings) ?? true { let _ = std.sys.Fs.list(settings) ?? fail Original {} }
     for f in ["config.yml", "hosts.yml"] { if std.sys.Fs.exists("$settings/$f") ?? true { let _ = read_yaml("$settings/$f")? } }
     let path = original_path() ?? fail Original {}
     let mark = file_mark(path)?

@@ -1,10 +1,10 @@
 namespace bh
 
 pub fn main() -> u8 needs { std.sys.Host } {
-    provide { Exec, Ground, tls.Native } { answer() }
+    provide { Exec, Ground, tls.Native, Bus } { answer() }
 }
 
-fn answer() -> u8 needs { std.sys.Host, Exec, Ground, tls.Native } {
+fn answer() -> u8 needs { std.sys.Host, Exec, Ground, tls.Native, Bus } {
     let words = std.os.args()
     let ran = try {
         let done = run(words)?
@@ -27,6 +27,7 @@ fn finish(d: Done) -> u8 needs { std.sys.Stdio } {
         ""
     } catch { std.sys.IoError { kind, .. } => write_trouble(kind) }
     if trouble != "" {
+        if d.deaf { return 0 }
         std.sys.Stdio.eprintln("write /dev/stdout: $trouble")
         return 1
     }
@@ -59,7 +60,8 @@ fn pour(packed: [u8]) -> str needs { std.sys.Stdio } fails { std.sys.IoError } {
         buf = rest
         if clean.text.len() > 0 { std.sys.Stdio.write_out(clean.text)? }
         if clean.cut { return cut_words((whole + buf.len() + clean.left).saturating_sub(z.bytes_out())) }
-        if last { return "" }
+        // The decoder is content without the length at the very end.
+        if last { return if z.members() == 0 || z.members() == 1 && (z.bytes_out() & 0xFFFF_FFFF) != whole { "unexpected EOF\n" } else { "" } }
     }
 }
 
@@ -90,7 +92,7 @@ fn run(words: [str]) -> Done needs { Wire, Outside, Exec, Ground } fails { Origi
     if words.len() == 1 && (words[0] == "--version" || words[0] == "version") {
         let out = std.bytes.Bytes.new()
         out.push_str(version_text()?)
-        return Done { out }
+        return Done { out, deaf: true }
     }
     if words.len() < 2 { fail Original {} }
     // Ours alone: gh has no such flag.

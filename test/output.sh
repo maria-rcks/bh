@@ -22,4 +22,8 @@ one $o $g "no such folder" "cd $d && mkdir gone && cd gone && rmdir ../gone && \
 one $o $g "version" "\$g --version; \$g version; echo \$?"
 one $o $g "version, broken settings" "mkdir -p $d/bad; echo 'a: [' > $d/bad/config.yml; GH_CONFIG_DIR=$d/bad \$g --version; echo \$?"
 one $o $g "version, no settings" "GH_CONFIG_DIR=$d/none \$g --version; echo \$?"
+one $o $g "version, full disk" "\$g --version > /dev/full; echo \$?"
+one $o $g "version, settings a file" "echo x > $d/file; GH_CONFIG_DIR=$d/file \$g --version > $d/v 2>&1; echo \$?; head -c 60 $d/v"
+for n in 1 4 5 8; do one $o $g "reply without its last $n" "\$g api fake/cut/$n > $d/v; echo \$?"; done
+for n in 150 300 9999 10001; do one $o $g "error, $n deep" "\$g api fake/deep/$n --jq .a | md5sum; echo \$?"; done
 kill $f; rm -rf $d; exit $bad

@@ -296,7 +296,7 @@ class Handler(BaseHTTPRequestHandler):
         if kind: self.send_header("Content-Type", kind)
         for k, x in headers: self.send_header(k, x)
         # Go asks for gzip by itself too.
-        if "gzip" in self.headers.get("Accept-Encoding", "") and r.random() < .5 and body: body = gzip.compress(body, 1); self.send_header("Content-Encoding", "gzip")
+        if "gzip" in self.headers.get("Accept-Encoding", "") and r.random() < .5 and body and not any(h[0] == "Content-Encoding" for h in headers): body = gzip.compress(body, 1); self.send_header("Content-Encoding", "gzip")
         if status == 204: self.end_headers(); return
         if r.random() < .5:
             self.send_header("Transfer-Encoding", "chunked"); self.end_headers()
@@ -432,6 +432,10 @@ class Handler(BaseHTTPRequestHandler):
             body = ('{"a":["' + '","'.join("".join(r.choice(odd) for _ in range(r.randrange(60))) for _ in range(5200 + r.randrange(3000))) + '"]}').encode()
             if "bad" in q: at = r.randrange(len(body)); body = body[:at] + b"\xff" + body[at:]
             return self.send(200, body)
+        if p.startswith("/fake/cut/"):
+            # Compressed, and the last bytes are missing: checksum, length or a part of them.
+            part = json.dumps([text(r, 9) for _ in range(30000)], ensure_ascii=False).encode(); return self.send(200, gzip.compress(part, 1)[:-int(p.rsplit("/", 1)[1])], headers=[("Content-Encoding", "gzip")])
+        if p.startswith("/fake/deep/"): n = int(p.rsplit("/", 1)[1]); return self.send(404, b"[" * n + b"1" + b"]" * n)
         if p == "/fake/moved": return self.send(301, b'{"message":"Moved Permanently"}', headers=[("Location", "https://api.github.com/fake/any/%s" % u.query)])
         if p.startswith("/fake/status/"):
             n = int(p.rsplit("/", 1)[1]); body = r.choice([["a", {"b": 1}], None, "text", {"Message": "In capitals", "ERRORS": [{"Message": "x"}]}, {"errors": [{"message": "one"}, {}, "three"]}, {"message": "Not Found", "documentation_url": "u", "status": str(n)}, {"message": "Validation <Failed>\nx", "errors": [{"resource": "Search", "code": "invalid"}]}, {"message": "No commit found for SHA: x"}, {"errors": ["one", {"message": "two"}]}, {"message": "", "errors": "text"}, {"other": 1}])

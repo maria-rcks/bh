@@ -23,6 +23,8 @@ bh was written by an AI agent that had the source of the GitHub CLI open. Everyt
 | `pkg/iostreams/{iostreams,content}.go`, `internal/tableprinter/table_printer.go`, `internal/text/text.go` | output in all commands |
 | `internal/telemetry/telemetry.go`, `go.mod` | nothing: to see what a call does besides, and which versions of the libraries are inside |
 
+**go-keyring** ([zalando/go-keyring](https://github.com/zalando/go-keyring), MIT), at 0.2.9: `keyring_unix.go`, `keyring_darwin.go` and `secret_service/secret_service.go`, to ask for the same entry in the same order. **godbus** ([godbus/dbus](https://github.com/godbus/dbus), BSD-2-Clause), at 5.2.2: `conn.go`, `conn_other.go`, `auth.go` and `transport_unix.go`, to find the same bus. Both for `src/keyring.blood`. Its messages follow the D-Bus specification and the Secret Service API.
+
 **go-gh** ([cli/go-gh](https://github.com/cli/go-gh), MIT), at 2.16.1, and what changed up to 2.17.1: `pkg/jq/jq.go`, `pkg/asciisanitizer/sanitizer.go`, `pkg/auth/auth.go`, `pkg/api/{http_client,cache,errors}.go`, `pkg/config/config.go`, `pkg/tableprinter/table.go`. Used in `src/jq_run.blood`, `src/json.blood`, `src/conf.blood`, `src/net.blood`, `src/trouble.blood` and `src/checks.blood`.
 
 **gojq** ([itchyny/gojq](https://github.com/itchyny/gojq), MIT), at 0.12.19 and 0.12.20: `builtin.jq`, `func.go`, `compare.go`, `operator.go`, `encoder.go`, `compiler.go`, `number.go`, `error.go`, `preview.go`, parts of `execute.go` and `lexer.go`, the precedence table and some rules of `parser.go.y`, and `CHANGELOG.md`. Used in `src/jq_parse.blood`, `src/jq_run.blood`, `src/jq_regex.blood` and `src/json.blood`.

@@ -23,7 +23,7 @@ fn worded_trouble(s: Setup, r: Reply, path: str, instead: str) -> str fails { Or
         rest = message[i..message.len()].clone()
     }
     let text = if message == "" { "HTTP ${r.status} ($at)\n" } else { "HTTP ${r.status}: $first ($at)$rest\n" }
-    if r.status == 401 { return "${text}Try authenticating with:  gh auth ${if s.renewable { "refresh" } else { "login" }} -h github.com\n" }
+    if r.status == 401 { return "${text}Try authenticating with:  gh auth ${if s.renewable && r.login { "refresh" } else { "login" }} -h github.com\n" }
     let sso = sso_note(r)
     if sso != "" { return "$text$sso" }
     if missing_scope(r) is .Some(w) { return "$text${scope_note(w)}\n" }
@@ -282,7 +282,7 @@ fn Judge.peek(r: Judge, d: [u8]) -> u8 fails { BadText } {
 fn Judge.value(mut r: Judge, d: [u8], depth: u64) fails { BadText } {
     r.space(d)
     let c = r.peek(d)?
-    if depth > 200 { fail BadText { why: "" } }
+    if depth >= 10_000 && (c == '{' || c == '[') { fail BadText { why: "exceeded max depth" } }
     if c == '"' { return r.text(d)? }
     if c == '{' || c == '[' {
         r.at += 1

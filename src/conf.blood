@@ -2,13 +2,15 @@
 namespace bh
 
 pub struct Setup {
+    /// Empty when it is in the keyring that `vault` tells of.
     token: str
+    vault: Vault = Vault {}
     /// gh's own `http_unix_socket` setting, or empty.
     socket: str
     agent: str
     /// The original's version, which is also ours.
     version: str
-    /// Whether `gh auth refresh` can renew the token: one from a login, not from the environment.
+    /// Whether `gh auth refresh` can renew the token: it isn't from the environment. The token itself has to be one from a login too.
     renewable: bool
     /// Whether no other GitHub is known, so that remotes elsewhere don't count.
     alone: bool = true
@@ -43,7 +45,7 @@ fn config_folder() -> str needs { std.sys.Env } fails { Original } {
 }
 
 /// Everything about this call that isn't in its arguments, or the original when any of it is unusual.
-fn read_setup() -> Setup needs { Outside, Exec } fails { Original } {
+fn read_setup() -> Setup needs { Outside, Exec, Bus } fails { Original } {
     plain_call()?
     let host = env_text("GH_HOST")
     if host != "" && host != "github.com" { fail Original {} }
@@ -70,10 +72,9 @@ fn read_setup() -> Setup needs { Outside, Exec } fails { Original } {
     if token == "" { token = env_text("GITHUB_TOKEN") }
     let own = token != ""
     if !own { token = yaml_get(hosts, "github.com\noauth_token") }
-    // Then it is in the system's keyring, or nowhere.
-    if token == "" { fail Original {} }
-    let renewable = !own && token.starts_with("gho_")
-    Setup { token, renewable, alone: count == 0 || count == 1 && github, socket: yaml_get(general, "http_unix_socket"), agent: agent_name(), version: compared_version()? }
+    // Then it is in the desktop's keyring, or nowhere.
+    let vault = if token == "" { find_vault(yaml_get(hosts, "github.com\nuser"))? } else { Vault {} }
+    Setup { token, vault, renewable: !own, alone: count == 0 || count == 1 && github, socket: yaml_get(general, "http_unix_socket"), agent: agent_name(), version: compared_version()? }
 }
 
 struct Setting { path: str, value: str }

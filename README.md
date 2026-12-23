@@ -24,7 +24,7 @@ export PATH=$PWD:$PATH     # ahead of the original, which has to stay installed
 gh pr view 1 -R cli/cli --json title,state
 ```
 
-It uses gh's own login and settings. A token that gh keeps in the system's keychain isn't read, so those calls run the original. The original is looked for in `/usr/bin`, `/opt/homebrew/bin` and `/usr/local/bin`, or at `BLOOD_GH_ORIGINAL`. `BLOOD_TOOLS_OFF=1` sends every call there. macOS builds with `./build.sh mac-ir` and `mac-link`, but has not been run.
+It uses gh's own login and settings. On a Linux desktop `gh auth login` puts the token into the keyring, so bh reads it there, unless the keyring is locked; [docs/coverage.md](docs/coverage.md#the-keyring) says how. On macOS it never touches the keychain, and calls that need it run the original. The original is looked for in `/usr/bin`, `/opt/homebrew/bin` and `/usr/local/bin`, or at `BLOOD_GH_ORIGINAL`. `BLOOD_TOOLS_OFF=1` sends every call there. macOS builds with `./build.sh mac-ir` and `mac-link`, but has not been run.
 
 The result is one static file. [AWS-LC](https://github.com/aws/aws-lc) 5.19.0 does TLS, built from Amazon's release; the system's certificates decide whom to trust. `gh --version --built-with` prints the version inside, and [docs/library.md](docs/library.md) says how a security fix gets there.
 

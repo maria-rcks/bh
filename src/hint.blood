@@ -22,7 +22,7 @@ fn hint_text(what: str, url: str, events: str, note: str, read: str) -> str {
 /// Asks GitHub once a day, as gh does. The note names the account by a short hash of its token.
 fn has_events(s: Setup, mut l: Line) -> bool needs { Wire, Exec, std.sys.Env } {
     let h = std.hash.Blake3.derive_key("blood gh event subscriptions")
-    h.update(s.token)
+    h.update(l.token)
     let sum = h.finish()
     let who = std.bytes.Bytes.new()
     for i in 0..8 {

@@ -8,7 +8,7 @@ A call is either answered whole or handed over whole, before anything is printed
 - Anything that can change GitHub, and `gh api` with `--input`, or with fields or `-X` for anything but GET and `graphql`.
 - A GraphQL document with a mutation, a subscription or a definition, or one that `src/query.blood` can't read to its end. Fields with `[`, `@file` or `{owner}`, and `--paginate` on GraphQL.
 - A terminal on standard output, `BLOOD_TOOLS_OFF=1`, a proxy, `GH_DEBUG`, `GH_REPO`, a `GH_HOST` other than github.com, a custom certificate file.
-- A token that isn't in the environment or in `hosts.yml`: bh never looks in a keychain. A token that expires, which gh can renew.
+- A token in the keychain of macOS, or in a Linux keyring that is locked, slow or missing ([below](#the-keyring)). A token that expires, which gh can renew.
 - A `config.yml` or `hosts.yml` with more than plain nested values, bare or in quotes (`src/conf.blood`).
 - No `-R` in a checkout where anything could change what its remotes mean (`src/checkout.blood`): `insteadOf`, `include`, `GIT_*` variables, a `Match` or an unclear `HostName` for ssh, another GitHub in `hosts.yml`, `GH_REPO`, a folder that belongs to somebody else. bh reads the same files as `git remote -v` and `ssh -G`, prefers the remote that `gh repo set-default` marked, then `upstream`, `github`, `origin`, and starts no other program.
 - No number or link for `pr` and `issue`: gh looks for the branch's pull request.
@@ -37,6 +37,17 @@ gh makes some requests whose answers don't show. bh leaves them out, so if only 
 ## Logs
 
 gh keeps the logs of a finished run in its cache, `~/.cache/gh/run-log-<run>-<time>.zip`, so that looking twice asks once. bh reads and writes the same file, with the same content, readable for its owner only. It gets its name when it is complete, so neither a second call nor a kill leaves half of one. A log can hold secrets; bh puts it on standard output and into that file, nowhere else. `test/logs.py` checks all of this.
+
+## The keyring
+
+`gh auth login` gives the token to the desktop's keyring when there is one, and writes it to `hosts.yml` only when there is none. So on most Linux desktops the keyring is the only place that has it. bh looks there when neither the environment nor `hosts.yml` has a token, and only for a call that it answers itself (`src/keyring.blood`):
+
+- It asks the same service as gh, `org.freedesktop.secrets` on the user's session bus, for the same entry.
+- It only reads. It asks whether the keyring and the entry are locked and never unlocks them, and it doesn't start a keyring that isn't running, so it never opens a window.
+- Locked, missing, unclear, or not done within a quarter of a second of waiting for it: the original gets the call. Whether it is open is settled before bh connects to GitHub.
+- The token stays in memory. From then on the process leaves no core file when it crashes, and the user's other programs can't look into it.
+
+Tried with GNOME's keyring 46, KDE's wallet of Frameworks 5.115 and 6.13, and KeePassXC 2.7.6. KeePassXC asks the user about every program that wants an entry, so its calls go to gh, unless that question is switched off. `test/keyring.py` has a made-up keyring that is locked, slow, broken or hostile.
 
 ## Where the token goes
 
