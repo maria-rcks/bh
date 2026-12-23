@@ -44,7 +44,7 @@ def serve(c, who, i):
 
 def run(who, prog, i, args):
     w = "%s/%s" % (d, who); os.makedirs(w); seen[who], state[who] = [], [0, 0]
-    s = socket.socket(socket.AF_UNIX); s.bind(w + "/s"); s.listen(64); s.settimeout(20)
+    s = socket.socket(socket.AF_UNIX); s.bind(w + "/s"); s.listen(64)
     def loop():
         while True:
             try: c, _ = s.accept()
@@ -53,7 +53,8 @@ def run(who, prog, i, args):
     threading.Thread(target=loop, daemon=True).start()
     open(w + "/config.yml", "w").write("version: 1\nhttp_unix_socket: %s/s\n" % w); open(w + "/hosts.yml", "w").write("github.com:\n    oauth_token: gho_madeup\n    user: ada\n")
     p = subprocess.run([prog] + args, env={"HOME": d, "GH_CONFIG_DIR": w, "BLOOD_GH_ORIGINAL": d + "/mark", "PATH": "/usr/bin:/bin"}, capture_output=True, stdin=subprocess.DEVNULL, timeout=30)
-    s.close(); return p.returncode, p.stdout, p.stderr
+    # Wakes the thread that waits for the next connection, however long it took to get here.
+    s.shutdown(socket.SHUT_RDWR); s.close(); return p.returncode, p.stdout, p.stderr
 
 
 def one(i):

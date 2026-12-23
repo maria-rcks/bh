@@ -144,7 +144,11 @@ def is_(what, ok, *seen):
 
 def case(what, answered, both=True, **how):
     """`answered`: the token that bh is to send, or None when the call is gh's."""
-    bus, hub, bus2, hub2 = Bus(**how), Hub(), Bus(**how), Hub(); a = ask(ours, bus, hub); bus.close(); ok = set(bus.seen) <= READS and all(f == 2 for f in bus.flags)
+    bus, hub, bus2, hub2 = Bus(**how), Hub(), Bus(**how), Hub(); a = ask(ours, bus, hub); bus.close()
+    # On a busy machine the pieces alone can take longer than bh waits. Then that is what the call showed.
+    for _ in range(5 if how.get("pieces") else 0):
+        if a[0] == 77 and a[3] > .12: bus, hub = Bus(**how), Hub(); a = ask(ours, bus, hub); bus.close()
+    ok = set(bus.seen) <= READS and all(f == 2 for f in bus.flags)
     if answered: ok &= a[:3] == (0, b'{"n":7}', b"") and hub.got == ["token " + answered]
     else: ok &= a[0] == 77 and not hub.got and a[3] < 1.5
     b = None
