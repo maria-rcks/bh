@@ -81,7 +81,7 @@ fn run_checks(words: [str], s: Setup) -> Done needs { Wire, Exec } fails { Origi
         }
         return print_export(.Arr(out), a, s)?
     }
-    let d = Done { out: std.bytes.Bytes.new() }
+    let d = Done { out: std.bytes.Bytes.new(), deaf: true }
     let order = go_sort(checks, .Table)
     for i in order {
         let c = checks[i]

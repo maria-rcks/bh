@@ -22,6 +22,27 @@ one $o $g "no such folder" "cd $d && mkdir gone && cd gone && rmdir ../gone && \
 one $o $g "version" "\$g --version; \$g version; echo \$?"
 one $o $g "version, broken settings" "mkdir -p $d/bad; echo 'a: [' > $d/bad/config.yml; GH_CONFIG_DIR=$d/bad \$g --version; echo \$?"
 one $o $g "version, no settings" "GH_CONFIG_DIR=$d/none \$g --version; echo \$?"
+i=0; while read -r w; do i=$((i+1)); one $o $g "full disk: $w" "\$g $w -R o1/r-1 > /dev/full; echo \$?"; done <<'Q'
+pr list
+pr list --state all
+pr list --state closed -L 90
+pr list --json number
+issue list
+issue list --json number
+issue view 9 --comments
+pr checks 7
+pr checks 7 --json name
+pr diff 7
+pr diff 7 --name-only
+pr view 7 --json title
+release list
+release list --json name
+release view
+release view --json name
+run list --json status
+Q
+one $o $g "search, full disk" "\$g search prs x > /dev/full; echo \$?"
+one $o $g "leaves early, no signal" "trap '' PIPE; for i in 1 2; do \$g ${c[*]} | head -c 1 > /dev/null; echo \${PIPESTATUS[0]}; done"
 one $o $g "version, full disk" "\$g --version > /dev/full; echo \$?"
 one $o $g "version, settings a file" "echo x > $d/file; GH_CONFIG_DIR=$d/file \$g --version > $d/v 2>&1; echo \$?; head -c 60 $d/v"
 for n in 1 4 5 8; do one $o $g "reply without its last $n" "\$g api fake/cut/$n > $d/v; echo \$?"; done

@@ -39,7 +39,7 @@ fn run_release_list(words: [str], s: Setup) -> Done needs { Wire, Exec } fails {
     let cursor: J = .Null
     loop {
         let vars = [pair("direction", .Str(if order == "asc" { "ASC" } else { "DESC" })), pair("endCursor", cursor), pair("name", .Str(repo.name.clone())), pair("owner", .Str(repo.owner.clone())), pair("perPage", .Int(if limit < 100 { limit } else { 100 }))]
-        let list = at(at(graphql(s, mut line, query, vars.to_vec(), "")?, "repository"), "releases").clone()
+        let list = at(at(graphql_plain(s, mut line, query, vars.to_vec())?, "repository"), "releases").clone()
         for r in list_at(list, "nodes")? {
             if a.has("exclude-drafts") && flag_at(r, "isDraft") || a.has("exclude-pre-releases") && flag_at(r, "isPrerelease") { continue }
             if found.len().to_i64() < limit { found.push(r.clone()) }
@@ -68,7 +68,7 @@ fn run_release_list(words: [str], s: Setup) -> Done needs { Wire, Exec } fails {
         }
         return print_export(.Arr(out), a, s)?
     }
-    let d = Done { out: std.bytes.Bytes.new() }
+    let d = Done { out: std.bytes.Bytes.new(), deaf: true }
     for r in found {
         let tag = text_at(r, "tagName")?
         let title = one_space(text_at(r, "name")?)
@@ -109,7 +109,7 @@ fn run_release_view(words: [str], s: Setup) -> Done needs { Wire, Exec } fails {
         let query = "query RepositoryReleaseByTag($$name:String!$$owner:String!$$tagName:String!){repository(owner:$$owner,name:$$name){release(tagName:$$tagName){databaseId isDraft}}}"
         let vars = [pair("name", .Str(repo.name.clone())), pair("owner", .Str(repo.owner.clone())), pair("tagName", .Str(tag.clone()))]
         // Which of two failures gh tells depends on which came first.
-        let data = try { graphql(s, mut line, query, vars.to_vec(), "")? } catch {
+        let data = try { graphql_plain(s, mut line, query, vars.to_vec())? } catch {
             Original { .. } => fail Original {}
             _ => ?
         }
@@ -117,13 +117,15 @@ fn run_release_view(words: [str], s: Setup) -> Done needs { Wire, Exec } fails {
         if !flag_at(draft, "isDraft") { fail Original { said: "release not found\n" } }
         next_line(s, mut line)?
         r = ask_rest(s, mut line, "$base/${whole_at(draft, "databaseId")?}", PREVIEWS)?
+        // Of two failures gh tells the first, which is that nothing is published.
+        if r.status < 200 || r.status > 299 { fail Original { said: "release not found\n" } }
     } else if tag != "" && (r.status < 200 || r.status > 299) { fail Original {} }
     if r.status == 404 { fail Original { said: "release not found\n" } }
     let v = rest_value(s, mut r, "")?
     if export { return print_export(export_release(v, fields)?, a, s)? }
     let draft = flag_at(v, "draft")
     if !draft && at(v, "published_at") is .Null { fail Original {} }
-    let d = Done { out: std.bytes.Bytes.new() }
+    let d = Done { out: std.bytes.Bytes.new(), deaf: true }
     d.out.push_str("title:\t${text_at(v, "name")?}\ntag:\t${text_at(v, "tag_name")?}\ndraft:\t$draft\nprerelease:\t${flag_at(v, "prerelease")}\nimmutable:\t${flag_at(v, "immutable")}\nauthor:\t${text_at(at(v, "author"), "login")?}\ncreated:\t${time_text(v, "created_at")?}\n")
     if !draft { d.out.push_str("published:\t${time_text(v, "published_at")?}\n") }
     d.out.push_str("url:\t${text_at(v, "html_url")?}\n")

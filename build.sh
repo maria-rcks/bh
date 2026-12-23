@@ -19,11 +19,14 @@ linux)
   sed -i '/^@llvm.global_ctors = /d' "$w"/ir/*.ll
   grep -q '^@__blood_rt_tls = .*{ i64 4294967296, ' "$w"/ir/*-rt.ll || { echo "the runtime's thread state has moved; look at this script" >&2; exit 1; }
   sed -i '/^@__blood_rt_tls = /s/{ i64 4294967296, /{ i64 6979321856, /' "$w"/ir/*-rt.ll
+  # What happens without memory is in static/last.c.
+  grep -q '^define hidden void @__blood_trap_arena_out_of_memory(' "$w"/ir/*-rt.ll || { echo "the runtime's way to run out of memory has moved; look at this script" >&2; exit 1; }
+  sed -i 's/^define hidden void @__blood_trap_arena_out_of_memory(/define weak hidden void @__blood_trap_arena_out_of_memory(/' "$w"/ir/*-rt.ll
   flags=$(sed -n 's/^cflags: //p' "$w/ir/MANIFEST.txt")
   ls "$w"/ir/*.ll | xargs -P "$(nproc)" -I{} sh -c 'clang -w -c '"$flags"' -flto=full "$1" -o "$2/$(basename "$1").o"' _ {} "$w/o"
   [ "$a" != x86_64 ] || for f in mem alloc; do clang -O2 -march=x86-64-v3 -fPIC -fno-builtin -c static/$f.c -o "$w/o/$f.o"; done
   wait $tls
-  for f in checkout bus; do clang -O2 -fPIC -nostdlibinc -isystem "$c/include" -c static/$f.c -o "$w/o/$f.o"; done
+  for f in checkout bus last; do clang -O2 -fPIC -nostdlibinc -isystem "$c/include" -c static/$f.c -o "$w/o/$f.o"; done
   m=$c/lib
   # The addresses change at every start and the tables are read-only after it, as in a dynamic program.
   clang -O2 $(grep -o -- '-march=[^ ]*' <<< "$flags") -flto=full -fuse-ld=lld -static-pie -nostdlib -Wl,--gc-sections -Wl,-O2 -Wl,-s -Wl,--build-id=none -Wl,-z,relro -Wl,-z,now -Wl,--pack-dyn-relocs=relr \

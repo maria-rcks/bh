@@ -168,7 +168,7 @@ fn run_search(words: [str], s: Setup, prs: bool) -> Done needs { Wire, Exec } fa
         for x in found { out.push(export_found(x, fields)?) }
         return print_export(.Arr(out), a, s)?
     }
-    let d = Done { out: std.bytes.Bytes.new() }
+    let d = Done { out: std.bytes.Bytes.new(), deaf: true }
     for x in found {
         if a.has("include-prs") { d.out.push_str(if text_at(at(x, "pull_request"), "html_url")? != "" { "pr\t" } else { "issue\t" }) }
         let names: Vec<str> = []

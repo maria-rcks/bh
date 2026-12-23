@@ -45,7 +45,7 @@ fn config_folder() -> str needs { std.sys.Env } fails { Original } {
 }
 
 /// Everything about this call that isn't in its arguments, or the original when any of it is unusual.
-fn read_setup() -> Setup needs { Outside, Exec, Bus } fails { Original } {
+fn read_setup() -> Setup needs { Outside, Exec, Bus, Ground } fails { Original } {
     plain_call()?
     let host = env_text("GH_HOST")
     if host != "" && host != "github.com" { fail Original {} }

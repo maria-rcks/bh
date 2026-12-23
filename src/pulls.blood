@@ -379,7 +379,9 @@ fn load_pages(s: Setup, mut l: Line, mut it: J, fields: [str]) needs { Wire, Exe
             if m.field == "statusCheckRollup" { q.push("statusCheckRollup:commits(last:1){nodes{commit{statusCheckRollup{contexts(first:100,after:$after){${m.ask}}}}}}") } else { q.push(" ${m.field}(first:100,after:$after){${m.ask}}") }
         }
         q.push("}}}")
-        let data = graphql(s, mut l, q, [pair("id", .Str(id.clone()))], "")?
+        // gh asks for more checks in the one way and for all else in the other.
+        let own = [pair("id", .Str(id.clone()))]
+        let data = if todo.all({ m => m.field == "statusCheckRollup" }) { graphql(s, mut l, q, own.to_vec(), "")? } else { graphql_plain(s, mut l, q, own.to_vec())? }
         let node = at(data, "node")
         let left: Vec<More> = []
         for m in todo {
@@ -551,7 +553,7 @@ fn run_pr_list(words: [str], s: Setup) -> Done needs { Wire, Exec } fails { Orig
         next_line(s, mut line)?
     }
     if export { return print_export(.Arr(out), a, s)? }
-    let d = Done { out: std.bytes.Bytes.new() }
+    let d = Done { out: std.bytes.Bytes.new(), deaf: true }
     for n in out {
         let branch = text_at(n, "headRefName")?
         if flag_at(n, "isCrossRepository") { branch = "${text_at(at(n, "headRepositoryOwner"), "login")?}:$branch" }

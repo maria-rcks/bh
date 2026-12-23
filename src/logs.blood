@@ -9,7 +9,16 @@ const FAILURES: [str; 4] = ["action_required", "failure", "startup_failure", "ti
 /// How many jobs may be missing in the file and asked for one by one.
 const MOST_ASKED: u64 = 25
 
-struct Section { prefix: str, entry: Option<u64>, job: i64 }
+/// The texts of small logs are kept from the first look at them. Up to this much together.
+const HELD: u64 = 4_194_304
+/// The log of one job alone comes from another address and can't be looked at twice. A longer one is the original's.
+const ALONE: u64 = 16_777_216
+
+/// `text` is there for a job that was asked for by itself.
+struct Section { prefix: str, entry: Option<u64>, job: i64, text: Option<std.bytes.Bytes> = .None }
+
+/// Logs that have been looked at from beginning to end, so that nothing but the output can fail any more.
+struct Reel { fd: i32, files: Vec<Packed>, plan: Vec<Section>, held: Map<u64, std.bytes.Bytes>, newer: bool }
 
 fn run_log(a: Args, s: Setup) -> Done needs { Wire, Exec, Ground, std.sys.Env } fails { Original, Broken } {
     let failed = a.has("log-failed")
@@ -40,37 +49,112 @@ fn run_log(a: Args, s: Setup) -> Done needs { Wire, Exec, Ground, std.sys.Env } 
     let begun = time_text(run, "run_started_at")?
     if begun == ZERO_TIME { begun = time_text(run, "created_at")? }
     let name = "run-log-$number-${clock_seconds(begun) - clock_seconds("1970-01-01T00:00:00Z")}.zip"
-    let file = run_logs(s, mut line, dir, name, "$base/runs/$number/logs")?
+    let (fd, files) = run_logs(s, mut line, dir, name, "$base/runs/$number/logs")?
     let done = Done { out: std.bytes.Bytes.new() }
     if a.has("exit-status") && listed(FAILURES, text_at(run, "conclusion")?) { done.code = 1 }
-    let plan = plan_logs(file, jobs, failed)?
-    let limits = log_limits()
-    let scratch = zip.DecodeScratch.new()
-    let text: Vec<u8> = []
+    let plan = plan_logs(files, jobs, failed)?
+    // Nothing is printed before all of it is known to be good. After that the original couldn't take over.
+    let held: Map<u64, std.bytes.Bytes> = Map.new()
+    let looked: Map<u64, bool> = Map.new()
+    let room = HELD
+    let alone: u64 = 0
+    let ready: Vec<Section> = []
     for p in plan {
-        text.clear()
         if p.entry is .Some(k) {
-            // What gh says about a damaged one, it says itself.
-            let read = try file.bytes_at_into(k, limits, mut scratch, mut text)
-            if read is .Err(_) { fail Original {} }
-        } else {
-            next_line(s, mut line)?
-            let r = ask_rest(s, mut line, "$base/jobs/${p.job}/logs", PREVIEWS)?
-            if r.status != 200 {
-                done.err = if r.status == 404 { "log not found: ${p.job}\n" } else if r.away || r.status < 300 { fail Original {} } else { http_trouble(s, r, r.at)? }
-                done.code = 1
-                return done
+            if !looked.contains(k) {
+                let seen = look_through(fd, files[k], room)?
+                looked.insert(k, seen.good)
+                if seen.text is .Some(text) {
+                    room -= text.len()
+                    held.insert(k, text)
+                }
             }
-            text = r.body.view_of().to_vec()
+            ready.push(Section { prefix: p.prefix.clone(), entry: .Some(k), job: 0 })
+            // There gh stops, and doesn't ask for the jobs after it.
+            if s.newer() && !(looked.get(k) ?? true) { break }
+            continue
         }
-        let why = push_log(text.view_of(), p.prefix, s.newer(), mut done.out)
-        if why != "" {
-            done.err = why
+        next_line(s, mut line)?
+        line.most = ALONE
+        let r = ask_rest(s, mut line, "$base/jobs/${p.job}/logs", PREVIEWS)?
+        line.most = BODY_LIMIT
+        if r.status != 200 {
+            done.err = if r.status == 404 { "log not found: ${p.job}\n" } else if r.away || r.status < 300 { fail Original {} } else { http_trouble(s, r, r.at)? }
             done.code = 1
-            return done
+            break
+        }
+        alone += r.body.len()
+        if alone > 2 * ALONE { fail Original {} }
+        let good = is_utf8(r.body.view_of())
+        ready.push(Section { prefix: p.prefix.clone(), entry: .None, job: p.job, text: .Some(std.mem.take(mut r.body)) })
+        if s.newer() && !good { break }
+    }
+    done.logs = .Some(Reel { fd, files, plan: ready, held, newer: s.newer() })
+    done
+}
+
+/// The text is there when it's no longer than there was room for. `good` says whether all of it is UTF-8.
+struct Seen { text: Option<std.bytes.Bytes>, good: bool }
+
+/// Unpacks a file once, to see that it's whole.
+fn look_through(fd: i32, e: Packed, room: u64) -> Seen needs { Ground } fails { Original } {
+    let u = unpack_file(fd, e) ?? fail Original {}
+    let text = std.bytes.Bytes.new()
+    let fits = true
+    let good = true
+    // The end of the last piece, where a character may have been cut.
+    let edge = std.bytes.Bytes.new()
+    let piece: Vec<u8> = []
+    loop {
+        let more = u.next(mut piece) ?? fail Original {}
+        if !more { break }
+        if fits && text.len() + piece.len() > room {
+            fits = false
+            text = std.bytes.Bytes.new()
+        }
+        if fits { text.push_bytes(piece.view_of()) }
+        if good {
+            edge.push_bytes(piece.view_of())
+            let whole = valid_part(edge.view_of())
+            if edge.len() - whole > 3 { good = false }
+            edge.consume(whole)
         }
     }
-    done
+    Seen { text: if fits { .Some(text) } else { .None }, good: good && edge.len() == 0 }
+}
+
+/// Prints the logs piece by piece. The answer is what gh says when it has to stop.
+fn play(r: Reel) -> str needs { std.sys.Stdio, Ground } fails { std.sys.IoError } {
+    let p = Printer { newer: r.newer, out: std.bytes.Bytes.with_capacity(2 * PIECE), rest: std.bytes.Bytes.new() }
+    let piece: Vec<u8> = []
+    for s in r.plan {
+        p.prefix = s.prefix.clone()
+        p.stopped = false
+        p.bad = 0
+        let packed = false
+        if s.text is .Some(t) { p.feed_all(t.view_of())? } else {
+            let k = s.entry ?? continue
+            packed = r.files[k].how == 8
+            let kept = try r.held.get(k)
+            if kept is .Ok(t) { p.feed_all(t.view_of())? } else {
+                // It was whole a moment ago.
+                let u = unpack_file(r.fd, r.files[k]) ?? return "unexpected EOF\n"
+                loop {
+                    let more = u.next(mut piece) ?? return "unexpected EOF\n"
+                    if !more { break }
+                    p.feed(piece.view_of())?
+                }
+            }
+        }
+        p.close()?
+        if r.newer && p.bad > 0 {
+            p.flush()?
+            // Go's reader learns of the end together with the last bytes when it unpacks, and one read later else.
+            return cut_words(if packed { p.bad - 1 } else { p.bad })
+        }
+    }
+    p.flush()?
+    ""
 }
 
 /// gh's cache folder, which has to be one that a file can be put into.
@@ -82,8 +166,6 @@ fn log_folder() -> str needs { std.sys.Env } fails { Original } {
     dir
 }
 
-fn log_limits() -> zip.Options { zip.Options { max_archive_bytes: BODY_LIMIT, max_entry_bytes: BODY_LIMIT, max_inflated_bytes: 4 * BODY_LIMIT, max_inflate_bytes: BODY_LIMIT, max_entries: 65_535 } }
-
 fn as_c(t: str) -> std.bytes.Bytes {
     let b = std.bytes.Bytes.new()
     b.push_str(t)
@@ -91,31 +173,40 @@ fn as_c(t: str) -> std.bytes.Bytes {
     b
 }
 
-/// The logs of a run, from the cache or from GitHub.
-fn run_logs(s: Setup, mut l: Line, dir: str, name: str, path: str) -> zip.Archive needs { Wire, Exec, Ground } fails { Original, Broken } {
+/// The logs of a run, from the cache or from GitHub: the open file and what is in it.
+fn run_logs(s: Setup, mut l: Line, dir: str, name: str, path: str) -> (i32, Vec<Packed>) needs { Wire, Exec, Ground } fails { Original, Broken } {
     let before = "failed to get run log: "
-    if there("$dir/$name")? {
-        let kept = std.bytes.Bytes.new()
-        std.sys.Fs.read_into("$dir/$name", mut kept) ?? fail Original {}
-        // Half a file from a gh that was killed: gh has words for it.
-        return zip.Archive.from_bytes_with(kept.view_of(), log_limits()) ?? fail Original {}
+    let no_zip = "zip: not a valid zip file\n"
+    let at = as_c("$dir/$name")
+    let size: u64 = 0
+    let fd = Ground.kept(at.view_of(), mut size)
+    if fd == -1 {
+        next_line(s, mut l)?
+        let r = ask_rest(s, mut l, path, PREVIEWS)?
+        if r.status == 404 { fail Original { said: "${before}log not found\n" } }
+        // The address of the place that keeps the files opens them to anybody, so a refusal from there isn't worded here.
+        if r.status != 200 { if r.away || r.status < 300 { fail Original {} } else { fail Original { said: "$before${http_trouble(s, r, r.at)?}" } } }
+        let _ = try { list_bytes(r.body.view_of())? } catch {
+            NotZip {} => fail Original { said: "$before$no_zip" }
+            Unclear {} => fail Original {}
+        }
+        if Ground.folders(as_c(dir).view_of()) != 1 { fail Original {} }
+        if Ground.keep(as_c(dir).view_of(), as_c(name).view_of(), r.body.view_of()) != 1 { fail Original {} }
+        fd = Ground.kept(at.view_of(), mut size)
     }
-    next_line(s, mut l)?
-    let r = ask_rest(s, mut l, path, PREVIEWS)?
-    if r.status == 404 { fail Original { said: "${before}log not found\n" } }
-    // The address of the place that keeps the files opens them to anybody, so a refusal from there isn't worded here.
-    if r.status != 200 { if r.away || r.status < 300 { fail Original {} } else { fail Original { said: "$before${http_trouble(s, r, r.at)?}" } } }
-    let d = r.body.view_of()
-    if d.find(0, d.len(), "PK\u{5}\u{6}") >= d.len() { fail Original { said: "${before}zip: not a valid zip file\n" } }
-    let file = zip.Archive.from_bytes_with(d, log_limits()) ?? fail Original {}
-    std.sys.Fs.make_dir_all(dir) ?? fail Original {}
-    if Ground.keep(as_c(dir).view_of(), as_c(name).view_of(), d) != 1 { fail Original {} }
-    file
+    if fd == -3 { fail Original { said: "${before}opening cache entry: $no_zip" } }
+    if fd < 0 { fail Original {} }
+    let files = try { list_file(fd, size)? } catch {
+        // Half a file from a gh that was killed, for one.
+        NotZip {} => fail Original { said: "${before}opening cache entry: $no_zip" }
+        Unclear {} => fail Original {}
+    }
+    (fd, files)
 }
 
 /// Which parts to print, in order: a job's steps when the file has any of them, else the job as a whole.
-fn plan_logs(file: zip.Archive, jobs: [J], failed: bool) -> Vec<Section> fails { Original } {
-    let names: Vec<str> = [e.path.clone() for e in file.entries()]
+fn plan_logs(files: [Packed], jobs: [J], failed: bool) -> Vec<Section> fails { Original } {
+    let names: Vec<str> = [e.name.clone() for e in files]
     let plan: Vec<Section> = []
     let asked: u64 = 0
     for job in jobs {
@@ -126,6 +217,8 @@ fn plan_logs(file: zip.Archive, jobs: [J], failed: bool) -> Vec<Section> fails {
         let steps: Vec<(i64, J)> = []
         for t in list_at(job, "steps")? { steps.push((whole_at(t, "number")?, t.clone())) }
         steps.sort_by({ a, b => a.0.cmp(b.0) })
+        // Go's sort may swap equals in a longer list. GitHub numbers its steps.
+        if steps.len() > 12 { for i in 1..steps.len() { if steps[i].0 == steps[i - 1].0 { fail Original {} } } }
         let any = false
         for t in steps { if step_entry(names, short, t.0) is .Some(_) { any = true } }
         if any {
@@ -185,39 +278,136 @@ fn step_entry(names: [str], short: str, number: i64) -> Option<u64> {
     .None
 }
 
-/// Appends a log with `prefix` ahead of each line and control characters made visible. The answer is what gh
-/// says when the text isn't UTF-8 to its end. Before 2.108 it says nothing, and stops at a line of 64 KB too.
-fn push_log(d: [u8], prefix: str, newer: bool, mut out: std.bytes.Bytes) -> str {
-    let whole = valid_part(d)
+/// Prints a log with a prefix ahead of each line and control characters made visible, whatever pieces it comes in.
+/// `rest` waits for the end of its line. `open` says that the line's beginning has been printed already. `bad`
+/// counts the bytes from the first one on that isn't UTF-8. Before 2.108 gh stops there without a word, and at a
+/// line of 64 KB too.
+struct Printer { prefix: str = "", newer: bool, out: std.bytes.Bytes, rest: std.bytes.Bytes, open: bool = false, stopped: bool = false, bad: u64 = 0 }
+
+fn Printer.flush(mut p: Printer) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    if p.out.len() > 0 { std.sys.Stdio.write_out(p.out)? }
+    p.out.clear()
+}
+
+fn Printer.feed_all(mut p: Printer, d: [u8]) needs { std.sys.Stdio } fails { std.sys.IoError } {
     let at: u64 = 0
-    while at < whole {
-        let begin = out.len()
-        out.push_str(prefix)
-        let first = out.len()
-        let end = d.find_byte(at, whole, 10)
-        let i = at
-        let from = at
-        while i < end {
-            let c = d[i]
-            let wide = c == 0xC2 && i + 1 < end && d[i + 1] < 0xA0
-            if c < 0x20 || wide {
-                if caret(if wide { d[i + 1].to_u32() } else { c.to_u32() }) is .Some(k) {
-                    out.push_bytes(d[from..i])
-                    push_caret(k, mut out)
-                    from = i + (if wide { 2 } else { 1 })
-                    if wide { i += 1 }
-                }
-            }
-            i += 1
-        }
-        out.push_bytes(d[from..end])
-        if !newer && out.len() - first + (if end < whole { 1 } else { 0 }) > (if end < whole { 65_536 } else { 65_535 }) {
-            out.truncate(begin)
-            return ""
-        }
-        if end > at && d[end - 1] == 13 { out.truncate(out.len() - 1) }
-        out.push_byte(10)
-        at = end + 1
+    while at < d.len() {
+        let to = std.num.min<u64>(at + PIECE, d.len())
+        p.feed(d[at..to])?
+        at = to
     }
-    if newer && whole < d.len() { cut_words(d.len() - whole) } else { "" }
+}
+
+fn Printer.feed(mut p: Printer, d: [u8]) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    if p.stopped { return }
+    if p.bad > 0 {
+        p.bad += d.len()
+        return
+    }
+    p.rest.push_bytes(d)
+    let whole = valid_part(p.rest.view_of())
+    // Up to three bytes may be a character that isn't here yet as a whole.
+    let bad = p.rest.len() - whole
+    let n = whole
+    while n > 0 && p.rest.view_of()[n - 1] != 10 { n -= 1 }
+    p.lines(n)?
+    if p.stopped { return }
+    if bad > 3 {
+        p.rest.truncate(whole - n)
+        p.tail()?
+        p.bad = bad
+        return
+    }
+    if p.rest.len() <= PIECE + 3 { return }
+    if !p.newer {
+        p.stop()
+        return
+    }
+    // A very long line goes out as it comes. What may still belong to its end waits.
+    let some = whole - n
+    if some > 0 && p.rest.view_of()[some - 1] == 13 { some -= 1 }
+    if !p.open { p.out.push_str(p.prefix) }
+    p.open = true
+    clean_line(p.rest.view_range(0, some), mut p.out)
+    p.rest.consume(some)
+    p.flush()?
+}
+
+fn Printer.stop(mut p: Printer) {
+    p.stopped = true
+    p.rest.clear()
+}
+
+/// The first `n` bytes of what waits, which are whole lines.
+fn Printer.lines(mut p: Printer, n: u64) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let at: u64 = 0
+    while at < n {
+        let end = p.rest.view_of().find_byte(at, n, 10)
+        let begin = p.out.len()
+        if !p.open { p.out.push_str(p.prefix) }
+        let first = p.out.len()
+        clean_line(p.rest.view_range(at, end), mut p.out)
+        if !p.newer && p.out.len() - first + 1 > PIECE {
+            p.out.truncate(begin)
+            p.stop()
+            return
+        }
+        if end > at && p.rest.view_of()[end - 1] == 13 { p.out.truncate(p.out.len() - 1) }
+        p.out.push_byte(10)
+        p.open = false
+        at = end + 1
+        if p.out.len() >= PIECE { p.flush()? }
+    }
+    p.rest.consume(n)
+}
+
+/// What waits is a last line without an end.
+fn Printer.tail(mut p: Printer) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let n = p.rest.len()
+    if n > 0 || p.open {
+        let begin = p.out.len()
+        if !p.open { p.out.push_str(p.prefix) }
+        let first = p.out.len()
+        clean_line(p.rest.view_of(), mut p.out)
+        if !p.newer && p.out.len() - first > PIECE - 1 {
+            p.out.truncate(begin)
+            p.stop()
+            return
+        }
+        if n > 0 && p.rest.view_of()[n - 1] == 13 { p.out.truncate(p.out.len() - 1) }
+        p.out.push_byte(10)
+        p.open = false
+        if p.out.len() >= PIECE { p.flush()? }
+    }
+    p.rest.clear()
+}
+
+/// The log is over.
+fn Printer.close(mut p: Printer) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    if p.stopped || p.bad > 0 { return }
+    let whole = valid_part(p.rest.view_of())
+    let bad = p.rest.len() - whole
+    p.rest.truncate(whole)
+    p.tail()?
+    if !p.stopped { p.bad = bad }
+}
+
+/// Appends a line, or a part of one, with its control characters written out.
+fn clean_line(d: [u8], mut out: std.bytes.Bytes) {
+    let from: u64 = 0
+    let i: u64 = 0
+    while i < d.len() {
+        let c = d[i]
+        let wide = c == 0xC2 && i + 1 < d.len() && d[i + 1] < 0xA0
+        if c < 0x20 || wide {
+            if caret(if wide { d[i + 1].to_u32() } else { c.to_u32() }) is .Some(k) {
+                out.push_bytes(d[from..i])
+                push_caret(k, mut out)
+                from = i + (if wide { 2 } else { 1 })
+                if wide { i += 1 }
+            }
+        }
+        i += 1
+    }
+    out.push_bytes(d[from..d.len()])
 }

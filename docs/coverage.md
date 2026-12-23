@@ -36,7 +36,7 @@ gh makes some requests whose answers don't show. bh leaves them out, so if only 
 
 ## Logs
 
-gh keeps the logs of a finished run in its cache, `~/.cache/gh/run-log-<run>-<time>.zip`, so that looking twice asks once. bh reads and writes the same file, with the same content, readable for its owner only. It gets its name when it is complete, so neither a second call nor a kill leaves half of one. A log can hold secrets; bh puts it on standard output and into that file, nowhere else. `test/logs.py` checks all of this.
+gh keeps the logs of a finished run in its cache, `~/.cache/gh/run-log-<run>-<time>.zip`, so that looking twice asks once. bh reads and writes the same file, with the same content, readable for its owner only. It gets its name when it is complete, so neither a second call nor a kill leaves half of one. (On a disk that can't make a file without a name, a kill can leave a `.part` beside it, which the next call takes over.) A log can hold secrets; bh puts it on standard output and into that file, nowhere else. A log is unpacked and printed in pieces of 64 KB, so the size of a run doesn't matter, nor what a zip file claims about itself: 40 jobs of 6 MB take 11 MB of memory. All of it is looked at once before the first byte is printed, because after that the original couldn't take over. A zip file that Go's reader takes in more than one way, or not at all, is the original's. So is a job that isn't in the file and has more than 16 MB. `test/logs.py` and `test/zips.py` check all of this.
 
 ## The keyring
 
@@ -48,6 +48,10 @@ gh keeps the logs of a finished run in its cache, `~/.cache/gh/run-log-<run>-<ti
 - The token stays in memory. From then on the process leaves no core file when it crashes, and the user's other programs can't look into it.
 
 Tried with GNOME's keyring 46, KDE's wallet of Frameworks 5.115 and 6.13, and KeePassXC 2.7.6. KeePassXC asks the user about every program that wants an entry, so its calls go to gh, unless that question is switched off. `test/keyring.py` has a made-up keyring that is locked, slow, broken or hostile.
+
+## Memory
+
+A reply is held whole, up to 256 MB, but printed in pieces, and pages are printed as they come. When there is no memory left, bh says `gh: out of memory` and ends with 1.
 
 ## Where the token goes
 

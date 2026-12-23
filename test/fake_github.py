@@ -312,6 +312,12 @@ class Handler(BaseHTTPRequestHandler):
         q = json.loads(raw); r = rng(json.dumps(q, sort_keys=True))
         try: d = Doc(q["query"]); self.count(0, max(1, round(points(d, d.op, q.get("variables") or {}) / 100)))
         except Exception: self.count(0, 1)
+        # Refusals where gh has two ways to word them: lists of releases, and what comes after the first hundred comments.
+        v = q.get("variables") or {}; m = re.fullmatch(r"\w+?_(.*)_(\d+)_\d", str(v.get("id", ""))); no = None
+        if "releases(" in q["query"]: no = rng("no releases", v.get("owner"), v.get("name"), v.get("perPage"))
+        elif m and int(m[2]) % 6 == 1 and re.search(r"\b(comments|reviews|closingIssuesReferences|closedByPullRequestsReferences)\b", q["query"]): no = rng("no page", v["id"])
+        if no and no.random() < (.2 if "releases(" in q["query"] else 1):
+            code = no.choice([401, 403, 404, 500, 502]); return self.send(code, *no.choice([(b'{"message":"No <b>\\u00e9 \\"way\\"","errors":[{"message":"x"}]}', "application/json; charset=utf-8"), (b"<html>\n\ttab \xc3\xa9</html>", "text/html"), (b"", "text/plain")]))
         assert self.path == "/graphql" and self.headers["Authorization"] == "token gho_madeup", "wrong token or path"
         try: out = {"data": run(d := Doc(q["query"]), {"__kind": "root"}, d.op, q.get("variables") or {})}
         except Missing as e:
@@ -406,6 +412,7 @@ class Handler(BaseHTTPRequestHandler):
             if what == "latest" and rng("latest", m[1]).random() < .3 or x and what[0] in "vp" and (x["draft"] or x["tag_name"] != what): x = None
             # Only here: for a tag gh asks twice at once, and tells whichever failure came first.
             if what == "latest" and rng("latest", m[1], "bad").random() < .2: return self.send(500, b'{"message":"broken"}', headers=scopes)
+            if x and x["draft"] and what.isdigit() and n % 3 == 0: return self.send(rng("no draft", m[1], n).choice([401, 403, 404, 422, 500, 502]), b'{"message":"No"}', headers=scopes)
             return self.send(200, self.dump(x, r), headers=scopes) if x else self.send(404, b'{"message":"Not Found","documentation_url":"https://docs"}', headers=scopes)
         m = re.fullmatch(r"/repos/([^/]+)/([^/]+)/pulls/(\d+)", p)
         if m and "diff" in self.headers["Accept"] or m and "patch" in self.headers["Accept"]:

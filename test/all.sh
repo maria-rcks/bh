@@ -13,6 +13,7 @@ group "GraphQL reader" ./doc.sh
 for v in $VERSIONS; do group "settings, $v" python3 conf.py $o "$W/gh/$v/gh" "$W/bin/mark-$v"; done
 for v in $VERSIONS; do group "the checkout's repository, $v" ./alone.sh python3 checkout.py $o "$W/gh/$v/gh" "$W/bin/mark-$v" $RANDOM 200; done
 for v in $VERSIONS; do group "a token in the keyring, $v" python3 keyring.py $o "$W/gh/$v/gh" "$W/bin/mark-$v" $RANDOM; done
+for v in $VERSIONS; do group "hostile logs, $v" python3 zips.py $o "$W/gh/$v/gh" "$W/bin/mark-$v" clang $RANDOM; done
 group "kept logs" python3 logs.py $o $g $m $RANDOM
 MARK=$m group "nothing that changes GitHub is sent" ./nomut.sh $o
 for v in $VERSIONS; do group "addresses in replies, $v" python3 urls.py $o "$W/gh/$v/gh" "$W/bin/mark-$v" $RANDOM 1500; done

@@ -62,7 +62,7 @@ for k in range(150):
 is_("150 kills: no half file, nothing left over (%d were through)" % whole, left == half == 0, left, half)
 
 (x, _) = ask(ours, probe[2][0], d + "/cut"); f = d + "/cut/gh/" + files(d + "/cut")[0]; b = open(f, "rb").read(); open(f, "wb").write(b[:len(b) // 2])
-i = next(used); p = start(ours, probe[2][0], d + "/cut", i); p.communicate(); is_("half a file from another gh is left to gh", p.returncode == 77, p.returncode)
+(x, _), (y, _) = ask(ours, probe[2][0], d + "/cut"), ask(gh, probe[2][0], d + "/cut"); is_("half a file from another gh: gh's words", x == y and x[0] == 1 and b"not a valid zip file" in x[2], x, y)
 if os.getuid():
     os.makedirs(d + "/shut/gh"); os.chmod(d + "/shut/gh", 0o500); p = start(ours, probe[2][0], d + "/shut", next(used)); o = p.communicate(); is_("a cache that can't be written to is left to gh", p.returncode == 77 and not o[0], p.returncode, o[1])
 open_run = next(n for n in range(10**10, 10**10 + 300) if (lambda x: b"still in progress" in x[2])(ask(gh, n, d + "/open")[0])); before = files(d + "/open"); (x, k) = ask(ours, open_run, d + "/open2"); is_("the logs of an unfinished run are neither asked for nor kept", k == 0 and not files(d + "/open2") and b"still in progress" in x[2], x, k)

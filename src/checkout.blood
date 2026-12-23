@@ -9,6 +9,10 @@ extern service Ground {
     fn mine(path: [u8]) -> i32 = "bh_mine";
     fn home(mut into: [u8]) -> u64 = "bh_home";
     fn keep(dir: [u8], name: [u8], data: [u8]) -> i32 = "bh_keep";
+    fn kept(path: [u8], mut size: u64) -> i32 = "bh_kept";
+    fn kept_at(fd: i32, at: u64, mut into: [u8]) -> u64 = "bh_kept_at";
+    fn folders(path: [u8]) -> i32 = "bh_folders";
+    fn reader_left() = "bh_reader_left";
 }
 
 struct Remote { name: str, url: str = "", push: bool = false, resolved: str = "" }

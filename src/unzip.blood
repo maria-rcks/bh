@@ -1,0 +1,162 @@
+/// The zip file with a run's logs, read where it lies: first the list of what is in it, then one piece after the
+/// other. Nothing that the file says about sizes decides how much memory this takes.
+///
+/// Only what Go's reader takes in one way is read. A file that Go surely refuses is `NotZip`; whatever else is
+/// unusual fails as `Unclear` and is the original's.
+namespace bh
+
+@derive(Copy, Show) pub struct NotZip {}
+@derive(Copy, Show) pub struct Unclear {}
+
+const PIECE: u64 = 65_536
+/// The list may be this long. A thousand steps take a tenth of a megabyte.
+const LIST_LIMIT: u64 = 4_194_304
+
+/// One file inside. `at` is where its own header begins.
+struct Packed { name: str, how: u64, flags: u64, crc: u32, size: u64, whole: u64, at: u64 }
+/// Where the list is.
+struct Ending { from: u64, to: u64, count: u64 }
+
+fn le16(d: [u8], i: u64) -> u64 { d[i].to_u64() | (d[i + 1].to_u64() << 8) }
+fn le32(d: [u8], i: u64) -> u64 { le16(d, i) | (le16(d, i + 2) << 16) }
+
+/// Finds the list. `tail` is the file's end, as much as Go looks through, and `size` the length of all.
+fn find_list(tail: [u8], size: u64) -> Ending fails { NotZip, Unclear } {
+    if tail.len() < 22 { fail NotZip {} }
+    let i = tail.len() - 22
+    // The last mark counts, and only that one.
+    while !(tail[i] == 'P' && tail[i + 1] == 'K' && tail[i + 2] == 5 && tail[i + 3] == 6) {
+        if i == 0 { fail NotZip {} }
+        i -= 1
+    }
+    if i + 22 + le16(tail, i + 20) > tail.len() { fail NotZip {} }
+    let at = size - tail.len() + i
+    let count = le16(tail, i + 10)
+    let long = le32(tail, i + 12)
+    let from = le32(tail, i + 16)
+    // Then Go looks for a second kind of ending.
+    if count == 0xFFFF || long == 0xFFFF || from == 0xFFFF_FFFF { fail Unclear {} }
+    if long > at { fail NotZip {} }
+    // Something before the first file, or numbers that don't fit.
+    if from + long != at || le16(tail, i + 4) != 0 || le16(tail, i + 6) != 0 || le16(tail, i + 8) != count || long > LIST_LIMIT { fail Unclear {} }
+    Ending { from, to: at, count }
+}
+
+/// Reads the list. It has to end where the ending begins, with as many files as that says.
+fn read_list(d: [u8], count: u64) -> Vec<Packed> fails { Unclear } {
+    let out: Vec<Packed> = []
+    let at: u64 = 0
+    while at < d.len() {
+        if at + 46 > d.len() || le32(d, at) != 0x0201_4B50 { fail Unclear {} }
+        let n = le16(d, at + 28)
+        let end = at + 46 + n + le16(d, at + 30) + le16(d, at + 32)
+        if end > d.len() { fail Unclear {} }
+        let size = le32(d, at + 20)
+        let whole = le32(d, at + 24)
+        let head = le32(d, at + 42)
+        if size == 0xFFFF_FFFF || whole == 0xFFFF_FFFF || head == 0xFFFF_FFFF { fail Unclear {} }
+        // The part for large files would count only beside those numbers, but a wrong one is an error to Go.
+        let name = std.bytes.to_str(d[at + 46..at + 46 + n]) ?? fail Unclear {}
+        out.push(Packed { name, how: le16(d, at + 10), flags: le16(d, at + 8), crc: le32(d, at + 16).to_u32(), size, whole, at: head })
+        at = end
+    }
+    if out.len() != count { fail Unclear {} }
+    out
+}
+
+/// The list of the open file `fd`, `size` bytes long.
+fn list_file(fd: i32, size: u64) -> Vec<Packed> needs { Ground } fails { NotZip, Unclear } {
+    let n = std.num.min<u64>(size, 65 * 1024)
+    let tail = piece_at(fd, size - n, n)
+    if tail.len() != n { fail Unclear {} }
+    let e = find_list(tail.view_of(), size)?
+    let d = piece_at(fd, e.from, e.to - e.from)
+    if d.len() != e.to - e.from { fail Unclear {} }
+    read_list(d.view_of(), e.count)?
+}
+
+/// The same for a file that is still in memory.
+fn list_bytes(d: [u8]) -> Vec<Packed> fails { NotZip, Unclear } {
+    let n = std.num.min<u64>(d.len(), 65 * 1024)
+    let e = find_list(d[d.len() - n..d.len()], d.len())?
+    read_list(d[e.from..e.to], e.count)?
+}
+
+fn piece_at(fd: i32, at: u64, n: u64) -> std.bytes.Bytes needs { Ground } {
+    let b = std.bytes.Bytes.zeroed(n)
+    let got = Ground.kept_at(fd, at, mut b.slice_mut(0, n))
+    b.truncate(got)
+    b
+}
+
+/// Unpacks one file. `next` gives a piece at a time and has checked everything when it says that it's over.
+struct Unpack { fd: i32, at: u64, end: u64, how: u64, crc: u32, whole: u64, seen: u64 = 0, sum: u32 = 0u32, more: bool = false, over: bool = false, z: std.compress.gzip.Decoder }
+
+fn unpack_file(fd: i32, e: Packed) -> Unpack needs { Ground } fails { Unclear } {
+    let h = piece_at(fd, e.at, 30)
+    let d = h.view_of()
+    if d.len() != 30 || le32(d, 0) != 0x0403_4B50 { fail Unclear {} }
+    // A locked file, one that is a folder, or another way of packing.
+    if e.flags & 1 != 0 || e.name.ends_with("/") || (e.how != 0 && e.how != 8) || (e.how == 0 && e.size != e.whole) { fail Unclear {} }
+    let from = e.at + 30 + le16(d, 26) + le16(d, 28)
+    if e.flags & 8 != 0 {
+        // Behind the file its checksum comes once more, with a mark or without.
+        let t = piece_at(fd, from + e.size, 16)
+        let x = t.view_of()
+        if x.len() != 16 { fail Unclear {} }
+        let k: u64 = if le32(x, 0) == 0x0807_4B50 { 4 } else { 0 }
+        if le32(x, k) != e.crc.to_u64() { fail Unclear {} }
+    }
+    // The library reads this packing with gzip's head and end around it, and checks both numbers of the end.
+    let z = std.compress.gzip.Decoder.with_options(std.compress.gzip.Options { max_out: 0xFFFF_FFFF })
+    let none: Vec<u8> = []
+    if e.how == 8 { let _ = z.push_bounded([31u8, 139, 8, 0, 0, 0, 0, 0, 0, 255], PIECE, mut none) ?? fail Unclear {} }
+    Unpack { fd, at: from, end: from + e.size, how: e.how, crc: e.crc, whole: e.whole, z }
+}
+
+/// Puts the next piece into `out`, which is emptied first. False when there is no more.
+fn Unpack.next(mut u: Unpack, mut out: Vec<u8>) -> bool needs { Ground } fails { Unclear } {
+    out.clear()
+    while out.len() == 0 {
+        if u.over { return false }
+        if u.more {
+            // What the last piece still holds.
+            let (_, made) = u.z.push_bounded([], PIECE, mut out) ?? fail Unclear {}
+            u.more = made >= PIECE
+            continue
+        }
+        if u.at < u.end {
+            let n = std.num.min<u64>(u.end - u.at, if u.how == 0 { PIECE } else { 16_384 })
+            let b = piece_at(u.fd, u.at, n)
+            if b.len() != n { fail Unclear {} }
+            u.at += n
+            if u.how == 0 {
+                u.sum = std.hash.crc32_from(u.sum, b.view_of())
+                for c in b.view_of() { out.push(c) }
+            } else {
+                let (_, made) = u.z.push_bounded(b.view_of(), PIECE, mut out) ?? fail Unclear {}
+                u.more = made >= PIECE
+            }
+            continue
+        }
+        if u.how == 0 {
+            if u.sum != u.crc { fail Unclear {} }
+            u.over = true
+            continue
+        }
+        if u.seen == 0 {
+            u.seen = 1
+            let end = std.bytes.Bytes.new()
+            for n in [u.crc.to_u64(), u.whole] { for i in 0..4 { end.push_byte(((n >> (8 * i)) & 255).to_u8()) } }
+            let (_, made) = u.z.push_bounded(end.view_of(), PIECE, mut out) ?? fail Unclear {}
+            u.more = made >= PIECE
+            continue
+        }
+        let _ = u.z.finish_bounded(PIECE, mut out) ?? fail Unclear {}
+        if u.z.is_finished() {
+            if u.z.members() != 1 || u.z.bytes_out() != u.whole { fail Unclear {} }
+            u.over = true
+        }
+    }
+    true
+}

@@ -58,10 +58,11 @@ pub fn Reply.is_json(r: Reply) -> bool {
 }
 
 /// A connection that requests go over, one after another.
-struct Line { pipe: Pipe, until: u64, token: str = "" }
+/// `most`: a longer reply breaks the connection, so that the original gets the call.
+struct Line { pipe: Pipe, until: u64, token: str = "", most: u64 = BODY_LIMIT }
 
 fn close_line(move l: Line) needs { Wire } {
-    let Line { pipe, until: _, token: _ } = move l
+    let Line { pipe, until: _, token: _, most: _ } = move l
     pipe.close()
 }
 
@@ -106,12 +107,12 @@ fn request_bytes(a: Ask) -> std.bytes.Bytes fails { Broken } {
 /// Sends `ask` and reads its whole reply, decompressed.
 fn Line.ask(mut l: Line, a: Ask) -> Reply needs { Wire } fails { Broken } {
     l.pipe.send(request_bytes(a)?, l.until)?
-    let r = unpack(l.reply()?)?
+    let r = unpack(l.reply()?, l.most)?
     r.login = l.token.starts_with("gho_")
     r
 }
 
-fn unpack(move r: Reply) -> Reply fails { Broken } {
+fn unpack(move r: Reply, most: u64) -> Reply fails { Broken } {
     if r.header("content-encoding") is .Some(e) {
         if e != "gzip" { fail Broken { step: 14 } }
         // The last four bytes are the length. Whoever wants a large body in one piece calls `open_up`.
@@ -120,7 +121,7 @@ fn unpack(move r: Reply) -> Reply fails { Broken } {
             r.packed = true
             return r
         }
-        let plain = std.compress.gzip.decompress(r.body, BODY_LIMIT) ?? fail Broken { step: 14 }
+        let plain = std.compress.gzip.decompress(r.body, most) ?? fail Broken { step: 14 }
         r.body = std.bytes.Bytes.from_vec(move plain)
     }
     r
@@ -165,12 +166,15 @@ fn Line.reply(mut l: Line) -> Reply needs { Wire } fails { Broken } {
         l.chunks(mut rx, at, mut r.body)?
     } else if r.header("content-length") is .Some(t) {
         let n = std.num.parse_u64(t) ?? fail Broken { step: 12 }
-        if n > BODY_LIMIT { fail Broken { step: 12 } }
-        while rx.len() - at < n { if !l.more(mut rx)? { fail Broken { step: 13 } } }
-        r.body.push_bytes(rx.view_range(at, at + n))
+        if n > l.most { fail Broken { step: 12 } }
+        r.body = std.bytes.Bytes.with_capacity(n + 65_536)
+        r.body.push_bytes(rx.view_range(at, rx.len()))
+        rx = std.bytes.Bytes.new()
+        while r.body.len() < n { if !l.more(mut r.body)? { fail Broken { step: 13 } } }
+        r.body.truncate(n)
     } else {
         // Without a length only a clean close ends the body; TLS tells a cut from a close.
-        while l.more(mut rx)? { if rx.len() > BODY_LIMIT { fail Broken { step: 12 } } }
+        while l.more(mut rx)? { if rx.len() > l.most { fail Broken { step: 12 } } }
         r.body.push_bytes(rx.view_range(at, rx.len()))
     }
     r
@@ -243,7 +247,7 @@ fn Line.chunks(mut l: Line, mut rx: std.bytes.Bytes, start: u64, mut body: std.b
                 if !l.more(mut rx)? { fail Broken { step: 15 } }
             }
         }
-        if body.len() + n > BODY_LIMIT { fail Broken { step: 15 } }
+        if body.len() + n > l.most { fail Broken { step: 15 } }
         while rx.len() - at < n + 2 { if !l.more(mut rx)? { fail Broken { step: 15 } } }
         let d = rx.view_of()
         if d[at + n] != 13 || d[at + n + 1] != 10 { fail Broken { step: 15 } }

@@ -92,7 +92,7 @@ fn run_issue_list(words: [str], s: Setup) -> Done needs { Wire, Exec } fails { O
         for n in found { out.push(export_item(n, fields, true)?) }
         return print_export(.Arr(out), a, s)?
     }
-    let d = Done { out: std.bytes.Bytes.new() }
+    let d = Done { out: std.bytes.Bytes.new(), deaf: true }
     for n in found {
         let names: Vec<str> = []
         for l in nodes(n, "labels")? { names.push(text_at(l, "name")?) }
@@ -122,17 +122,12 @@ fn no_projects(s: Setup, mut l: Line, repo: Repo, number: i64) needs { Wire, Exe
     next_line(s, mut l)?
     let query = "query IssueProjectItems($$name:String!$$number:Int!$$owner:String!){repository(owner:$$owner,name:$$name){issue(number:$$number){projectItems(first:1){totalCount}}}}"
     let who = [pair("name", .Str(repo.name.clone())), pair("number", .Int(number)), pair("owner", .Str(repo.owner.clone()))]
-    let r = post_vars(s, mut l, query, who.to_vec())?
-    // The part of gh that asks this has its own words for a refusal.
-    if r.status != 200 {
-        let body = if r.is_json() { sanitize(std.mem.take(mut r.body)).text } else { std.mem.take(mut r.body) }
-        fail Original { said: "non-200 OK status code: ${r.line} body: ${go_quoted(body.to_str() ?? fail Original {})?}\n${sso_note(r)}" }
-    }
-    try { let _ = graphql_data(move r, "")? } catch {
+    try { let _ = graphql_plain(s, mut l, query, who.to_vec())? } catch {
         Original { said } => {
             for w in ["field requires one of the following scopes: ['read:project']", "Field 'projectItems' doesn't exist on type 'Issue'", "Resource not accessible by"] { if said.contains(w) { return } }
             fail Original { said }
         }
+        _ => ?
     }
 }
 

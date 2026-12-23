@@ -9,6 +9,16 @@ fn graphql(s: Setup, mut l: Line, query: str, vars: Vec<Pair>, issues_of: str) -
     graphql_data(move r, issues_of)?
 }
 
+/// The same for the questions that gh asks through its other library, which words a refusal in its own way.
+fn graphql_plain(s: Setup, mut l: Line, query: str, vars: Vec<Pair>) -> J needs { Wire, Exec } fails { Original, Broken } {
+    let r = post_vars(s, mut l, query, vars)?
+    if r.status != 200 {
+        let body = if r.is_json() { sanitize(std.mem.take(mut r.body)).text } else { std.mem.take(mut r.body) }
+        fail Original { said: "non-200 OK status code: ${r.line} body: ${go_quoted(body.to_str() ?? fail Original {})?}\n${sso_note(r)}" }
+    }
+    graphql_data(move r, "")?
+}
+
 /// Sends a query with its variables. The reply is unpacked, whatever its status.
 fn post_vars(s: Setup, mut l: Line, query: str, vars: Vec<Pair>) -> Reply needs { Wire, Exec } fails { Original, Broken } {
     let b = std.bytes.Bytes.new()

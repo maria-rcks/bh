@@ -13,7 +13,7 @@ fn Setup.newer(s: Setup) -> bool { s.version == "2.108.0" }
 /// It is asked once and remembered together with the file's size, times and inode, so an update is
 /// noticed and every other call costs one `stat` and one small read. Where the answer can't be kept,
 /// the original runs, rather than being started twice for each call.
-fn compared_version() -> str needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { Original } {
+fn compared_version() -> str needs { std.sys.Env, std.sys.Fs, std.sys.Process, Ground } fails { Original } {
     let path = original_path() ?? fail Original {}
     let mark = file_mark(path)?
     let dir = cache_folder() ?? fail Original {}
@@ -25,7 +25,7 @@ fn compared_version() -> str needs { std.sys.Env, std.sys.Fs, std.sys.Process } 
 }
 
 /// `gh --version` in the original's own words, for any version of it. It is asked once, like above.
-fn version_text() -> str needs { Outside, Exec } fails { Original } {
+fn version_text() -> str needs { Outside, Exec, Ground } fails { Original } {
     plain_call()?
     // With settings that it can't read, gh doesn't get as far as its version.
     let settings = config_folder()?
@@ -59,7 +59,7 @@ fn file_mark(path: str) -> str needs { std.sys.Fs } fails { Original } {
     "$path ${st.len} ${st.modified.ns} ${st.changed.ns} ${st.inode} ${st.dev}\n"
 }
 
-fn ask_version(path: str, mark: str, dir: str, note: str) -> str needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { Original } {
+fn ask_version(path: str, mark: str, dir: str, note: str) -> str needs { std.sys.Env, std.sys.Fs, std.sys.Process, Ground } fails { Original } {
     // A script's own file doesn't change when what it starts does.
     let head = std.bytes.Bytes.new()
     let fd = std.sys.Fs.open(path, .Read) ?? fail Original {}
@@ -69,7 +69,7 @@ fn ask_version(path: str, mark: str, dir: str, note: str) -> str needs { std.sys
     // Make sure the answer can be kept before asking.
     if !(std.sys.Fs.exists(dir) ?? fail Original {}) {
         let parent = std.path.parent(dir) ?? fail Original {}
-        std.sys.Fs.make_dir_all(parent) ?? fail Original {}
+        if Ground.folders(as_c(parent).view_of()) != 1 { fail Original {} }
         std.sys.Fs.create_dir_mode(dir, 448) ?? ()
     }
     let draft = "$note.${std.sys.Process.pid()}"
