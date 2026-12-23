@@ -39,6 +39,9 @@ def graph(r, n):
     return c + (["--silent"] if r.random() < .03 else [])
 
 
+def headed(r, c): return c + ["-H", r.choice(["Accept: ", "accept:application/vnd.github.raw+json", "Accept:", "Accept: */*", "X-A: b", "Accept"])] if r.random() < .06 else c
+
+
 def asked(r, n):
     """A GET whose query is given as fields."""
     vals = ["repo:o1/r-2 is:pr is:open fix", "a&b=c d", "é☃ 😀", "100%", "x+y/z?", "~-_.", "'q' \"w\" <b>", "", "5", "+7", "-0", "007", "true", "false", "null", "1.5", "9" * 30, "@nofile", "{owner}/x", ":repo", "a\nb", "*()!$,;:@#[]"]
@@ -56,6 +59,9 @@ FOUND = "assignees author authorAssociation body closedAt commentsCount createdA
 
 
 def run(r, x):
+    if r.random() < .4:
+        n = r.randrange(300); job = str(5 * 10**10 + n * 1000 + r.randrange(3)); at = r.choice([[str(10**10 + n)], [str(10**10 + n)], ["--job", job], ["-j", job], [str(10**10 + 5), "--job=" + job]])
+        return ["run", "view"] + at + flag_repo(r, x) + [r.choice(["--log", "--log-failed"])] + r.choice([[], [], [], ["--exit-status"], ["--log"], ["-v"], ["--attempt", "1"], ["--json", "jobs"]])
     if r.random() < .45:
         c = ["run", "view", str(10**10 + r.randrange(300))] + flag_repo(r, x) + ["--json", pick(r, RUN + ["jobs"])]
         if r.random() < .4: c = c[:-1] + ["status,conclusion,jobs", r.choice(["-q", "--jq"]), r.choice([".status", ".jobs[]|select(.conclusion==\"failure\")|.name", "[.jobs[].steps[]?.name]", ".jobs|length", ".conclusion // .status"])]
@@ -127,7 +133,7 @@ def one(r, group):
         return c + r.choice([[], [], ["--name-only"], ["--patch"], ["--name-only", "--patch"], ["--color", "never"], ["--allow-escape-sequences"]])
     k = r.randrange(10)
     jq = lambda js: r.choice([[], [r.choice(["-q", "--jq"]), r.choice(js)]])
-    if k < 5: return ["api", r.choice(["", "/"]) + "repos/%s/%s" % (x, r.choice(["pulls/%d" % n, "pulls/%d/files?per_page=5" % n, "pulls/%dx" % n, "commits/abc%d?x=1&y=a%%20b" % n, "contents/a/b.ts?ref=main", "issues/%d/comments" % n, ""]).rstrip("/"))] + jq(JQ_API)
+    if k < 5: return headed(r, ["api", r.choice(["", "/"]) + "repos/%s/%s" % (x, r.choice(["pulls/%d" % n, "pulls/%d/files?per_page=5" % n, "pulls/%dx" % n, "commits/abc%d?x=1&y=a%%20b" % n, "contents/a/b.ts?ref=main", "issues/%d/comments" % n, ""]).rstrip("/"))] + jq(JQ_API))
     if r.random() < .3: return asked(r, n) + jq([".items|length", ".", ".total", "keys"])
     if k == 5: return ["api", "fake/any/%d" % n] + jq([".", ".id", ".[0]", "..|strings", "length", "type", "tostring"])
     if k == 6: return ["api", "fake/" + r.choice(["204", "text", "esc", "bin", "empty", "broken", "badutf", "moved?%d" % n, "dots/%d" % n, "dots/%d" % n, "twice", "nul", "scope", "html"])] + jq([".", ".a"])
@@ -161,20 +167,21 @@ def main():
     os.environ["EVENTS"] = os.environ.get("EVENTS") or ["200", "200", "404", "403", "500"][seed % 5]
     fake = subprocess.Popen(["sleep", "300"] if tls else [sys.executable, HERE + "/fake_github.py", "--many", d, str(count * 2 + 1)], stderr=log)
     while not tls and not os.path.exists(d + "/ready"): time.sleep(.02)
-    env = {"HOME": d, "PATH": "/usr/bin:/bin", "XDG_CACHE_HOME": d + "/cache", "XDG_STATE_HOME": d + "/state", "DO_NOT_TRACK": "true", "GH_NO_UPDATE_NOTIFIER": "1", "BLOOD_GH_ORIGINAL": d + "/original", "TARGET": original}
+    env = {"HOME": d, "PATH": "/usr/bin:/bin", "XDG_CACHE_HOME": d + "/cache1", "XDG_STATE_HOME": d + "/state", "DO_NOT_TRACK": "true", "GH_NO_UPDATE_NOTIFIER": "1", "BLOOD_GH_ORIGINAL": d + "/original", "TARGET": original}
 
     def ask(i):
         out = []
         mark = "%s/%d" % (handed, i)
         for k, prog in enumerate((ours, original)):
             who = {} if i % 3 else {"AI_AGENT": "some-agent"}
-            try: p = subprocess.run([prog] + cases[i], env=dict(env, HANDED=mark, GH_CONFIG_DIR="%s/%d" % (conf, i * 2 + k), **who), capture_output=True, stdin=subprocess.DEVNULL, timeout=40)
+            try: p = subprocess.run([prog] + cases[i], env=dict(env, HANDED=mark, GH_CONFIG_DIR="%s/%d" % (conf, i * 2 + k), XDG_CACHE_HOME="%s/cache%d" % (d, k), **who), capture_output=True, stdin=subprocess.DEVNULL, timeout=40)
             except subprocess.TimeoutExpired: out.append(("hung", b"", b"")); continue
             out.append((p.returncode, p.stdout, p.stderr))
         return out, os.path.exists(mark)
 
     # gh looks up once a day what GitHub can do. That isn't the first call's cost, so it's done before.
-    for c in (["pr", "list", "-R", "o/r", "--json", "number", "--search", "x"], ["pr", "checks", "7", "-R", "o/r"], ["pr", "view", "7", "-R", "o/r", "--json", "isInMergeQueue"]): subprocess.run([original] + c, env=dict(env, GH_CONFIG_DIR="%s/%d" % (conf, count * 2)), capture_output=True, stdin=subprocess.DEVNULL)
+    for k in (0, 1):
+        for c in (["pr", "list", "-R", "o/r", "--json", "number", "--search", "x"], ["pr", "checks", "7", "-R", "o/r"], ["pr", "view", "7", "-R", "o/r", "--json", "isInMergeQueue"]): subprocess.run([original] + c, env=dict(env, XDG_CACHE_HOME="%s/cache%d" % (d, k), GH_CONFIG_DIR="%s/%d" % (conf, count * 2)), capture_output=True, stdin=subprocess.DEVNULL)
     try:
         with ThreadPoolExecutor(int(os.environ.get("JOBS", "14"))) as ex: got = list(ex.map(ask, range(count)))
     finally: fake.kill()
@@ -214,6 +221,7 @@ def main():
         if l: print("fake github said:", l[:400])
     for k in sorted(own | over): print("%-13s %5d here, %4d handed over" % (k, own[k], over[k]))
     print("%d of %d equal, %d different (seed %d)" % (count - bad, count, bad, seed))
+    if "TOKEN SENT" in open(d + "/fake.log").read(): print("Traceback: the token went to another host"); bad += 1
     sys.exit(bad + len(more) > 0)
 
 

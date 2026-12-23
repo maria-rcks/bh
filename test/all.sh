@@ -5,13 +5,14 @@ cd "$(dirname "$0")"; W=$(cd .. && pwd)/work; ./setup.sh || exit 1; . ./env.sh;
 o=$W/bin/bh; m=$W/bin/mark-$NEWEST; g=$W/gh/$NEWEST/gh
 # Groups run side by side, one for every four processors, and print in order at the end.
 t=$(mktemp -d); trap 'rm -rf "$t"' EXIT; lanes=$(($(nproc) / 4)); i=100
-group() { while [ "$(jobs -rp | wc -l)" -ge $((lanes > 0 ? lanes : 1)) ]; do sleep .1; done; i=$((i + 1)); echo "== $1" > "$t/$i"; { n=$1; shift; "$@" >> "$t/$i" 2>&1 || echo "$n" > "$t/bad$i"; } & }
+group() { while [ "$(jobs -rp | wc -l)" -ge $((lanes > 0 ? lanes : 1)) ]; do sleep .1; done; i=$((i + 1)); { n=$1 b=$SECONDS; shift; "$@" > "$t/out$i" 2>&1 || echo "$n" > "$t/bad$i"; { echo "== $n, $((SECONDS - b)) s"; cat "$t/out$i"; } > "$t/$i"; } & }
 group "version check" ./guard.sh $o "$W/bin/mark"
 for v in $VERSIONS; do MARK=$W/bin/mark-$v group "same output as gh $v" ./run.sh $o "$W/gh/$v/gh" $RANDOM ${N:-90}; done
 MARK=$m group "GraphQL" ./run.sh $o $g $RANDOM 60 graph
 group "GraphQL reader" ./doc.sh
 for v in $VERSIONS; do group "settings, $v" python3 conf.py $o "$W/gh/$v/gh" "$W/bin/mark-$v"; done
 for v in $VERSIONS; do group "the checkout's repository, $v" ./alone.sh python3 checkout.py $o "$W/gh/$v/gh" "$W/bin/mark-$v" $RANDOM 200; done
+group "kept logs" python3 logs.py $o $g $m $RANDOM
 MARK=$m group "nothing that changes GitHub is sent" ./nomut.sh $o
 for v in $VERSIONS; do group "addresses in replies, $v" python3 urls.py $o "$W/gh/$v/gh" "$W/bin/mark-$v" $RANDOM 1500; done
 group "jq, gojq 0.12.19" ./jq.sh "$RANDOM $RANDOM $RANDOM $RANDOM $RANDOM" 20000

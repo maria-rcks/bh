@@ -34,7 +34,7 @@ The result is one static file. [AWS-LC](https://github.com/aws/aws-lc) 5.19.0 do
 - `gh api graphql` with documents that only hold queries
 - `gh pr view`, `gh issue view`, `gh run view` and `gh run list` with `--json` and `--jq`
 - `gh pr list`, `gh issue list`, `gh search issues` and `gh search prs`, as text or with `--json`
-- `gh pr checks`, `gh pr diff` and `gh issue view --comments`
+- `gh pr checks`, `gh pr diff`, `gh issue view --comments`, and `gh run view` with `--log` or `--log-failed`
 
 The repository is named by `-R` or a link, or is the checkout's, when git's and ssh's settings leave no doubt which one gh would take. All of this when the output is not a terminal, and when the original is gh 2.102.0, 2.103.3 or 2.108.0. Those are the versions it was compared with.
 

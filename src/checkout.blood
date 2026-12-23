@@ -8,6 +8,7 @@ extern service Ground {
     fn here(mut into: [u8]) -> u64 = "bh_here";
     fn mine(path: [u8]) -> i32 = "bh_mine";
     fn home(mut into: [u8]) -> u64 = "bh_home";
+    fn keep(dir: [u8], name: [u8], data: [u8]) -> i32 = "bh_keep";
 }
 
 struct Remote { name: str, url: str = "", push: bool = false, resolved: str = "" }

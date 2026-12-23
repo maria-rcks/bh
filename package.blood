@@ -4,8 +4,9 @@ Package {
     src: "src"
     entry: "bh.main"
     toolchain: "0.0.20"
-    ffi: Ffi { symbols: ["execv", "strchr", "fcntl", "bh_tls_*", "bh_here", "bh_mine", "bh_home"] }
+    ffi: Ffi { symbols: ["execv", "strchr", "fcntl", "bh_tls_*", "bh_here", "bh_mine", "bh_home", "bh_keep"] }
     deps: [
-        Dep { name: "regex", source: .Blood, caps: [] }
+        Dep { name: "regex", source: .Blood, caps: [] },
+        Dep { name: "zip", source: .Blood, caps: [] }
     ]
 }

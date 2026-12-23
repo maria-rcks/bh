@@ -162,6 +162,35 @@ def page(items, args):
 class Missing(Exception): pass
 
 
+def job(repo, run, i):
+    r = rng("job", repo, run, i); long = r.random() < .1
+    step = lambda k: {"name": text(r, 3), "status": "completed", "conclusion": r.choice(["success", "failure", "failure", "timed_out", None]), "number": k, "started_at": maybe(r, when(r)), "completed_at": maybe(r, when(r))}
+    steps = r.choice([None, [step(k) for k in range(1, r.randrange(1, 5))], [step(k) for k in range(1, r.randrange(2, 5))]]); steps and r.random() < .2 and steps.reverse()
+    return {"id": 5 * 10**10 + (run - 10**10) * 1000 + i, "run_id": run, "status": r.choice(["completed"] * 12 + ["in_progress"]), "conclusion": r.choice(["success", "failure", "failure", "skipped", "cancelled", None]), "name": r.choice([text(r, 3), "build / test (a: b, %d)" % i, "Ünit 😀 " + "x" * r.randrange(75, 95) + "😀😀 end" if long else "job %d" % i]), "steps": steps, "started_at": when(r), "completed_at": maybe(r, when(r)), "html_url": "https://github.com/%s/job/%d" % (repo, i)}
+
+
+def log_text(r):
+    """A log as runners write them, with the things that a terminal would obey or a reader stumble over."""
+    line = lambda: r.choice(["2026-01-02T03:04:05.0000000Z " + text(r, 5), "", "\x1b[36;1mcolour\x1b[0m", "tab\tand\x0bmore\x0c", "carriage\rreturn", "\u009b31m c1 \u0085", "日本 😀", "x" * r.choice([10, 200, 65533, 65534, 65535, 65536, 70000]) if r.random() < .1 else "y", "\r"])
+    b = "".join(line() + r.choice(["\n", "\n", "\r\n"]) for _ in range(r.randrange(30))).encode() + r.choice([b"", b"no end", b"\r"])
+    if r.random() < .06: at = r.randrange(len(b) + 1); b = b[:at] + b"\xff" + b[at:] + r.choice([b"", b"z" * 5000])
+    return (b"\xef\xbb\xbf" if r.random() < .2 else b"") + b
+
+
+@functools.lru_cache(200)
+def run_zip(repo, run):
+    import io, zipfile
+    r = rng("zip", repo, run); out = io.BytesIO(); z = zipfile.ZipFile(out, "w", r.choice([zipfile.ZIP_DEFLATED, zipfile.ZIP_DEFLATED, zipfile.ZIP_STORED])); total = rng("jobs", repo, str(run)).choice([0, 1, 3, 120])
+    for i in range(total):
+        j = job(repo, run, i); units = j["name"].replace("/", "").replace(":", "").encode("utf-16-le", "surrogatepass")[:180]; name = units.decode("utf-16-le", "replace").strip(); how = r.random()
+        if how < .75: z.writestr("%d_%s.txt" % (i, name), log_text(r))
+        elif how < .85: z.writestr("-%d_%s.txt" % (r.randrange(10**9), name), log_text(r))
+        for s in j["steps"] or []:
+            if r.random() < (.9 if how < .6 else 0): z.writestr("%s/%d_%s.txt" % (name, s["number"], s["name"].replace("/", "")[:40]), log_text(r))
+    if r.random() < .3: z.writestr("odd.txt", b"x"); z.comment = b"a remark"
+    z.close(); return out.getvalue()
+
+
 def field(o, name, args, v):
     if name == "__typename": return o.get("__typename", "Thing")
     k = o.get("__kind")
@@ -288,6 +317,16 @@ class Handler(BaseHTTPRequestHandler):
         if "MUTATION" in os.environ and re.search(r"^\s*mutation", q["query"]): print("MUTATION SENT", file=sys.stderr, flush=True)
         self.send(200, self.dump(out, r))
 
+    def blob(self):
+        """Where GitHub keeps logs: another host, which must not see the token."""
+        if self.headers["Authorization"]: print("TOKEN SENT TO ANOTHER HOST", file=sys.stderr, flush=True); return self.send(400, b"no")
+        repo, kind, n = re.fullmatch(r"/blob/([^/]+/[^/]+)/actions/(runs|jobs)/(\d+)/logs.*", self.path).groups(); r = rng("logs", repo, kind, n)
+        if kind == "jobs": return self.send(200, log_text(r), "text/plain") if r.random() < .8 else self.send(404, b"<Error>gone</Error>", "application/xml")
+        k = r.random()
+        if k < .05: return self.send(404, b"<Error>gone</Error>", "application/xml")
+        if k < .08: return self.send(200, b"not a zip", "application/zip")
+        self.send(200, run_zip(repo, int(n)), "application/zip")
+
     def fail(self, r, scopes, extra=()):
         """A refusal as GitHub words them, or something in between that isn't JSON."""
         k = r.randrange(7)
@@ -317,12 +356,15 @@ class Handler(BaseHTTPRequestHandler):
             links = [("Link", '<%s>; rel="next", <%s>; rel="last"' % (go % (n + 1), go % 9))] if n * per < total else []
             return self.send(200, self.dump({"total_count": total, "workflow_runs": [one(rng("run", repo, i), i) for i in range((n - 1) * per, min(total, n * per))]}, r), headers=links)
         m = re.fullmatch(r"runs/(\d+)", what)
-        if m: x = one(rng("run", repo, int(m[1])), int(m[1])); x["workflow_id"] = r.choice([100, 100, 101, x["workflow_id"]]); return self.send(200, self.dump(x, r))
+        if m: x = one(rng("run", repo, int(m[1])), int(m[1]) % 10**10); x["workflow_id"] = r.choice([100, 100, 101, x["workflow_id"]]); return self.send(200, self.dump(x, r))
+        m = re.fullmatch(r"jobs/(\d+)", what)
+        if m: return self.send(200, self.dump(job(repo, (int(m[1]) - 5 * 10**10) // 1000 + 10**10, int(m[1]) % 1000), r))
+        m = re.fullmatch(r"(runs|jobs)/(\d+)/logs", what)
+        if m: return self.send(302, b"", headers=[("Location", "https://logs.blob.test/blob/%s/actions/%s?sig=SECRET" % (repo, what))])
         m = re.fullmatch(r"runs/(\d+)/jobs", what)
         if m:
             total = rng("jobs", repo, m[1]).choice([0, 1, 3, 120]); n = int(q.get("page", ["1"])[0]); links = [("Link", '<https://api.github.com%s?per_page=100&page=%d>; rel="next"' % (p, n + 1))] if n * 100 < total else []
-            step = lambda k: {"name": text(r, 3), "status": "completed", "conclusion": r.choice(["success", "failure", None]), "number": k, "started_at": maybe(r, when(r)), "completed_at": maybe(r, when(r))}
-            return self.send(200, self.dump({"total_count": total, "jobs": [{"id": 5 * 10**10 + i, "run_id": int(m[1]), "status": "completed", "conclusion": r.choice(["success", "failure", None]), "name": text(r, 3), "steps": r.choice([None, [step(k) for k in range(r.randrange(4))]]), "started_at": when(r), "completed_at": maybe(r, when(r)), "html_url": "https://github.com/%s/job/%d" % (repo, i)} for i in range((n - 1) * 100, min(total, n * 100))]}, r), headers=links)
+            return self.send(200, self.dump({"total_count": total, "jobs": [job(repo, int(m[1]), i) for i in range((n - 1) * 100, min(total, n * 100))]}, r), headers=links)
         return self.send(404, b'{"message":"Not Found"}')
 
     def search(self, q, r, scopes):
@@ -339,6 +381,7 @@ class Handler(BaseHTTPRequestHandler):
         self.send(200, self.dump({"total_count": total, "incomplete_results": False, "items": [item(rng("found", q.get("q", [""])[0], i), i) for i in range((n - 1) * per, min(total, n * per))]}, r), headers=links)
 
     def do_GET(self):
+        if self.path.startswith("/blob/"): return self.blob()
         u = urlsplit(self.path); q = parse_qs(u.query); r = rng(self.path, self.headers.get("Accept")); p = u.path; self.count(1, 0)
         if self.headers["Authorization"] != "token gho_madeup": return self.send(401, b'{"message":"Bad credentials"}')
         scopes = [("X-OAuth-Scopes", "repo, workflow"), ("X-Accepted-OAuth-Scopes", r.choice(["", "repo", "public_repo, repo"]))]

@@ -1,0 +1,223 @@
+/// `gh run view --log` and `--log-failed`.
+///
+/// gh keeps the logs of a finished run in its cache, as the zip file that GitHub sent. This reads and writes the
+/// same file, so that a second look costs nothing with either of them. What is in it goes to standard output and
+/// nowhere else.
+namespace bh
+
+const FAILURES: [str; 4] = ["action_required", "failure", "startup_failure", "timed_out"]
+/// How many jobs may be missing in the file and asked for one by one.
+const MOST_ASKED: u64 = 25
+
+struct Section { prefix: str, entry: Option<u64>, job: i64 }
+
+fn run_log(a: Args, s: Setup) -> Done needs { Wire, Exec, Ground, std.sys.Env } fails { Original, Broken } {
+    let failed = a.has("log-failed")
+    if failed && a.has("log") || a.has("json") || a.has("jq") || a.rest.len() > 1 { fail Original {} }
+    let wanted: str = if a.has("job") { plain_id(a.last("job") ?? "")? } else { "" }
+    let id: str = if a.rest.len() == 1 { plain_id(a.rest[0])? } else { "" }
+    if wanted == "" && id == "" { fail Original {} }
+    let repo = repo_flag(a, s)?
+    let dir = log_folder()?
+    let base = "/repos/${repo.owner}/${repo.name}/actions"
+    let line = open_line(s, API)?
+    defer close_line(move line)
+    let jobs: Vec<J> = []
+    if wanted != "" {
+        let job = rest(s, mut line, "$base/jobs/$wanted", "failed to get job: ")?
+        id = "${whole_at(job, "run_id")?}"
+        jobs.push(job)
+        next_line(s, mut line)?
+    }
+    let run = rest(s, mut line, "$base/runs/$id?exclude_pull_requests=true", "failed to get run: ")?
+    next_line(s, mut line)?
+    let _ = rest(s, mut line, "$base/workflows/${whole_at(run, "workflow_id")?}", "failed to get run: ")?
+    if wanted == "" { jobs = all_jobs(s, mut line, run, "failed to get jobs: ")? } else if text_at(jobs[0], "status")? != "completed" {
+        fail Original { said: "job ${whole_at(jobs[0], "id")?} is still in progress; logs will be available when it is complete\n" }
+    }
+    let number = whole_at(run, "id")?
+    if text_at(run, "status")? != "completed" { fail Original { said: "run $number is still in progress; logs will be available when it is complete\n" } }
+    let begun = time_text(run, "run_started_at")?
+    if begun == ZERO_TIME { begun = time_text(run, "created_at")? }
+    let name = "run-log-$number-${clock_seconds(begun) - clock_seconds("1970-01-01T00:00:00Z")}.zip"
+    let file = run_logs(s, mut line, dir, name, "$base/runs/$number/logs")?
+    let done = Done { out: std.bytes.Bytes.new() }
+    if a.has("exit-status") && listed(FAILURES, text_at(run, "conclusion")?) { done.code = 1 }
+    let plan = plan_logs(file, jobs, failed)?
+    let limits = log_limits()
+    let scratch = zip.DecodeScratch.new()
+    let text: Vec<u8> = []
+    for p in plan {
+        text.clear()
+        if p.entry is .Some(k) {
+            // What gh says about a damaged one, it says itself.
+            let read = try file.bytes_at_into(k, limits, mut scratch, mut text)
+            if read is .Err(_) { fail Original {} }
+        } else {
+            next_line(s, mut line)?
+            let r = ask_rest(s, mut line, "$base/jobs/${p.job}/logs", PREVIEWS)?
+            if r.status != 200 {
+                done.err = if r.status == 404 { "log not found: ${p.job}\n" } else if r.away || r.status < 300 { fail Original {} } else { http_trouble(s, r, r.at)? }
+                done.code = 1
+                return done
+            }
+            text = r.body.view_of().to_vec()
+        }
+        let why = push_log(text.view_of(), p.prefix, s.newer(), mut done.out)
+        if why != "" {
+            done.err = why
+            done.code = 1
+            return done
+        }
+    }
+    done
+}
+
+/// gh's cache folder, which has to be one that a file can be put into.
+fn log_folder() -> str needs { std.sys.Env } fails { Original } {
+    let xdg = env_text("XDG_CACHE_HOME")
+    let home = env_text("HOME")
+    let dir = if xdg != "" { "$xdg/gh" } else { "$home/.cache/gh" }
+    if !dir.starts_with("/") || xdg == "" && home == "" { fail Original {} }
+    dir
+}
+
+fn log_limits() -> zip.Options { zip.Options { max_archive_bytes: BODY_LIMIT, max_entry_bytes: BODY_LIMIT, max_inflated_bytes: 4 * BODY_LIMIT, max_inflate_bytes: BODY_LIMIT, max_entries: 65_535 } }
+
+fn as_c(t: str) -> std.bytes.Bytes {
+    let b = std.bytes.Bytes.new()
+    b.push_str(t)
+    b.push_byte(0)
+    b
+}
+
+/// The logs of a run, from the cache or from GitHub.
+fn run_logs(s: Setup, mut l: Line, dir: str, name: str, path: str) -> zip.Archive needs { Wire, Exec, Ground } fails { Original, Broken } {
+    let before = "failed to get run log: "
+    if there("$dir/$name")? {
+        let kept = std.bytes.Bytes.new()
+        std.sys.Fs.read_into("$dir/$name", mut kept) ?? fail Original {}
+        // Half a file from a gh that was killed: gh has words for it.
+        return zip.Archive.from_bytes_with(kept.view_of(), log_limits()) ?? fail Original {}
+    }
+    next_line(s, mut l)?
+    let r = ask_rest(s, mut l, path, PREVIEWS)?
+    if r.status == 404 { fail Original { said: "${before}log not found\n" } }
+    // The address of the place that keeps the files opens them to anybody, so a refusal from there isn't worded here.
+    if r.status != 200 { if r.away || r.status < 300 { fail Original {} } else { fail Original { said: "$before${http_trouble(s, r, r.at)?}" } } }
+    let d = r.body.view_of()
+    if d.find(0, d.len(), "PK\u{5}\u{6}") >= d.len() { fail Original { said: "${before}zip: not a valid zip file\n" } }
+    let file = zip.Archive.from_bytes_with(d, log_limits()) ?? fail Original {}
+    std.sys.Fs.make_dir_all(dir) ?? fail Original {}
+    if Ground.keep(as_c(dir).view_of(), as_c(name).view_of(), d) != 1 { fail Original {} }
+    file
+}
+
+/// Which parts to print, in order: a job's steps when the file has any of them, else the job as a whole.
+fn plan_logs(file: zip.Archive, jobs: [J], failed: bool) -> Vec<Section> fails { Original } {
+    let names: Vec<str> = [e.path.clone() for e in file.entries()]
+    let plan: Vec<Section> = []
+    let asked: u64 = 0
+    for job in jobs {
+        let end = text_at(job, "conclusion")?
+        if end == "skipped" || failed && !listed(FAILURES, end) { continue }
+        let name = text_at(job, "name")?
+        let short = file_name(name)?
+        let steps: Vec<(i64, J)> = []
+        for t in list_at(job, "steps")? { steps.push((whole_at(t, "number")?, t.clone())) }
+        steps.sort_by({ a, b => a.0.cmp(b.0) })
+        let any = false
+        for t in steps { if step_entry(names, short, t.0) is .Some(_) { any = true } }
+        if any {
+            for t in steps {
+                if failed && !listed(FAILURES, text_at(t.1, "conclusion")?) { continue }
+                let .Some(k) = step_entry(names, short, t.0) else { continue }
+                plan.push(Section { prefix: "$name\t${text_at(t.1, "name")?}\t", entry: .Some(k), job: 0 })
+            }
+            continue
+        }
+        let whole = job_entry(names, short, false)
+        if whole is .None { whole = job_entry(names, short, true) }
+        if whole is .None { asked += 1 }
+        plan.push(Section { prefix: "$name\tUNKNOWN STEP\t", entry: whole, job: whole_at(job, "id")? })
+        if asked > MOST_ASKED { fail Original { said: "too many API requests needed to fetch logs; try narrowing down to a specific job with the `--job` option\n" } }
+    }
+    plan
+}
+
+/// How GitHub spells a job's name in the file: no `/` and `:`, and at most 90 units of UTF-16.
+fn file_name(name: str) -> str fails { Original } {
+    let out = std.bytes.Bytes.new()
+    let units: u64 = 0
+    for c in name.chars() {
+        if c == '/' || c == ':' { continue }
+        let n: u64 = if c >= 0x10000 { 2 } else { 1 }
+        if units + n > 90 {
+            // Half a character is left of one that doesn't fit whole.
+            if units < 90 { push_scalar(mut out, 0xFFFD) }
+            break
+        }
+        push_scalar(mut out, c)
+        units += n
+    }
+    trim_text(out.to_str() ?? fail Original {}, true, true)
+}
+
+/// `12_name.txt`, or `-12_name.txt` as an older service of GitHub's had it.
+fn job_entry(names: [str], short: str, old: bool) -> Option<u64> {
+    for k in 0..names.len() {
+        let d: [u8] = names[k]
+        let from: u64 = if old { 1 } else { 0 }
+        if old && (d.len() == 0 || d[0] != '-') { continue }
+        let i = from
+        while digit(d, i) { i += 1 }
+        if i > from && names[k][i..names[k].len()] == "_$short.txt" { return .Some(k) }
+    }
+    .None
+}
+
+/// `name/3_step.txt`
+fn step_entry(names: [str], short: str, number: i64) -> Option<u64> {
+    let start = "$short/${number}_"
+    for k in 0..names.len() {
+        if names[k].starts_with(start) && names[k].ends_with(".txt") && names[k].len() >= start.len() + 4 && !names[k][start.len()..names[k].len() - 4].contains("\n") { return .Some(k) }
+    }
+    .None
+}
+
+/// Appends a log with `prefix` ahead of each line and control characters made visible. The answer is what gh
+/// says when the text isn't UTF-8 to its end. Before 2.108 it says nothing, and stops at a line of 64 KB too.
+fn push_log(d: [u8], prefix: str, newer: bool, mut out: std.bytes.Bytes) -> str {
+    let whole = valid_part(d)
+    let at: u64 = 0
+    while at < whole {
+        let begin = out.len()
+        out.push_str(prefix)
+        let first = out.len()
+        let end = d.find_byte(at, whole, 10)
+        let i = at
+        let from = at
+        while i < end {
+            let c = d[i]
+            let wide = c == 0xC2 && i + 1 < end && d[i + 1] < 0xA0
+            if c < 0x20 || wide {
+                if caret(if wide { d[i + 1].to_u32() } else { c.to_u32() }) is .Some(k) {
+                    out.push_bytes(d[from..i])
+                    push_caret(k, mut out)
+                    from = i + (if wide { 2 } else { 1 })
+                    if wide { i += 1 }
+                }
+            }
+            i += 1
+        }
+        out.push_bytes(d[from..end])
+        if !newer && out.len() - first + (if end < whole { 1 } else { 0 }) > (if end < whole { 65_536 } else { 65_535 }) {
+            out.truncate(begin)
+            return ""
+        }
+        if end > at && d[end - 1] == 13 { out.truncate(out.len() - 1) }
+        out.push_byte(10)
+        at = end + 1
+    }
+    if newer && whole < d.len() { cut_words(d.len() - whole) } else { "" }
+}

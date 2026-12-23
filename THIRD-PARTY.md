@@ -8,7 +8,7 @@ bh is MIT licensed, see [LICENSE](LICENSE). It copies the behaviour of these pro
 | [go-gh](https://github.com/cli/go-gh) | 2021 GitHub Inc. | [MIT](licenses/go-gh.txt) | settings, tokens, escape sequences, tables, `--jq` output |
 | [gojq](https://github.com/itchyny/gojq) | 2019-2026 itchyny | [MIT](licenses/gojq.txt) | `--jq` |
 | [Go](https://go.dev) | 2009 The Go Authors | [BSD-3-Clause](licenses/go.txt) | the sort in `src/checks.blood` |
-| [Blood](https://github.com/anomalyco/blood) | 2026 Anomaly | [MIT](licenses/blood.txt) | its standard library and its `regex` package are built into the program |
+| [Blood](https://github.com/anomalyco/blood) | 2026 Anomaly | [MIT](licenses/blood.txt) | its standard library and its packages `regex` and `zip` are built into the program |
 | [AWS-LC](https://github.com/aws/aws-lc) 5.19.0 | Amazon.com, Inc., Google Inc., the OpenSSL Project and others | [Apache-2.0 or ISC, and others](licenses/aws-lc.txt) | TLS and certificates, linked into the program |
 | [musl](https://musl.libc.org) 1.2.6 | 2005-2020 Rich Felker and others | [MIT](licenses/musl.txt) | the C library, linked into the program |
 | [Unicode](https://www.unicode.org) data, through Blood | 1991-2026 Unicode, Inc. | [Unicode License V3](licenses/unicode.txt) | character tables |

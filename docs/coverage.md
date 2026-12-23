@@ -12,7 +12,7 @@ A call is either answered whole or handed over whole, before anything is printed
 - A `config.yml` or `hosts.yml` with more than plain nested values, bare or in quotes (`src/conf.blood`).
 - No `-R` in a checkout where anything could change what its remotes mean (`src/checkout.blood`): `insteadOf`, `include`, `GIT_*` variables, a `Match` or an unclear `HostName` for ssh, another GitHub in `hosts.yml`, `GH_REPO`, a folder that belongs to somebody else. bh reads the same files as `git remote -v` and `ssh -G`, prefers the remote that `gh repo set-default` marked, then `upstream`, `github`, `origin`, and starts no other program.
 - No number or link for `pr` and `issue`: gh looks for the branch's pull request.
-- `--template`, the plain text of `pr view`, `issue view`, `run view` and `run list`, logs, and jq features outside `src/jq_parse.blood`.
+- `--template`, the plain text of `pr view`, `issue view`, `run view` and `run list`, `--attempt`, and jq features outside `src/jq_parse.blood`.
 - A `--jq` filter that some reply could lead outside of what is covered. That is decided before asking (`src/jq_sure.blood`).
 - A connection that can't be made, or that breaks.
 
@@ -31,6 +31,10 @@ gh makes some requests whose answers don't show. bh leaves them out, so if only 
 - which kinds of search GitHub has, before `search issues` and `search prs`
 - the names of the workflows, for `run list` without `workflowName`
 - an issue's projects, for `issue view --comments`
+
+## Logs
+
+gh keeps the logs of a finished run in its cache, `~/.cache/gh/run-log-<run>-<time>.zip`, so that looking twice asks once. bh reads and writes the same file, with the same content, readable for its owner only. It gets its name when it is complete, so neither a second call nor a kill leaves half of one. A log can hold secrets; bh puts it on standard output and into that file, nowhere else. `test/logs.py` checks all of this.
 
 ## Where the token goes
 

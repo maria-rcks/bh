@@ -183,13 +183,29 @@ fn workflow_by_name(s: Setup, mut l: Line, base: str, repo: Repo, name: str, all
     fail Original { said: "$said\n" }
 }
 
-fn run_run_view(words: [str], s: Setup) -> Done needs { Wire, Exec, std.sys.Env } fails { Original, Broken } {
-    let a = read_args(words, VIEW_FLAGS)?
-    if a.rest.len() != 1 || a.has("comments") { fail Original {} }
-    let id = a.rest[0].clone()
+const RUN_VIEW_FLAGS: [Flag; 7] = [
+    Flag { name: "repo", short: 'R', kind: .Value },
+    Flag { name: "json", kind: .Value },
+    Flag { name: "jq", short: 'q', kind: .Value },
+    Flag { name: "job", short: 'j', kind: .Value },
+    Flag { name: "log", kind: .Switch },
+    Flag { name: "log-failed", kind: .Switch },
+    Flag { name: "exit-status", kind: .Switch },
+]
+
+/// The number of a run or a job.
+fn plain_id(id: str) -> str fails { Original } {
     let d: [u8] = id
     if d.len() == 0 || d.len() > 18 { fail Original {} }
     for i in 0..d.len() { if !digit(d, i) { fail Original {} } }
+    id.clone()
+}
+
+fn run_run_view(words: [str], s: Setup) -> Done needs { Wire, Exec, Ground, std.sys.Env } fails { Original, Broken } {
+    let a = read_args(words, RUN_VIEW_FLAGS)?
+    if a.has("log") || a.has("log-failed") { return run_log(a, s)? }
+    if a.rest.len() != 1 || a.has("job") || a.has("exit-status") { fail Original {} }
+    let id = plain_id(a.rest[0])?
     let fields = json_fields(a, RUN_FIELDS)?
     check_filter(a, s)?
     let repo = repo_flag(a, s)?
@@ -202,19 +218,7 @@ fn run_run_view(words: [str], s: Setup) -> Done needs { Wire, Exec, std.sys.Env 
     // Asked for even when the name isn't shown: without it gh fails, as with workflows of an organization's rules.
     let workflow = text_at(rest(s, mut line, "$base/workflows/${whole_at(run, "workflow_id")?}", before)?, "name")?
     let jobs: Vec<J> = []
-    if fields.contains("jobs") {
-        let Place { host, target } = read_place(text_at(run, "jobs_url")?)?
-        if host != API { fail Original {} }
-        let path = "${target.split("?")[0]}?per_page=100"
-        loop {
-            next_line(s, mut line)?
-            let r = ask_rest(s, mut line, path, PREVIEWS)?
-            let next = next_path(r)?
-            for j in list_at(rest_value(s, mut r, "")?, "jobs")? { jobs.push(export_job(j)?) }
-            let .Some(p) = next else { break }
-            path = p
-        }
-    }
+    if fields.contains("jobs") { for j in all_jobs(s, mut line, run, "")? { jobs.push(export_job(j)?) } }
     let done = print_export(export_run(run, fields, workflow, .Arr(jobs))?, a, s)?
     if s.newer() && s.agent != "" && text_at(run, "status")? != "completed" {
         let n = pull_of_run(s, mut line, repo, run)
@@ -224,6 +228,21 @@ fn run_run_view(words: [str], s: Setup) -> Done needs { Wire, Exec, std.sys.Env 
         }
     }
     done
+}
+
+/// Every job of a run.
+fn all_jobs(s: Setup, mut l: Line, run: J, before: str) -> Vec<J> needs { Wire, Exec } fails { Original, Broken } {
+    let Place { host, target } = read_place(text_at(run, "jobs_url")?)?
+    if host != API { fail Original {} }
+    let path = "${target.split("?")[0]}?per_page=100"
+    let out: Vec<J> = []
+    loop {
+        next_line(s, mut l)?
+        let r = ask_rest(s, mut l, path, PREVIEWS)?
+        let next = next_path(r)?
+        for j in list_at(rest_value(s, mut r, before)?, "jobs")? { out.push(j.clone()) }
+        path = next ?? return out
+    }
 }
 
 /// The newest pull request of the run's branch, or 0. gh says nothing when this fails.
