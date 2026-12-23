@@ -1,0 +1,14 @@
+# Making it faster
+
+Start: 4.5 ms for one small `gh api` call over TLS where gh 2.108.0 takes 38 and curl with jq 20, 9 MB of peak memory where gh takes 45 and curl 14, on 16 threads of an AMD EPYC (family 26, model 2). Two runs of the same build differ by up to 17% on calls under 10 ms, 10% above, and 1% on the rows that are 25 ms away.
+
+Rules: one change at a time, old and new measured in turn by `bench/run.sh --more old=PROGRAM`. A change stays when its row wins by more than the noise, no other row loses by more, and `test/all.sh` passes. Checks of certificates, addresses and versions are not up for trade.
+
+## Kept
+
+## Tried and undone
+
+## Limits
+
+- Three round trips: connect, TLS 1.3, the request. GitHub refuses TCP Fast Open and TLS early data, and a resumed session saves no round trip.
+- A connection that a background process keeps open would save two of them, but holds the token in memory between calls.
