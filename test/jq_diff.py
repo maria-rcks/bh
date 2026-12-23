@@ -35,6 +35,21 @@ ONE_V = "has contains inside startswith endswith ltrimstr rtrimstr split join in
 RE = ["a", "^a", "b$", "[a-c]+", "(a)(b)?", "\\\\d+", "(?<x>[a-z]+)", "x|ab|a", ".", "\\\\s", "^$", "(?<y>\\\\d+)-(?<m>\\\\d+)", "[^a]", "A", "\\\\bma", "a*", "\\\\w+", "[\\\\s\\\\S]", "[\\\\W_]+", "\\\\D", "s\\\\b", "[^\\\\w]", "\\\\Bk"]
 
 
+def cond(r, d=0):
+    """A condition built from the parts that gojq turns into jumps, where it gets a few filters wrong."""
+    k = r.randrange(11 if d < 4 else 3); e = lambda: cond(r, d + 1)
+    if k == 0: return path(r)
+    if k == 1: return r.choice(["1", "{}", "[]", "null", "false", "true", "{a: 1}", '"x"', "[1]", "-1"])
+    if k == 2: return r.choice([".", ".[]?", "empty", "not", ".id?"])
+    if k < 8: return f"({e()} {['or', 'and', '|', ',', '//'][k - 3]} {e()})"
+    if k == 8: return f"(if {e()} then {e()} else {e()} end)"
+    if k == 9: return f"({e()} as $v | {e()})"
+    return r.choice(["[%s]", "select(%s)", "any(.[]?; %s)", "(try %s)", "isempty(%s)", "first(%s)", "{a: (%s)}"]) % e()
+
+
+def asked(r): return r.choice(["if %s then .id? else 5 end", "select(%s) | .id?", "%s and .a?", "%s or .b?", "[.[]? | select(%s)]", "if %s then . end"]) % cond(r)
+
+
 def expr(r, d=0):
     k = r.randrange(24 if d < 4 else 5)
     e = lambda: expr(r, d + 1)
@@ -81,7 +96,7 @@ def main():
     doc = json.dumps({"a": [1, 2, None], "b": {"id": 7}, "name": "main", "id": 12, "state": "OPEN", "user": {"login": "ada", "id": 1e21}, "n": -2.5,
                       "labels": [{"name": "bug", "id": 2, "a": "x"}, {"name": "a11y", "id": 1, "a": None}], "body": "l1\r\nl2 <b> 😀", "statuses": ["SUCCESS", "FAILURE", "SUCCESS"]})
     hand = [(h, doc) for h in HAND if h and not h.startswith("##")]
-    cases = hand + [(expr(r), json.dumps(value(r), ensure_ascii=r.random() < 0.5)) for _ in range(count)]
+    cases = hand + [(asked(r) if r.random() < .2 else expr(r), json.dumps(value(r), ensure_ascii=r.random() < 0.5)) for _ in range(count)]
     lots = [cases[i:i + 500] for i in range(0, len(cases), 500)]
     with ThreadPoolExecutor(12) as ex:
         mine = [x for l in ex.map(lambda c: ask(ours, c), lots) for x in l]

@@ -9,8 +9,8 @@ fn sure(e: E, newer: bool) -> bool {
         .Slice { of, from, to } => sure(of, newer) && maybe_sure(from, newer) && maybe_sure(to, newer)
         .Text { how, parts } => (how == "" || format_known(how)) && parts.all({ p => sure(p, newer) })
         .Format(how) => format_known(how)
-        // 0.12.20 also gets a constant list or object right behind an `if` wrong.
-        .Pipe { l, r } => !(newer && l is .If { .. } && written_out(if r is .Pipe { l: first, r: _ } { first } else { r })) && sure(l, newer) && sure(r, newer)
+        // gojq gets a value written out right behind an `if`, an `or` or a list of values wrong in places.
+        .Pipe { l, r } => !(!steps(l) && written_out(if r is .Pipe { l: first, r: _ } { first } else { r })) && sure(l, newer) && sure(r, newer)
         .Comma { l, r } | .And { l, r } | .Or { l, r } | .Alt { l, r } | .Op { op: _, l, r } => sure(l, newer) && sure(r, newer)
         .Neg(x) => sure(x, newer)
         .List(x) => maybe_sure(x, newer)
@@ -26,9 +26,19 @@ fn sure(e: E, newer: bool) -> bool {
 
 /// Whether `e` is a value written out, which looks at nothing.
 fn written_out(e: E) -> bool {
+    if e is .Neg(x) { return written_out(x) }
     if !(e is .List(_) || e is .Object(_) || e is .Lit(_)) { return false }
     let .Some { keys, each } = need_of(e, .All) else { return false }
     keys.len() == 0 && each is .None
+}
+
+/// Whether `e` ends with a plain step: a path or a call.
+fn steps(e: E) -> bool {
+    match e {
+        .Id | .Each | .Rec | .Field(_) | .Var(_) | .Index { .. } | .Slice { .. } | .Call { .. } => true
+        .Pipe { l: _, r } => steps(r)
+        _ => false
+    }
 }
 
 fn maybe_sure(e: Option<E>, newer: bool) -> bool { if e is .Some(x) { sure(x, newer) } else { true } }
@@ -42,7 +52,7 @@ fn call_sure(name: str, args: [E], newer: bool) -> bool {
     if name == "recurse" { return false }
     if name == "map_values" { return single(args[0]) }
     // `select` is an `if`, see there.
-    if newer && name == "select" && args[0] is .Lit(_) { return false }
+    if name == "select" && newer && args[0] is .Lit(_) { return false }
     if name == "limit" { return args[0] is .Lit(.Int(_)) }
     if name == "range" { return args.all({ a => if a is .Lit(.Int(n)) { n < 1_000_000 } else { !(a is .Lit(_)) } }) }
     if !is_regex_call(name, args.len()) { return true }

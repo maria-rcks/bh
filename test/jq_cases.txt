@@ -78,3 +78,6 @@ try error catch .
 .id % 5
 [.id, .n]
 now
+if (.a or .b | 1) then .id else 5 end
+.labels[] | select((.a or .b | {}), true)
+if (.a or .b) | not then .id else 5 end
