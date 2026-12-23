@@ -31,7 +31,7 @@ fn env_text(name: str) -> str needs { std.sys.Env } { std.sys.Env.var(name) ?? "
 
 /// Hands over on a terminal and when the surroundings change what gh prints or where it connects.
 fn plain_call() needs { Outside, Exec } fails { Original } {
-    if std.sys.Stdio.is_tty(1) { fail Original {} }
+    if std.sys.Stdio.is_tty(1) && !no_gh() { fail Original {} }
     // With a closed stream the next file opened takes its place; what gh does then is its own.
     if Exec.fcntl(1, 1) < 0 || Exec.fcntl(2, 1) < 0 { fail Original {} }
     if env_text("BLOOD_TOOLS_OFF") == "1" { fail Original {} }
@@ -60,12 +60,14 @@ fn read_setup() -> Setup needs { Outside, Exec, Bus, Ground } fails { Original }
     let host = env_text("GH_HOST")
     if host != "" && host != "github.com" { fail Original {} }
     let dir = config_folder()?
-    let general = read_yaml("$dir/config.yml")?
+    // Where there is no gh, there may be no settings either, and nobody to migrate old ones.
+    let single = no_gh()
+    let general: Vec<Setting> = if single && !there("$dir/config.yml")? { [] } else { read_yaml("$dir/config.yml")? }
     // Without this line gh first migrates the file.
-    if yaml_get(general, "version") != "1" { fail Original {} }
+    if yaml_get(general, "version") != "1" && !single { fail Original {} }
     let telemetry = yaml_get(general, "telemetry")
     if telemetry != "" && telemetry != "enabled" && telemetry != "disabled" { fail Original {} }
-    let hosts = read_yaml("$dir/hosts.yml")?
+    let hosts: Vec<Setting> = if single && !there("$dir/hosts.yml")? { [] } else { read_yaml("$dir/hosts.yml")? }
     // One known host is gh's default host; with several it is github.com.
     let count: u64 = 0
     let github = false
@@ -83,8 +85,9 @@ fn read_setup() -> Setup needs { Outside, Exec, Bus, Ground } fails { Original }
     let own = token != ""
     if !own { token = yaml_get(hosts, "github.com\noauth_token") }
     // Then it is in the desktop's keyring, or nowhere.
+    if single && token == "" && yaml_get(hosts, "github.com\nuser") == "" { fail Original { said: "gh: there is no login here. Put a GitHub token into GH_TOKEN, or into $dir/hosts.yml.\n" } }
     let vault = if token == "" { find_vault(yaml_get(hosts, "github.com\nuser"))? } else { Vault {} }
-    Setup { token, vault, renewable: !own, alone: count == 0 || count == 1 && github, socket: yaml_get(general, "http_unix_socket"), agent: agent_name(), version: compared_version()? }
+    Setup { token, vault, renewable: !own, alone: count == 0 || count == 1 && github, socket: yaml_get(general, "http_unix_socket"), agent: agent_name(), version: if single { "2.108.0" } else { compared_version()? } }
 }
 
 struct Setting { path: str, value: str }

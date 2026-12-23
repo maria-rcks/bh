@@ -31,6 +31,7 @@ fn version_text() -> str needs { Outside, Exec, Ground } fails { Original } {
     let settings = config_folder()?
     if std.sys.Fs.exists(settings) ?? true { let _ = std.sys.Fs.list(settings) ?? fail Original {} }
     for f in ["config.yml", "hosts.yml"] { if std.sys.Fs.exists("$settings/$f") ?? true { let _ = read_yaml("$settings/$f")? } }
+    if no_gh() { return "gh version 2.108.0 (bh)\nhttps://github.com/maria-rcks/bh\n" }
     let path = original_path() ?? fail Original {}
     let mark = file_mark(path)?
     let dir = cache_folder() ?? fail Original {}

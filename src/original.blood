@@ -36,6 +36,14 @@ fn original_path() -> Option<str> needs { std.sys.Env, std.sys.Fs, std.sys.Proce
     .None
 }
 
+/// Whether this machine has no other gh at all. Then bh stands in for gh 2.108.0 and says what it can't do.
+fn no_gh() -> bool needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+    if std.sys.Env.var_bytes("BLOOD_GH_ORIGINAL") is .Some(v) { if v.len() > 0 { return false } }
+    original_path() is .None
+}
+
+const NOT_HERE: str = "gh: this needs GitHub's own gh, which isn't installed here: https://cli.github.com\nbh, which stands in for it, answers most reads, some only with --json, and changes nothing on GitHub: https://github.com/maria-rcks/bh#what-it-answers\n"
+
 /// Becomes the original with the same arguments, byte for byte. Returns only when that failed.
 fn run_original() -> u8 needs { Exec, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } {
     let .Some(path) = original_path() else {

@@ -184,14 +184,21 @@ def main():
     while not tls and not os.path.exists(d + "/ready"): time.sleep(.02)
     env = {"HOME": d, "PATH": "/usr/bin:/bin", "XDG_CACHE_HOME": d + "/cache1", "XDG_STATE_HOME": d + "/state", "DO_NOT_TRACK": "true", "GH_NO_UPDATE_NOTIFIER": "1", "BLOOD_GH_ORIGINAL": d + "/original", "TARGET": original}
 
+    # With NO_GH=1, under alone.sh, there is no other gh for ours to hand over to, as it lies in gh's own place.
+    sole = os.environ.get("NO_GH") == "1"; mine = ours; cant = (b"gh: this needs GitHub's own gh", b"error connecting to api.github.com")
+    if sole:
+        assert os.environ.get("ALONE"); del env["BLOOD_GH_ORIGINAL"], env["TARGET"]
+        if os.path.exists("/usr/bin/gh"): mine = "/usr/bin/gh"; subprocess.run(["mount", "--bind", ours, mine], check=True)
+
     def ask(i):
         out = []
         mark = "%s/%d" % (handed, i)
-        for k, prog in enumerate((ours, original)):
+        for k, prog in enumerate((mine, original)):
             who = {} if i % 3 else {"AI_AGENT": "some-agent"}
             try: p = subprocess.run([prog] + cases[i], env=dict(env, HANDED=mark, GH_CONFIG_DIR="%s/%d" % (conf, i * 2 + k), XDG_CACHE_HOME="%s/cache%d" % (d, k), **who), capture_output=True, stdin=subprocess.DEVNULL, timeout=40)
             except subprocess.TimeoutExpired: out.append(("hung", b"", b"")); continue
             out.append((p.returncode, p.stdout, p.stderr))
+        if sole and out[0][0] == 1 and not out[0][1] and out[0][2].startswith(cant): return [out[1], out[1]], True
         return out, os.path.exists(mark)
 
     # gh looks up once a day what GitHub can do. That isn't the first call's cost, so it's done before.

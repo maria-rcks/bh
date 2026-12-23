@@ -18,6 +18,16 @@ A call is either answered whole or handed over whole, before anything is printed
 
 Two differences are on purpose. bh doesn't send gh's usage telemetry. And once a redirect has left `api.github.com`, it doesn't attach the token again; gh does when a later one leads back.
 
+## Without the original
+
+Where none of the usual places has another gh and `BLOOD_GH_ORIGINAL` isn't set, bh stands in for gh 2.108.0. Everything under "What it answers" in the README works the same. The rest ends with a sentence and exit status 1, and nothing is sent to GitHub for it. Three things are different then:
+
+- Settings may be missing. `GH_TOKEN` is enough for a login.
+- On a terminal bh prints what it prints into a pipe: no colours, no pager.
+- `gh --version` says `gh version 2.108.0 (bh)`.
+
+A connection that can't be made ends with gh's words for that. gh itself would name the certificate or the reply that was wrong; bh doesn't.
+
 ## What a call costs
 
 Handing over after GitHub has answered would make the original ask again, and both requests would count against the account's hourly limits. So once there is a reply, bh ends the call itself, with gh's output, words and exit status: a filter that fails, a pull request that doesn't exist, a missing scope, an exhausted limit, a reply that isn't JSON (`src/trouble.blood`). `test/compare.py` counts the REST requests and GraphQL points of every call and fails when one costs more than gh's.

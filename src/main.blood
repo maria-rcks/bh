@@ -6,14 +6,21 @@ pub fn main() -> u8 needs { std.sys.Host } {
 
 fn answer() -> u8 needs { std.sys.Host, Exec, Ground, tls.Native, Bus } {
     let words = std.os.args()
+    let why = NOT_HERE
     let ran = try {
         let done = run(words)?
         Option.Some(done)
     } catch {
         Original { said } => if said == "" { .None } else { .Some(Done { out: std.bytes.Bytes.new(), err: said, code: 1 }) }
-        Broken { .. } => .None
+        Broken { step } => {
+            why = if step >= 30 && step <= 40 { "gh: the login in the keyring can't be read. Unlock the keyring, or set GH_TOKEN.\n" } else { "error connecting to $API\ncheck your internet connection or https://githubstatus.com\n" }
+            .None
+        }
     }
-    let .Some(done) = ran else { return run_original() }
+    let .Some(done) = ran else {
+        if !no_gh() { return run_original() }
+        return finish(Done { out: std.bytes.Bytes.new(), err: why, code: 1 })
+    }
     finish(done)
 }
 
