@@ -1,0 +1,168 @@
+/// `gh release list` and `gh release view`.
+namespace bh
+
+const RELEASE_LIST_FIELDS: [str; 8] = ["name", "tagName", "isDraft", "isLatest", "isPrerelease", "isImmutable", "createdAt", "publishedAt"]
+const RELEASE_FIELDS: [str; 18] = ["apiUrl", "author", "assets", "body", "createdAt", "databaseId", "id", "isDraft", "isPrerelease", "isImmutable", "name", "publishedAt", "tagName", "tarballUrl", "targetCommitish", "uploadUrl", "url", "zipballUrl"]
+
+const RELEASE_LIST_FLAGS: [Flag; 7] = [
+    Flag { name: "repo", short: 'R', kind: .Value },
+    Flag { name: "json", kind: .Value },
+    Flag { name: "jq", short: 'q', kind: .Value },
+    Flag { name: "limit", short: 'L', kind: .Value },
+    Flag { name: "order", short: 'O', kind: .Value },
+    Flag { name: "exclude-drafts", kind: .Switch },
+    Flag { name: "exclude-pre-releases", kind: .Switch },
+]
+
+const RELEASE_VIEW_FLAGS: [Flag; 3] = [
+    Flag { name: "repo", short: 'R', kind: .Value },
+    Flag { name: "json", kind: .Value },
+    Flag { name: "jq", short: 'q', kind: .Value },
+]
+
+fn run_release_list(words: [str], s: Setup) -> Done needs { Wire, Exec } fails { Original, Broken } {
+    let a = read_args(words, RELEASE_LIST_FLAGS)?
+    if a.rest.len() != 0 { fail Original {} }
+    let export = a.has("json")
+    if !export && a.has("jq") { fail Original {} }
+    let fields: Vec<str> = if export { json_fields(a, RELEASE_LIST_FIELDS)? } else { [] }
+    check_filter(a, s)?
+    let repo = repo_flag(a, s)?
+    let limit = read_number(a.last("limit") ?? "30")?
+    let order = a.last("order") ?? "desc"
+    if order != "asc" && order != "desc" { fail Original {} }
+    // gh first asks whether GitHub knows `immutable`, for older servers of a company's own. github.com does.
+    let query = "query RepositoryReleaseList($$direction:OrderDirection!$$endCursor:String$$name:String!$$owner:String!$$perPage:Int!){repository(owner:$$owner,name:$$name){releases(first:$$perPage,orderBy:{field:CREATED_AT,direction:$$direction},after:$$endCursor){nodes{name tagName isDraft immutable isLatest isPrerelease createdAt publishedAt}pageInfo{hasNextPage endCursor}}}}"
+    let line = open_line(s, API)?
+    defer close_line(move line)
+    let found: Vec<J> = []
+    let cursor: J = .Null
+    loop {
+        let vars = [pair("direction", .Str(if order == "asc" { "ASC" } else { "DESC" })), pair("endCursor", cursor), pair("name", .Str(repo.name.clone())), pair("owner", .Str(repo.owner.clone())), pair("perPage", .Int(if limit < 100 { limit } else { 100 }))]
+        let list = at(at(graphql(s, mut line, query, vars.to_vec(), "")?, "repository"), "releases").clone()
+        for r in list_at(list, "nodes")? {
+            if a.has("exclude-drafts") && flag_at(r, "isDraft") || a.has("exclude-pre-releases") && flag_at(r, "isPrerelease") { continue }
+            if found.len().to_i64() < limit { found.push(r.clone()) }
+        }
+        if found.len().to_i64() == limit { break }
+        let .Some(next) = page_after(list)? else { break }
+        cursor = .Str(next.clone())
+        next_line(s, mut line)?
+    }
+    if export {
+        let out: Vec<J> = []
+        for r in found {
+            let one: Vec<Pair> = []
+            for f in fields {
+                let v: J = match f {
+                    "createdAt" => time_of(r, f)?
+                    "publishedAt" => time_of(r, f)?
+                    "isImmutable" => bool_of(r, "immutable")?
+                    "name" => str_of(r, f)?
+                    "tagName" => str_of(r, f)?
+                    _ => bool_of(r, f)?
+                }
+                one.push(Pair { key: f.clone(), val: v })
+            }
+            out.push(.Obj(sort_pairs(move one)))
+        }
+        return print_export(.Arr(out), a, s)?
+    }
+    let d = Done { out: std.bytes.Bytes.new() }
+    for r in found {
+        let tag = text_at(r, "tagName")?
+        let title = one_space(text_at(r, "name")?)
+        if title == "" { title = tag.clone() }
+        let badge = if flag_at(r, "isLatest") { "Latest" } else if flag_at(r, "isDraft") { "Draft" } else if flag_at(r, "isPrerelease") { "Pre-release" } else { "" }
+        let when = time_text(r, "publishedAt")?
+        if when == ZERO_TIME { when = time_text(r, "createdAt")? }
+        d.out.push_str("$title\t$badge\t$tag\t$when\n")
+    }
+    d
+}
+
+/// A tag as one part of a path. Only what needs no thought: any other goes to gh.
+fn tag_part(tag: str) -> str fails { Original } {
+    let d: [u8] = tag
+    for c in d { if !(word_part(c) || c == '-' || c == '.' || c == '+' || c == '@' || c == '/') { fail Original {} } }
+    if tag == "." || tag == ".." { fail Original {} }
+    tag.replace("/", "%2F")
+}
+
+fn run_release_view(words: [str], s: Setup) -> Done needs { Wire, Exec } fails { Original, Broken } {
+    let a = read_args(words, RELEASE_VIEW_FLAGS)?
+    if a.rest.len() > 1 { fail Original {} }
+    let export = a.has("json")
+    if !export && a.has("jq") { fail Original {} }
+    let fields: Vec<str> = if export { json_fields(a, RELEASE_FIELDS)? } else { [] }
+    check_filter(a, s)?
+    let repo = repo_flag(a, s)?
+    let tag: str = if a.rest.len() == 1 { a.rest[0].clone() } else { "" }
+    let base = "/repos/${repo.owner}/${repo.name}/releases"
+    let path = if tag == "" { "$base/latest" } else { "$base/tags/${tag_part(tag)?}" }
+    let line = open_line(s, API)?
+    defer close_line(move line)
+    let r = ask_rest(s, mut line, path, PREVIEWS)?
+    if r.status == 404 && tag != "" {
+        // Perhaps a draft. gh asks for both at once, which costs more when it is published.
+        next_line(s, mut line)?
+        let query = "query RepositoryReleaseByTag($$name:String!$$owner:String!$$tagName:String!){repository(owner:$$owner,name:$$name){release(tagName:$$tagName){databaseId isDraft}}}"
+        let vars = [pair("name", .Str(repo.name.clone())), pair("owner", .Str(repo.owner.clone())), pair("tagName", .Str(tag.clone()))]
+        // Which of two failures gh tells depends on which came first.
+        let data = try { graphql(s, mut line, query, vars.to_vec(), "")? } catch {
+            Original { .. } => fail Original {}
+            _ => ?
+        }
+        let draft = at(at(data, "repository"), "release")
+        if !flag_at(draft, "isDraft") { fail Original { said: "release not found\n" } }
+        next_line(s, mut line)?
+        r = ask_rest(s, mut line, "$base/${whole_at(draft, "databaseId")?}", PREVIEWS)?
+    } else if tag != "" && (r.status < 200 || r.status > 299) { fail Original {} }
+    if r.status == 404 { fail Original { said: "release not found\n" } }
+    let v = rest_value(s, mut r, "")?
+    if export { return print_export(export_release(v, fields)?, a, s)? }
+    let draft = flag_at(v, "draft")
+    if !draft && at(v, "published_at") is .Null { fail Original {} }
+    let d = Done { out: std.bytes.Bytes.new() }
+    d.out.push_str("title:\t${text_at(v, "name")?}\ntag:\t${text_at(v, "tag_name")?}\ndraft:\t$draft\nprerelease:\t${flag_at(v, "prerelease")}\nimmutable:\t${flag_at(v, "immutable")}\nauthor:\t${text_at(at(v, "author"), "login")?}\ncreated:\t${time_text(v, "created_at")?}\n")
+    if !draft { d.out.push_str("published:\t${time_text(v, "published_at")?}\n") }
+    d.out.push_str("url:\t${text_at(v, "html_url")?}\n")
+    for x in list_at(v, "assets")? { d.out.push_str("asset:\t${text_at(x, "name")?}\n") }
+    let body = text_at(v, "body")?
+    d.out.push_str("--\n$body${if body.ends_with("\n") { "" } else { "\n" }}")
+    d
+}
+
+fn export_release(v: J, fields: [str]) -> J fails { Original } {
+    let out: Vec<Pair> = []
+    for f in fields {
+        let x: J = match f {
+            "apiUrl" => str_of(v, "url")?
+            "author" => .Obj([pair("id", str_of(at(v, "author"), "node_id")?), pair("login", str_of(at(v, "author"), "login")?)])
+            "assets" => {
+                let all: Vec<J> = []
+                for a in list_at(v, "assets")? {
+                    let digest: J = if at(a, "digest") is .Null { .Null } else { str_of(a, "digest")? }
+                    all.push(.Obj([pair("apiUrl", str_of(a, "url")?), pair("contentType", str_of(a, "content_type")?), pair("createdAt", time_of(a, "created_at")?), pair("digest", digest), pair("downloadCount", int_of(a, "download_count")?), pair("id", str_of(a, "node_id")?), pair("label", str_of(a, "label")?), pair("name", str_of(a, "name")?), pair("size", int_of(a, "size")?), pair("state", str_of(a, "state")?), pair("updatedAt", time_of(a, "updated_at")?), pair("url", str_of(a, "browser_download_url")?)]))
+                }
+                .Arr(all)
+            }
+            "createdAt" => time_of(v, "created_at")?
+            "publishedAt" => maybe_time(v, "published_at")?
+            "databaseId" => int_of(v, "id")?
+            "id" => str_of(v, "node_id")?
+            "isDraft" => bool_of(v, "draft")?
+            "isPrerelease" => bool_of(v, "prerelease")?
+            "isImmutable" => bool_of(v, "immutable")?
+            "tagName" => str_of(v, "tag_name")?
+            "tarballUrl" => str_of(v, "tarball_url")?
+            "zipballUrl" => str_of(v, "zipball_url")?
+            "uploadUrl" => str_of(v, "upload_url")?
+            "targetCommitish" => str_of(v, "target_commitish")?
+            "url" => str_of(v, "html_url")?
+            _ => str_of(v, f)?
+        }
+        out.push(Pair { key: f.clone(), val: x })
+    }
+    .Obj(sort_pairs(move out))
+}

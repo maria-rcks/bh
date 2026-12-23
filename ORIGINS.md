@@ -12,6 +12,7 @@ bh was written by an AI agent that had the source of the GitHub CLI open. Everyt
 | `api/{query_builder,export_pr,queries_pr,queries_pr_review,queries_issue,queries_comments,queries_projects_v2,queries_repo,queries_user,reaction_groups}.go` | `src/pulls.blood`, `src/checks.blood` |
 | `pkg/cmd/pr/view/view.go`, `pkg/cmd/pr/list/{list,http}.go`, `pkg/cmd/pr/shared/{finder,lister,params}.go`, `pkg/cmd/issue/view/{view,http}.go`, `pkg/cmd/issue/shared/lookup.go`, `pkg/search/query.go`, `internal/featuredetection/feature_detection.go` | `src/pulls.blood` |
 | `pkg/cmd/factory/{default,remote_resolver}.go`, `context/{context,remote}.go`, `git/{client,url,objects}.go`, `internal/ghrepo/repo.go`, `pkg/cmdutil/repo_override.go`, and go-gh's `pkg/ssh/ssh.go` | `src/checkout.blood` |
+| `pkg/cmd/release/list/{list,http}.go`, `pkg/cmd/release/view/view.go`, `pkg/cmd/release/shared/fetch.go` | `src/release.blood` |
 | `pkg/cmd/run/list/list.go`, `pkg/cmd/run/shared/shared.go`, `pkg/cmd/run/view/{view,logs,hint}.go`, `pkg/cmd/workflow/shared/shared.go`, `internal/safeurl` | `src/runs.blood`, `src/logs.blood`, `src/rest.blood` |
 | `pkg/search/{query,searcher,result}.go`, `pkg/cmd/search/{issues,prs,shared}` | `src/search.blood` |
 | `pkg/cmd/issue/list/{list,http}.go`, `pkg/cmd/issue/shared/display.go`, `pkg/cmd/pr/shared/{comments,display}.go` | `src/issues.blood`, `src/pulls.blood` |

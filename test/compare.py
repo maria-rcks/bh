@@ -76,6 +76,20 @@ def run(r, x):
     return c
 
 
+REL_LIST = ["name", "tagName", "isDraft", "isLatest", "isPrerelease", "isImmutable", "createdAt", "publishedAt"]
+RELEASE = ["apiUrl", "author", "assets", "body", "createdAt", "databaseId", "id", "isDraft", "isPrerelease", "isImmutable", "name", "publishedAt", "tagName", "tarballUrl", "targetCommitish", "uploadUrl", "url", "zipballUrl"]
+
+
+def release(r, x):
+    if r.random() < .5:
+        c = ["release", r.choice(["list", "list", "ls"])] + flag_repo(r, x) + r.choice([[], [], ["--json", pick(r, REL_LIST)], ["--json", "tagName,isDraft", "--jq", r.choice([".[0].tagName", "length", ".[]|select(.isDraft)|.tagName"])]])
+        for f in (["--limit", str(r.choice([1, 5, 30, 100, 150]))], ["-L", "0"], ["--exclude-drafts"], ["--exclude-pre-releases"], ["-O", r.choice(["asc", "desc", "up"])]):
+            if r.random() < (.05 if f[1:] == ["0"] else .3): c += f
+        return c
+    tag = r.choice([[]] + [["v%d.0" % r.randrange(42)]] * 3 + [["pkg/a@%d.0" % r.randrange(40)], [r.choice(["nope", "..", "a b", "é", "v1.0?x"])]])
+    return ["release", "view"] + tag + flag_repo(r, x) + r.choice([[], [], ["--json", pick(r, RELEASE)], ["--json", pick(r, RELEASE)], ["--json", "assets,body", "-q", r.choice([".assets[].name", ".body", ".assets|length"])], ["-q", "."], ["--web"][:0]])
+
+
 def search(r):
     prs = r.random() < .5; c = ["search", "prs" if prs else "issues"] + r.sample(["fix", "a b", "label:bug", "label:help wanted", 'say "x"', "é", "日本 語", "Привет мир", "→ 😀 x", "OR", "back\\slash y", "is:open"], r.randrange(4))
     if r.random() < .85: c += ["--json", pick(r, FOUND + ["isDraft"] * prs)]
@@ -93,8 +107,9 @@ def search(r):
 def one(r, group):
     x, n = repo(r), r.randrange(1, 400)
     if r.random() < .08: n = 900000 + n
-    g = group or r.choice(["pr", "pr", "issue", "list", "checks", "diff", "api", "api", "graph", "graph", "run", "run", "search"])
+    g = group or r.choice(["pr", "pr", "issue", "list", "checks", "diff", "api", "api", "graph", "graph", "run", "run", "search", "release"])
     if g == "run": return run(r, x)
+    if g == "release": return release(r, x)
     if g == "search": return search(r)
     if g in ("pr", "issue"):
         fields = PULL if g == "pr" else ISSUE
@@ -187,7 +202,7 @@ def main():
     finally: fake.kill()
     own, over, bad = Counter(), Counter(), 0
     for c, ((a, b), h) in zip(cases, got):
-        k = " ".join(c[:2]) if c[0] != "api" else "api graphql" if c[1] == "graphql" else "api rest"
+        k = " ".join(c[:2]) if c[0] != "api" else "api graphql" if c[1:2] == ["graphql"] else "api rest"
         (over if h else own)[k] += 1
         if h and os.environ.get("SHOW_HANDED"): print("handed over", c, b[0], b[2][:100])
         if a == b: continue
@@ -216,6 +231,9 @@ def main():
     more = [m for m in more if not (m[3][:2] == ["pr", "diff"] and m[0] == [1, m[1][1]] and m[1][0] == 0 and m[2])]
     # A reply that can't be trusted counts as a broken connection: the original asks again.
     more = [m for m in more if not (m[2] and m[0] == [2, 0] and any(w in ("fake/nul", "fake/twice") for w in m[3]))]
+    # For a tag gh asks twice at once and drops one question when the other is answered soon enough. Here they
+    # come one after the other: never more than both, and for a draft the one that fetches it.
+    more = [m for m in more if not (m[3][:2] == ["release", "view"] and m[0][0] <= 2 and m[0][1] <= 1)]
     for a, b, h, c in more: print("MORE %s than %s%s %s" % (a, b, ", handed over" if h else "", json.dumps(c, ensure_ascii=False)[:300]))
     for l in list(dict.fromkeys(open(d + "/fake.log").read().split("\n")))[:6]:
         if l: print("fake github said:", l[:400])

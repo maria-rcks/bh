@@ -31,6 +31,8 @@ gh makes some requests whose answers don't show. bh leaves them out, so if only 
 - which kinds of search GitHub has, before `search issues` and `search prs`
 - the names of the workflows, for `run list` without `workflowName`
 - an issue's projects, for `issue view --comments`
+- whether GitHub knows immutable releases, before `release list`
+- a draft with the same tag, for `release view` of one that is published
 
 ## Logs
 

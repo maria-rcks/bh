@@ -99,11 +99,11 @@ fn run(words: [str]) -> Done needs { Wire, Outside, Exec, Ground } fails { Origi
         out.push_str("${tls.version()}\n")
         return Done { out }
     }
-    let mine = words[0] == "api" || (words[0] == "run" && listed(["list", "ls", "view"], words[1])) || (words[0] == "search" && listed(["issues", "prs"], words[1])) || (words[0] == "pr" && listed(["view", "list", "ls", "diff", "checks"], words[1])) || (words[0] == "issue" && listed(["view", "list", "ls"], words[1]))
+    let mine = words[0] == "api" || (listed(["run", "release"], words[0]) && listed(["list", "ls", "view"], words[1])) || (words[0] == "search" && listed(["issues", "prs"], words[1])) || (words[0] == "pr" && listed(["view", "list", "ls", "diff", "checks"], words[1])) || (words[0] == "issue" && listed(["view", "list", "ls"], words[1]))
     if !mine { fail Original {} }
     let s = read_setup()?
     // A call that names its repository, or has an address, needs none from here.
-    if listed(["pr", "issue", "run"], words[0]) && s.alone && !words.any({ w => w.starts_with("-R") || w.starts_with("--repo") || w.starts_with("https://github.com/") }) { s.here = .Some(repo_here()?) }
+    if listed(["pr", "issue", "run", "release"], words[0]) && s.alone && !words.any({ w => w.starts_with("-R") || w.starts_with("--repo") || w.starts_with("https://github.com/") }) { s.here = .Some(repo_here()?) }
     if words[0] == "api" { return run_api(words[1..words.len()], s)? }
     let rest: [str] = words[2..words.len()]
     if words[0] == "pr" {
@@ -115,6 +115,7 @@ fn run(words: [str]) -> Done needs { Wire, Outside, Exec, Ground } fails { Origi
     if words[0] == "issue" && words[1] == "view" { return run_view(rest, s, true)? }
     if words[0] == "issue" { return run_issue_list(rest, s)? }
     if words[0] == "run" { return (if words[1] == "view" { run_run_view(rest, s)? } else { run_run_list(rest, s)? }) }
+    if words[0] == "release" { return (if words[1] == "view" { run_release_view(rest, s)? } else { run_release_list(rest, s)? }) }
     if words[0] == "search" { return run_search(rest, s, words[1] == "prs")? }
     fail Original {}
 }

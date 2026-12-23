@@ -162,6 +162,13 @@ def page(items, args):
 class Missing(Exception): pass
 
 
+def release(repo, i):
+    r = rng("release", repo, i); draft = r.random() < .3
+    asset = lambda k: {"node_id": "RA_%d" % k, "name": r.choice(["tool-linux.tar.gz", "a b <c>.zip", "é.txt"]), "label": r.choice([None, "", "a label"]), "size": r.choice([0, 1023, 5 * 10**9]), "digest": r.choice([None, "sha256:%064x" % r.getrandbits(256)]), "state": "uploaded", "url": "https://api.github.com/x/%d" % k, "created_at": when(r), "updated_at": when(r), "download_count": r.randrange(10**6), "content_type": "application/gzip", "browser_download_url": "https://github.com/%s/d/%d" % (repo, k)}
+    return {"id": 7 * 10**8 + i, "node_id": "RE_%d" % i, "tag_name": r.choice(["v%d.0", "v%d.0", "pkg/a@%d.0"]) % i, "name": r.choice([None, "", text(r, 3), "two  spaces \t and\ta tab "]), "body": r.choice([None, "", text(r, 9), "## What\r\n\r\n* " + text(r, 4) + "\n"]), "draft": draft, "prerelease": r.random() < .3, "immutable": r.random() < .3, "created_at": when(r), "published_at": None if draft else when(r), "target_commitish": "main",
+            "url": "https://api.github.com/repos/%s/releases/%d" % (repo, i), "upload_url": "https://uploads.github.com/x{?name,label}", "tarball_url": maybe(r, "https://api.github.com/t"), "zipball_url": maybe(r, "https://api.github.com/z"), "html_url": "https://github.com/%s/releases/%d" % (repo, i), "assets": r.choice([[], [asset(k) for k in range(r.randrange(4))]]), "author": {"node_id": "U_1", "login": r.choice(["ada", "app[bot]"])}}
+
+
 def job(repo, run, i):
     r = rng("job", repo, run, i); long = r.random() < .1
     step = lambda k: {"name": text(r, 3), "status": "completed", "conclusion": r.choice(["success", "failure", "failure", "timed_out", None]), "number": k, "started_at": maybe(r, when(r)), "completed_at": maybe(r, when(r))}
@@ -205,9 +212,16 @@ def field(o, name, args, v):
             if args.get("last"): args = {"first": args["last"], "after": args.get("after")}
             out = page(items, args); out["issueCount"] = len(items); return out
         if name == "__type":
-            fs = {"PullRequest": ["isInMergeQueue", "isMergeQueueEnabled"], "StatusCheckRollupContextConnection": ["checkRunCount", "checkRunCountsByState", "statusContextCount", "statusContextCountsByState"], "WorkflowRun": ["event"]}.get(args["name"], [])
+            fs = {"PullRequest": ["isInMergeQueue", "isMergeQueueEnabled"], "StatusCheckRollupContextConnection": ["checkRunCount", "checkRunCountsByState", "statusContextCount", "statusContextCountsByState"], "WorkflowRun": ["event"], "Release": ["name", "immutable"]}.get(args["name"], [])
             return {"fields": [{"name": f} for f in fs], "enumValues": [{"name": f} for f in ("ISSUE", "ISSUE_ADVANCED", "REPOSITORY")]}
     if k == "repo":
+        if name == "releases":
+            r = rng("releases", o["owner"], o["name"]); xs = [release(o["owner"] + "/" + o["name"], i) for i in range(size(r))]
+            if args["orderBy"]["direction"] == "ASC": xs.reverse()
+            return page([{"name": x["name"], "tagName": x["tag_name"], "isDraft": x["draft"], "immutable": x["immutable"], "isLatest": i == 1, "isPrerelease": x["prerelease"], "createdAt": x["created_at"], "publishedAt": x["published_at"]} for i, x in enumerate(xs)], args)
+        if name == "release":
+            m = re.fullmatch(r"(?:v|pkg/a@)(\d+)\.0", args["tagName"]); x = release(o["owner"] + "/" + o["name"], int(m[1])) if m and int(m[1]) < 40 else None
+            return x and {"databaseId": x["id"], "isDraft": x["draft"]}
         if name == "hasIssuesEnabled": return o["name"] != "r-2"
         if name == "defaultBranchRef": return {"name": "main"}
         if name in ("pullRequest", "issueOrPullRequest"):
@@ -385,6 +399,14 @@ class Handler(BaseHTTPRequestHandler):
         u = urlsplit(self.path); q = parse_qs(u.query); r = rng(self.path, self.headers.get("Accept")); p = u.path; self.count(1, 0)
         if self.headers["Authorization"] != "token gho_madeup": return self.send(401, b'{"message":"Bad credentials"}')
         scopes = [("X-OAuth-Scopes", "repo, workflow"), ("X-Accepted-OAuth-Scopes", r.choice(["", "repo", "public_repo, repo"]))]
+        m = re.fullmatch(r"/repos/([^/]+/[^/]+)/releases/(latest|tags/[^/]+|\d+)", p)
+        if m:
+            what = m[2].removeprefix("tags/").replace("%2F", "/").replace("%2f", "/"); n = 3 if what == "latest" else int(what) - 7 * 10**8 if what.isdigit() else int(re.sub(r"\D", "", what.split("@")[-1].split(".")[0]) or 99)
+            x = release(m[1], n) if n < 40 else None
+            if what == "latest" and rng("latest", m[1]).random() < .3 or x and what[0] in "vp" and (x["draft"] or x["tag_name"] != what): x = None
+            # Only here: for a tag gh asks twice at once, and tells whichever failure came first.
+            if what == "latest" and rng("latest", m[1], "bad").random() < .2: return self.send(500, b'{"message":"broken"}', headers=scopes)
+            return self.send(200, self.dump(x, r), headers=scopes) if x else self.send(404, b'{"message":"Not Found","documentation_url":"https://docs"}', headers=scopes)
         m = re.fullmatch(r"/repos/([^/]+)/([^/]+)/pulls/(\d+)", p)
         if m and "diff" in self.headers["Accept"] or m and "patch" in self.headers["Accept"]:
             if int(m[3]) >= 900000: return self.send(404, b'{"message":"Not Found","documentation_url":"https://docs"}', headers=scopes)
