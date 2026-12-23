@@ -145,7 +145,9 @@ fn run_api(words: [str], s: Setup) -> Done needs { Wire, Exec, std.sys.Env } fai
         if name != "accept" { fail Original {} }
         if accept { fail Original {} }
         accept = true
-        extra.push(Header { name: "Accept", value: h[cut + 1..h.len()].trim().clone() })
+        // An empty one is none to gh.
+        let kind = h[cut + 1..h.len()].trim().clone()
+        extra.push(Header { name: "Accept", value: if kind == "" { "*/*" } else { kind } })
     }
     if !accept { extra.push(Header { name: "Accept", value: "*/*" }) }
     let at = if path.starts_with("/") { path.clone() } else { "/$path" }

@@ -146,10 +146,11 @@ fn read_git(path: str, own: bool, maybe: bool, mut remotes: Vec<Remote>) needs {
         let line = raw.trim().clone()
         let d: [u8] = line
         if more {
-            more = goes_on(line)
+            more = goes_on(line)?
             continue
         }
         if d.len() == 0 || d[0] == '#' || d[0] == ';' { continue }
+        plain_line(raw, own)?
         if d[0] == '[' {
             begun = true
             part = .Other
@@ -180,7 +181,7 @@ fn read_git(path: str, own: bool, maybe: bool, mut remotes: Vec<Remote>) needs {
         let rest = line[i..line.len()].trim().clone()
         if !begun || i == 0 || digit(d, 0) || rest != "" && !rest.starts_with("=") { fail Original {} }
         let value: str = if rest == "" { "" } else { rest[1..rest.len()].trim().clone() }
-        more = goes_on(line)
+        more = goes_on(line)?
         if part == .Remote {
             for w in ["\"", "\\", "#", ";"] { if value.contains(w) { fail Original {} } }
             match key {
@@ -204,11 +205,22 @@ fn read_git(path: str, own: bool, maybe: bool, mut remotes: Vec<Remote>) needs {
     }
 }
 
-/// Whether a line of settings continues on the next one.
-fn goes_on(line: str) -> bool {
+/// Refuses control characters, and with `narrow` everything but ASCII: what counts as white space differs.
+fn plain_line(raw: str, narrow: bool) fails { Original } {
+    let d: [u8] = raw
+    for i in 0..d.len() {
+        let c = d[i]
+        if c < 0x20 && c != 9 && !(c == 13 && i + 1 == d.len()) || c == 0x7F || narrow && c >= 0x80 { fail Original {} }
+    }
+}
+
+/// Whether a line of settings continues on the next one. A remark never does, and where one begins isn't
+/// worth finding out.
+fn goes_on(line: str) -> bool fails { Original } {
     let d: [u8] = line
     let n: u64 = 0
     while n < d.len() && d[d.len() - 1 - n] == '\\' { n += 1 }
+    if n > 0 && (line.contains("#") || line.contains(";")) { fail Original {} }
     n % 2 == 1
 }
 
@@ -273,7 +285,15 @@ fn read_url(url: str) -> Option<Repo> needs { Outside, Ground } fails { Original
 
 /// The machine that ssh connects to for `host`, which its settings can rename.
 fn ssh_host(host: str) -> str needs { Outside, Ground } fails { Original } {
-    if !there("/usr/bin/ssh")? { fail Original {} }
+    // gh asks the first one it finds.
+    let known = false
+    for dir in env_text("PATH").split(":") {
+        if !dir.starts_with("/") { fail Original {} }
+        if !(std.sys.Fs.exists("$dir/ssh") ?? false) { continue }
+        known = (std.sys.Fs.resolve("$dir/ssh") ?? "") == "/usr/bin/ssh"
+        break
+    }
+    if !known { fail Original {} }
     let into = std.bytes.Bytes.zeroed(1024)
     let n = Ground.home(mut into.slice_mut(0, 1024))
     into.truncate(n)
@@ -296,6 +316,8 @@ fn read_ssh(path: str, host: str, system: bool, mut found: str) needs { Outside 
         let line = raw.trim().clone()
         let d: [u8] = line
         if d.len() == 0 || d[0] == '#' { continue }
+        plain_line(raw, true)?
+        if line.contains("#") { fail Original {} }
         let i: u64 = 0
         while i < d.len() && word_part(d[i]) { i += 1 }
         let key = std.text.ascii_lower_str(line[0..i].clone())
