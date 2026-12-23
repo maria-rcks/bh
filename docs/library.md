@@ -30,4 +30,4 @@ An update of the system doesn't reach a library inside a program, so somebody ha
 2. Put the new version, commit and checksum into `tls/build.sh` and run `test/all.sh`.
 3. Commit, and build again wherever bh is installed.
 
-musl comes from the machine that builds. bh uses it for memory, files and sockets.
+musl comes from the machine that builds. bh uses it for memory, files, sockets and names. It looks a name up in `/etc/hosts` and then asks the servers of `/etc/resolv.conf`, as gh's own releases do, and doesn't read `/etc/nsswitch.conf`.

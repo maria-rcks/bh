@@ -6,7 +6,7 @@
 /// of the system's roots and is valid now, that it is `host`. The token is sent right after.
 namespace bh
 
-bundle Wire = { std.sys.Net, std.sys.Unix, std.sys.Dns, std.sys.Clock, std.sys.Fs, tls.Native }
+bundle Wire = { std.sys.Net, std.sys.Unix, std.sys.Clock, std.sys.Fs, tls.Native }
 
 enum Way {
     Plain { fd: std.os.Fd }
@@ -148,72 +148,62 @@ fn system_roots() -> tls.Roots needs { Wire } fails { Broken } {
     fail Broken { step: 4 }
 }
 
-/// TLS 1.2 or 1.3 to `host` on port 443. The rules and the roots are made ready while the TCP
-/// handshake is on its way. Like gh, this gives a handshake 10 seconds.
+/// TLS 1.2 or 1.3 to `host` on port 443. The rules, the roots and the first message are made ready while
+/// the TCP handshake is on its way. Like gh, this gives a handshake 10 seconds.
 fn Pipe.secure(host: str) -> Pipe needs { Wire } fails { Broken } {
     let start = std.sys.Clock.now()
-    let hosts = std.sys.Dns.resolve(host) ?? fail Broken { step: 3 }
-    for h in hosts {
-        // IPv4 only: a machine without a working IPv6 route would wait here, and GitHub has none.
-        if h.contains(":") { continue }
+    let context: Option<tls.Context> = .None
+    // IPv4 only: a machine without a working IPv6 route would wait here, and GitHub has none.
+    for h in tls.lookup(host) {
         let addr = std.sys.SocketAddr.parse_ip(h, 443) ?? fail Broken { step: 3 }
         let begun = std.sys.Net.connect_start(addr) ?? continue
-        let loaded = try open_library()
-        let fd = finish_dial(move begun, start + 10 * SECOND) ?? continue
-        match loaded {
-            .Ok(l) => return shake_hands(l, host, move fd, std.sys.Clock.now() + 10 * SECOND)?
-            .Err(e) => {
-                std.sys.Net.close_quiet(move fd)
-                fail e
-            }
+        let fd = match move begun { .Connected { fd } => fd, .InProgress { fd } => fd }
+        let made = if context is .Some(c) { Result<tls.Context, Broken>.Ok(c) } else { try open_rules() }
+        let .Ok(c) = made else {
+            std.sys.Net.close_quiet(move fd)
+            fail Broken { step: 5 }
         }
+        context = .Some(c)
+        let .Some(s) = tls.seal(c, host, move fd) else { fail Broken { step: 6 } }
+        // Until the first message is out, a failure is one of this address and the next one may do.
+        let reached = try reach(mut s, start + 10 * SECOND)
+        if reached is .Err(_) {
+            s.close()
+            continue
+        }
+        // The session keeps what it needs of the context.
+        c.close()
+        let done = try finish_shake(mut s, std.sys.Clock.now() + 10 * SECOND)
+        if done is .Err(e) {
+            s.close()
+            fail e
+        }
+        return Pipe { way: .Sealed { s } }
     }
     fail Broken { step: 7 }
 }
 
-fn open_library() -> tls.Context needs { Wire } fails { Broken } {
+fn open_rules() -> tls.Context needs { Wire } fails { Broken } {
     let roots = system_roots()?
-    let .Some(context) = tls.open_context(roots, ["http/1.1"]) else { fail Broken { step: 5 } }
-    context
+    tls.open_context(roots, ["http/1.1"]) ?? fail Broken { step: 5 }
 }
 
-fn shake_hands(context: tls.Context, host: str, move fd: std.os.Fd, until: u64) -> Pipe needs { Wire } fails { Broken } {
-    let .Some(s) = tls.seal(context, host, move fd) else { fail Broken { step: 6 } }
-    // The session keeps what it needs of the context.
-    context.close()
-    let done = try finish_shake(mut s, until)
-    if done is .Err(e) {
-        s.close()
-        fail e
+/// Sends the first message, which waits for the connection.
+fn reach(mut s: tls.Sealed, until: u64) needs { Wire } fails { Broken } {
+    loop {
+        if !(s.shake() is .Blocked) { fail Broken { step: 7 } }
+        if !s.wants_write() { return }
+        await_socket(s.socket(), true, until)?
     }
-    Pipe { way: .Sealed { s } }
 }
 
 fn finish_shake(mut s: tls.Sealed, until: u64) needs { Wire } fails { Broken } {
     loop {
+        await_socket(s.socket(), s.wants_write(), until)?
         match s.shake() {
             .Moved { .. } => return
-            .Blocked => await_socket(s.socket(), s.wants_write(), until)?
+            .Blocked => {}
             _ => fail Broken { step: 6 }
-        }
-    }
-}
-
-fn finish_dial(move begun: std.os.TcpConnectStart, until: u64) -> std.os.Fd needs { Wire } fails { Broken } {
-    match move begun {
-        .Connected { fd } => fd
-        .InProgress { fd } => {
-            let ok = try {
-                await_socket(fd.borrow(), true, until)?
-                std.sys.Net.connect_finish(fd)?
-                true
-            } catch {
-                std.sys.IoError { .. } => false
-                Broken { .. } => false
-            }
-            if ok { return fd }
-            std.sys.Net.close_quiet(move fd)
-            fail Broken { step: 7 }
         }
     }
 }
