@@ -36,10 +36,9 @@ fn jq_case(f: [u8], j: [u8], newer: bool, mut o: std.bytes.Bytes) {
         o.push_str("?")
         return
     }
-    let input = bh.parse_json(j, true) ?? bh.J.Null
-    let ran = try bh.run_jq(e, input, newer)
+    let ran: Option<bh.Ran> = try bh.run_filter(e, j, newer)
     match ran {
-        .Ok(x) => {
+        .Some(x) => {
             o.push_str("=")
             bh.print_outputs(x.outs, mut o)
             if x.trouble is .Some(why) {
@@ -47,6 +46,6 @@ fn jq_case(f: [u8], j: [u8], newer: bool, mut o: std.bytes.Bytes) {
                 o.push_str(why)
             }
         }
-        .Err(_) => o.push_str("!")
+        .None => o.push_str("!")
     }
 }

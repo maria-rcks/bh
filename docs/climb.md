@@ -7,6 +7,7 @@ Rules: one change at a time, old and new measured in turn by `bench/run.sh --mor
 ## Kept
 
 - A whole reply is printed from where it was read. 1,000 pull requests (12 MB): 19.2 to 15.7 ms, 34.8 to 23.4 MB.
+- Only what a filter looks at is built, the rest of the reply is checked and passed over (`src/jq_need.blood`). 1,000 pull requests with `--jq`: 55.7 to 20.0 ms, 50.6 to 23.7 MB. 100: 9.2 to 6.4 ms, 13.7 to 11.0 MB. A filter that fails runs again on the whole reply, since its error shows the value it met.
 
 ## Tried and undone
 

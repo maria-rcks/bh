@@ -1,0 +1,233 @@
+/// Which parts of a reply a filter can look at, so that the rest is checked but never built. GitHub sends
+/// some 200 fields for a pull request and a filter reads three of them.
+namespace bh
+
+/// `All` is a value that is used as it is. `Some` is one of which only these members are looked at, and
+/// `each` is what is looked at in every element or member, if that is asked for.
+pub enum Need {
+    All
+    Some { keys: Vec<Wanted>, each: Option<Need> }
+}
+
+pub struct Wanted { key: str, need: Need }
+
+fn nothing() -> Need { .Some { keys: [], each: .None } }
+
+/// What `e` looks at in its input when `then` is what happens to its outputs. Everything that isn't a
+/// plain path takes the whole value.
+fn need_of(e: E, then: Need) -> Need {
+    match e {
+        .Id => then.clone()
+        .Lit(_) => nothing()
+        .Field(k) => .Some { keys: [Wanted { key: k.clone(), need: then.clone() }], each: .None }
+        .Each => .Some { keys: [], each: .Some(then.clone()) }
+        .Pipe { l, r } => need_of(l, need_of(r, then))
+        .Comma { l, r } => both(need_of(l, then), need_of(r, then))
+        .Neg(x) => need_of(x, .All)
+        .Op { op: _, l, r } | .And { l, r } | .Or { l, r } => both(need_of(l, .All), need_of(r, .All))
+        .Alt { l, r } => both(need_of(l, .All), need_of(r, then))
+        .List(x) => if x is .Some(y) { need_of(y, element(then)) } else { nothing() }
+        .Text { how: _, parts } => {
+            let n = nothing()
+            for p in parts { n = both(n, need_of(p, .All)) }
+            n
+        }
+        .Object(entries) => {
+            let n = nothing()
+            for x in entries { n = both(n, both(need_of(x.key, .All), need_of(x.val, .All))) }
+            n
+        }
+        .If { cond, yes, no } => {
+            let n = both(need_of(cond, .All), need_of(yes, then))
+            both(n, if no is .Some(x) { need_of(x, then) } else { then.clone() })
+        }
+        .Call { name, args } => {
+            if name == "select" { return both(need_of(args[0], .All), then) }
+            if name == "empty" { return nothing() }
+            // Counting looks at no element, but at how many there are.
+            if name == "length" { return .Some { keys: [], each: .Some(nothing()) } }
+            if name == "map" { return .Some { keys: [], each: .Some(need_of(args[0], element(then))) } }
+            if args.len() == 1 && (name == "any" || name == "all") { return .Some { keys: [], each: .Some(need_of(args[0], .All)) } }
+            if name == "sort_by" || name == "unique_by" || name == "group_by" {
+                let kept = if name == "group_by" { element(element(then)) } else { element(then) }
+                return .Some { keys: [], each: .Some(both(need_of(args[0], .All), kept)) }
+            }
+            .All
+        }
+        // Without a handler nobody sees what the error said.
+        .Try { body, handler } => if handler is .Some(_) { .All } else { need_of(body, then) }
+        .As { from, name: _, body } => both(need_of(from, .All), need_of(body, then))
+        .Index { of, at } => match at {
+            .Lit(.Str(k)) => need_of(of, .Some { keys: [Wanted { key: k.clone(), need: then.clone() }], each: .None })
+            .Lit(.Int(_)) => need_of(of, .Some { keys: [], each: .Some(then.clone()) })
+            _ => both(need_of(of, .All), need_of(at, .All))
+        }
+        _ => .All
+    }
+}
+
+/// What is looked at in an element of a list of which `n` is looked at.
+fn element(n: Need) -> Need {
+    match n {
+        .All => .All
+        .Some { keys: _, each } => if each is .Some(x) { x.clone() } else { nothing() }
+    }
+}
+
+fn both(a: Need, b: Need) -> Need {
+    let .Some { keys: ks, each: ea } = a else { return .All }
+    let .Some { keys: js, each: eb } = b else { return .All }
+    let keys = ks.clone()
+    for w in js {
+        let found = false
+        for i in 0..keys.len() {
+            if keys[i].key == w.key {
+                keys[i].need = both(keys[i].need, w.need)
+                found = true
+                break
+            }
+        }
+        if !found { keys.push(w.clone()) }
+    }
+    let each: Option<Need> = if ea is .Some(x) { if eb is .Some(y) { .Some(both(x, y)) } else { .Some(x.clone()) } } else { eb.clone() }
+    .Some { keys, each }
+}
+
+/// Runs a filter on the text of a reply.
+pub fn run_filter(e: E, body: [u8], newer: bool) -> Ran fails { BadJson, Stop } {
+    let need = need_of(e, .All)
+    if need is .All { return run_jq(e, parse_json(body, true)?, newer)? }
+    let r = Reader { sorted: true }
+    let v = r.wanted(body, 0, need)?
+    r.space(body)
+    if r.at != body.len() { fail BadJson { at: r.at } }
+    let ran = run_jq(e, v, newer)?
+    // An error shows the start of the value it met, which may lack what was left out.
+    if ran.trouble is .Some(_) { return run_jq(e, parse_json(body, true)?, newer)? }
+    ran
+}
+
+/// A value of which only `need` will be looked at. What is left out is checked all the same.
+fn Reader.wanted(mut r: Reader, d: [u8], depth: u64, need: Need) -> J fails { BadJson } {
+    let .Some { keys, each } = need else { return r.value(d, depth)? }
+    r.space(d)
+    if depth > MAX_DEPTH || r.at >= d.len() { fail BadJson { at: r.at } }
+    let list = d[r.at] == '['
+    if !list && d[r.at] != '{' { return r.value(d, depth)? }
+    r.at += 1
+    let end: u8 = if list { ']' } else { '}' }
+    let xs: Vec<J> = []
+    let ps: Vec<Pair> = []
+    r.space(d)
+    if r.at < d.len() && d[r.at] == end {
+        r.at += 1
+        return if list { .Arr(xs) } else { .Obj(ps) }
+    }
+    loop {
+        if list {
+            if each is .Some(n) { xs.push(r.wanted(d, depth + 1, n)?) } else { r.skip(d, depth + 1)? }
+        } else {
+            r.space(d)
+            if r.at >= d.len() || d[r.at] != '"' { fail BadJson { at: r.at } }
+            let from = r.at + 1
+            r.skip_text(d)?
+            let raw = d[from..r.at - 1]
+            // An escape in a key is rare enough to read the key again.
+            let key: str = ""
+            let mine: u64 = keys.len()
+            if raw.find_byte(0, raw.len(), '\\') < raw.len() || each is .Some(_) {
+                r.at = from - 1
+                key = r.text(d)?
+                for i in 0..keys.len() { if keys[i].key == key { mine = i } }
+            } else {
+                for i in 0..keys.len() { if raw.len() == keys[i].key.len() && raw.starts_with(keys[i].key) { mine = i } }
+                if mine < keys.len() { key = keys[mine].key.clone() }
+            }
+            r.space(d)
+            if r.at >= d.len() || d[r.at] != ':' { fail BadJson { at: r.at } }
+            r.at += 1
+            if each is .Some(n) {
+                let both_: Need = if mine < keys.len() { both(n, keys[mine].need) } else { n.clone() }
+                ps.push(Pair { key, val: r.wanted(d, depth + 1, both_)? })
+            } else if mine < keys.len() { ps.push(Pair { key, val: r.wanted(d, depth + 1, keys[mine].need)? }) } else { r.skip(d, depth + 1)? }
+        }
+        r.space(d)
+        if r.at >= d.len() { fail BadJson { at: r.at } }
+        let c = d[r.at]
+        r.at += 1
+        if c == end { break }
+        if c != ',' { fail BadJson { at: r.at - 1 } }
+    }
+    if list { .Arr(xs) } else { .Obj(sort_pairs(move ps)) }
+}
+
+/// Passes over one value, checking it as `value` would.
+fn Reader.skip(mut r: Reader, d: [u8], depth: u64) fails { BadJson } {
+    r.space(d)
+    if depth > MAX_DEPTH || r.at >= d.len() { fail BadJson { at: r.at } }
+    let c = d[r.at]
+    if c == '"' { return r.skip_text(d)? }
+    if c == '{' || c == '[' {
+        let end: u8 = if c == '{' { '}' } else { ']' }
+        r.at += 1
+        r.space(d)
+        if r.at < d.len() && d[r.at] == end {
+            r.at += 1
+            return
+        }
+        loop {
+            if c == '{' {
+                r.space(d)
+                if r.at >= d.len() || d[r.at] != '"' { fail BadJson { at: r.at } }
+                r.skip_text(d)?
+                r.space(d)
+                if r.at >= d.len() || d[r.at] != ':' { fail BadJson { at: r.at } }
+                r.at += 1
+            }
+            r.skip(d, depth + 1)?
+            r.space(d)
+            if r.at >= d.len() { fail BadJson { at: r.at } }
+            let e = d[r.at]
+            r.at += 1
+            if e == end { return }
+            if e != ',' { fail BadJson { at: r.at - 1 } }
+        }
+    }
+    if c == 't' { return r.word(d, "true")? }
+    if c == 'f' { return r.word(d, "false")? }
+    if c == 'n' { return r.word(d, "null")? }
+    let _ = r.number(d)?
+}
+
+fn Reader.skip_text(mut r: Reader, d: [u8]) fails { BadJson } {
+    r.at += 1
+    loop {
+        r.at = quiet_end(d, r.at)
+        if r.at >= d.len() || d[r.at] < 0x20 { fail BadJson { at: r.at } }
+        r.at += 1
+        if d[r.at - 1] == '"' { return }
+        if r.at >= d.len() { fail BadJson { at: r.at } }
+        let e = d[r.at]
+        r.at += 1
+        if e == 'u' {
+            if hex4(d, r.at) is .None { fail BadJson { at: r.at } }
+            r.at += 4
+        } else if !(e == 'n' || e == 't' || e == 'r' || e == 'b' || e == 'f' || e == '"' || e == '\\' || e == '/') { fail BadJson { at: r.at - 1 } }
+    }
+}
+
+/// The first quote, backslash or control character from `from` on, or the end.
+fn quiet_end(d: [u8], from: u64) -> u64 {
+    let at = from
+    let quote = std.simd.u8x32.splat('"')
+    let slash = std.simd.u8x32.splat('\\')
+    let blank = std.simd.u8x32.splat(0x20)
+    while at + 32 <= d.len() {
+        let v = std.simd.u8x32.load(d, at)
+        let m = ((v == quote) | (v == slash) | (v < blank)).bitmask()
+        if m != 0 { return at + m.trailing_zeros().to_u64() }
+        at += 32
+    }
+    while at < d.len() && d[at] != '"' && d[at] != '\\' && d[at] >= 0x20 { at += 1 }
+    at
+}

@@ -203,8 +203,10 @@ fn show_reply(move r: Reply, graph: bool, program: E, newer: bool, filtered: boo
     }
     if json && (graph || status >= 400) { message = error_text(body, status)? }
     if message == "" && filtered {
-        let v = parse_json(body, true) ?? fail Original { said: json_trouble(body.view_of()) }
-        let ran = run_jq(program, v, newer) ?? fail Original {}
+        let ran = try { run_filter(program, body.view_of(), newer)? } catch {
+            BadJson { .. } => fail Original { said: json_trouble(body.view_of()) }
+            _ => fail Original {}
+        }
         print_outputs(ran.outs, mut done.out)
         if ran.trouble is .Some(why) {
             done.err.push("$why\n")

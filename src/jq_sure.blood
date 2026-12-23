@@ -32,6 +32,8 @@ fn call_sure(name: str, args: [E], newer: bool) -> bool {
     if args.len() == 0 { return !listed(["fromjson", "explode", "implode", "transpose", "abs", "toboolean"], name) }
     if name == "recurse" { return false }
     if name == "map_values" { return single(args[0]) }
+    // `select` is an `if`, see there.
+    if newer && name == "select" && args[0] is .Lit(_) { return false }
     if name == "limit" { return args[0] is .Lit(.Int(_)) }
     if name == "range" { return args.all({ a => if a is .Lit(.Int(n)) { n < 1_000_000 } else { !(a is .Lit(_)) } }) }
     if !is_regex_call(name, args.len()) { return true }
