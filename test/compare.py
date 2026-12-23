@@ -39,6 +39,18 @@ def graph(r, n):
     return c + (["--silent"] if r.random() < .03 else [])
 
 
+def asked(r, n):
+    """A GET whose query is given as fields."""
+    vals = ["repo:o1/r-2 is:pr is:open fix", "a&b=c d", "é☃ 😀", "100%", "x+y/z?", "~-_.", "'q' \"w\" <b>", "", "5", "+7", "-0", "007", "true", "false", "null", "1.5", "9" * 30, "@nofile", "{owner}/x", ":repo", "a\nb", "*()!$,;:@#[]"]
+    c = ["api"] + r.choice([["-X", "GET"], ["-XGET"], ["--method", "GET"], ["--method=GET"], ["-X", "get"], ["-X=GET"]]) + [r.choice(["search/issues", "/search/code", "repos/o/r/pulls/%d" % n, "fake/pages/%d" % (n % 260), "fake/any/%d?z=1" % n, "fake/any/%d" % n, "fake/moved", "fake/any/1?"])]
+    for k in r.sample(["q", "per_page", "sort", "order", "page", "a b", "é", "Q", "_x", "k[]", "k[a]", "z"], r.choice([0, 1, 1, 2, 2, 3, 5])):
+        v = r.choice(["1", "2", "7", "100"]) if k in ("per_page", "page") else r.choice(vals); c += [r.choice(["-f", "-f", "-F", "--raw-field", "--field"]), k + "=" + v]
+    if r.random() < .05: c += ["-f", r.choice(["novalue", "q=twice", "=x", "x[=1"])]
+    if r.random() < .25: c.insert(1, "--paginate")
+    if r.random() < .05: c[1:3] = r.choice([["-X", "HEAD"], ["-X", "POST"], []])
+    return c
+
+
 def one(r, group):
     x, n = repo(r), r.randrange(1, 400)
     if r.random() < .08: n = 900000 + n
@@ -72,6 +84,7 @@ def one(r, group):
     k = r.randrange(10)
     jq = lambda js: r.choice([[], [r.choice(["-q", "--jq"]), r.choice(js)]])
     if k < 5: return ["api", r.choice(["", "/"]) + "repos/%s/%s" % (x, r.choice(["pulls/%d" % n, "pulls/%d/files?per_page=5" % n, "pulls/%dx" % n, "commits/abc%d?x=1&y=a%%20b" % n, "contents/a/b.ts?ref=main", "issues/%d/comments" % n, ""]).rstrip("/"))] + jq(JQ_API)
+    if r.random() < .3: return asked(r, n) + jq([".items|length", ".", ".total", "keys"])
     if k == 5: return ["api", "fake/any/%d" % n] + jq([".", ".id", ".[0]", "..|strings", "length", "type", "tostring"])
     if k == 6: return ["api", "fake/" + r.choice(["204", "text", "esc", "bin", "empty", "broken", "badutf", "moved?%d" % n, "scope", "html"])] + jq([".", ".a"])
     if k == 7: return ["api", "fake/status/%d?%d" % (r.choice([400, 403, 404, 409, 410, 422, 500, 503]), n)] + jq([".", ".message"]) + (["--silent"] if r.random() < .1 else [])

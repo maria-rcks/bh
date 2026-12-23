@@ -30,7 +30,7 @@ The result is one static file. [AWS-LC](https://github.com/aws/aws-lc) 5.19.0 do
 
 ## What it answers
 
-- `gh api` for reading, with `--jq`, `--paginate`, `--slurp`, `--silent` and `-H "Accept: ..."`
+- `gh api` for reading, also as `-X GET` with fields, with `--jq`, `--paginate`, `--slurp`, `--silent` and `-H "Accept: ..."`
 - `gh api graphql` with documents that only hold queries
 - `gh pr view`, `gh pr list` and `gh issue view` with `--json` and `--jq`
 - `gh pr checks` and `gh pr diff`

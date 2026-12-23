@@ -33,6 +33,47 @@ fn query_body(a: Args) -> str fails { Original } {
     b.to_str() ?? fail Original {}
 }
 
+/// The fields as the query of a GET, in the order and spelling that Go's `url.Values` gives them.
+fn field_query(a: Args) -> str fails { Original } {
+    let all: Vec<Pair> = []
+    for g in a.flags {
+        let typed = g.name == "field"
+        if !typed && g.name != "raw-field" { continue }
+        let cut = g.value.find("=") ?? fail Original {}
+        let key = g.value[0..cut].clone()
+        if key == "" || key.contains("[") || key.contains("]") { fail Original {} }
+        for p in all { if p.key == key { fail Original {} } }
+        let text = g.value[cut + 1..g.value.len()].clone()
+        all.push(Pair { key, val: if typed { typed_value(text)? } else { .Str(text) } })
+    }
+    let out: str = ""
+    for p in sort_pairs(move all) {
+        if out != "" { out.push("&") }
+        let val: str = match p.val {
+            .Str(t) => t.clone()
+            .Int(n) => "$n"
+            .Bool(b) => if b { "true" } else { "false" }
+            _ => ""
+        }
+        out.push("${query_part(p.key)}=${query_part(val)}")
+    }
+    out
+}
+
+/// Go's `url.QueryEscape`.
+fn query_part(s: str) -> str {
+    let b = std.bytes.Bytes.new()
+    let d: [u8] = s
+    for c in d {
+        if word_part(c) || c == '-' || c == '.' || c == '~' { b.push_byte(c) } else if c == ' ' { b.push_byte('+') } else {
+            b.push_byte('%')
+            b.push_byte(UPPER_HEX.byte((c >> 4).to_u64()))
+            b.push_byte(UPPER_HEX.byte((c & 15).to_u64()))
+        }
+    }
+    b.to_str() ?? ""
+}
+
 /// `-F`: whole numbers, true, false and null have their own type, the rest is text.
 fn typed_value(t: str) -> J fails { Original } {
     // A file, or a stand-in for the checkout's repository.

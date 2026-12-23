@@ -5,7 +5,7 @@ A call is either answered whole or handed over whole, before anything is printed
 ## What runs the original
 
 - Any version of gh that wasn't compared (`src/version.blood`). The original is asked for its version once. The answer is kept in `~/.cache/blood-gh/original` with the file's size, times and inode, so an update is noticed. An original that is a script is never trusted.
-- Anything that can change GitHub, and `gh api` with `-X`, `--input`, or fields on anything but `graphql`.
+- Anything that can change GitHub, and `gh api` with `--input`, or with fields or `-X` for anything but GET and `graphql`.
 - A GraphQL document with a mutation, a subscription or a definition, or one that `src/query.blood` can't read to its end. Fields with `[`, `@file` or `{owner}`, and `--paginate` on GraphQL.
 - A terminal on standard output, `BLOOD_TOOLS_OFF=1`, a proxy, `GH_DEBUG`, `GH_REPO`, a `GH_HOST` other than github.com, a custom certificate file.
 - A token that isn't in the environment or in `hosts.yml`: bh never looks in a keychain. A token that expires, which gh can renew.
