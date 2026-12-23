@@ -1,18 +1,29 @@
 #!/bin/bash
-# build.sh linux OUT          builds for this machine
+# build.sh linux OUT          one static file for this machine
 # build.sh mac-ir DIR         on Linux: emits the code for Apple silicon
 # build.sh mac-link DIR OUT   on a Mac: compiles and links it with clang
-set -e; cd "$(dirname "$0")"
+set -euo pipefail; cd "$(dirname "$0")"
 # A fresh machine has none of the packages the lock names.
-case $1 in linux | mac-ir) blood pkg fetch > /dev/null ;; esac
-case $1 in
+case ${1-} in linux | mac-ir) blood pkg fetch > /dev/null ;; esac
+case ${1-} in
 linux)
-  # Blood packs relocations in a way that needs glibc 2.36, so the file wouldn't even start on Ubuntu 22.04,
-  # and a program that doesn't start can't hand over. The manifest takes no such flag; the linking compiler does.
-  cc=$(mktemp); trap 'rm -f "$cc"' EXIT; real=$(command -v "${BLOOD_CC:-clang}")
-  printf '#!/bin/sh\ncase " $* " in *" -c "*|*" -E "*|*" --version "*|*" -v "*) exec %s "$@" ;; esac\nexec %s "$@" -Wl,-z,nopack-relative-relocs\n' "$real" "$real" > "$cc"; chmod +x "$cc"
-  BLOOD_CC=$cc blood build bh.main -o "$2"
-  ! readelf -V "$2" | grep -q GLIBC_ABI_DT_RELR ;;
+  a=$(uname -m); m=${MUSL:-/usr/lib/$a-linux-musl}; [ -f "$m/libc.a" ] || { echo "no libc.a in $m; install musl-tools or set MUSL" >&2; exit 1; }
+  t=${TLS_DIR:-work/tls}; tls/build.sh "$t" & tls=$!
+  w=$(mktemp -d); trap 'rm -rf "$w"' EXIT; blood build bh.main --emit ir -o "$w/ir"; mkdir "$w/o"
+  # Blood's crash reporter costs seven system calls at every start. Without it a crash ends the program with
+  # its signal, as in any C program. Its block cache reads the environment and maps 2 MB before the first
+  # allocation; the edit leaves the state that BLOOD_RT_NOCACHE=1 would.
+  sed -i '/^@llvm.global_ctors = /d' "$w"/ir/*.ll
+  grep -q '^@__blood_rt_tls = .*{ i64 4294967296, ' "$w"/ir/*-rt.ll || { echo "the runtime's thread state has moved; look at this script" >&2; exit 1; }
+  sed -i '/^@__blood_rt_tls = /s/{ i64 4294967296, /{ i64 6979321856, /' "$w"/ir/*-rt.ll
+  flags=$(sed -n 's/^cflags: //p' "$w/ir/MANIFEST.txt")
+  ls "$w"/ir/*.ll | xargs -P "$(nproc)" -I{} sh -c 'clang -w -c '"$flags"' -flto=full "$1" -o "$2/$(basename "$1").o"' _ {} "$w/o"
+  [ "$a" != x86_64 ] || for c in mem alloc; do clang -O2 -march=x86-64-v3 -fPIC -fno-builtin -c static/$c.c -o "$w/o/$c.o"; done
+  wait $tls
+  # The addresses change at every start and the tables are read-only after it, as in a dynamic program.
+  clang -O2 $(grep -o -- '-march=[^ ]*' <<< "$flags") -flto=full -fuse-ld=lld -static-pie -nostdlib -Wl,--gc-sections -Wl,-O2 -Wl,-s -Wl,--build-id=none -Wl,-z,relro -Wl,-z,now \
+    "$m/rcrt1.o" "$m/crti.o" "$w"/o/*.o "$t/tls.a" "$m/libc.a" "$(clang --print-libgcc-file-name)" "$m/crtn.o" -o "$2"
+  ! readelf -d "$2" | grep -q NEEDED ;;
 mac-ir) blood build bh.main --target macos-arm64 --emit ir -o "$2" ;;
 mac-link) CC=clang sh "$2/bootstrap.sh" && mv "$2/blood0" "$3" ;;
 *) sed -n 2,4p "$0"; exit 2 ;;

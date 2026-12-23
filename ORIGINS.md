@@ -24,14 +24,16 @@ bh was written by an AI agent that had the source of the GitHub CLI open. Everyt
 
 **Go** (BSD-3-Clause), at 1.23 and 1.27.1: `src/sort/{sort,slice,zsortfunc}.go`, and parts of `src/encoding/json` for the words of its errors: `v2_scanner.go`, `v2_inject.go`, `jsontext/errors.go`, `internal/jsonwire/{decode,wire}.go`. Those are followed in `src/trouble.blood`. The sort in `src/checks.blood` is a port: `gh pr checks` compares in a way that isn't a consistent order, so its output depends on the algorithm.
 
-**Blood** ([anomalyco/blood](https://github.com/anomalyco/blood), MIT): the guides, the standard library, the packages `http`, `tls`, `regex` and `jni`, and the example `bjq`. `std/sys/darwin_tls_roots.blood` and `pkg/jni/jni.blood` showed how to call a library that is opened at run time, for `src/openssl.blood`.
+**Blood** ([anomalyco/blood](https://github.com/anomalyco/blood), MIT): the guides, the standard library, the packages `http`, `tls`, `regex` and `jni`, and the example `bjq`.
 
-**The same owner's other projects**: the session half of `src/openssl.blood` comes from bapi, a proxy in Blood. The rest of that file was written for bh and burl. Two files of the curl replacement and two of the coreutils replacement were read once, to see how they start another program; nothing was taken but the way a foreign function is declared.
+**The same owner's other projects**: `static/mem.c`, `static/alloc.c` and the steps of `build.sh` come from the sed and jq replacements. The shape of `src/tls.blood` comes from bapi, a proxy in Blood. Two files of the curl replacement and two of the coreutils replacement were read once, to see how they start another program; nothing was taken but the way a foreign function is declared.
+
+**AWS-LC** ([aws/aws-lc](https://github.com/aws/aws-lc), Apache-2.0 or ISC), at 5.19.0: its public headers and, to learn what it checks by itself, parts of `crypto/x509` and `ssl/ssl_{buffer,lib}.cc`. `tls/tls.c` calls it; nothing was copied.
 
 ## Not read
 
 - The tests of the GitHub CLI, go-gh and gojq. Their lines were counted, no more.
-- The source and headers of OpenSSL, and the source of any other TLS client. `src/openssl.blood` was written from what is publicly known about OpenSSL's functions.
+- The source of OpenSSL, and of any other TLS client.
 - `shurcooL/graphql` and `google/shlex`.
 - For cobra and pflag (Apache-2.0 and BSD-3-Clause), the rest of Go's `encoding/json` (BSD-3-Clause) and the YAML library in go-gh (MIT and Apache-2.0), no record was found that they were opened. `src/args.blood`, `src/json.blood` and `src/conf.blood` follow what gh does with them.
 

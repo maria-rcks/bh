@@ -15,21 +15,22 @@ Rules: one change at a time, old and new measured in turn by `bench/run.sh --mor
 - `--version` is answered from what the original said when it was asked for it: 50 to 2 ms.
 - A few well-known roots are looked for before the folder's 250 names are read. 8.8 to 8.2 ms once and level once, so within the noise; kept because it does less.
 
+- AWS-LC inside a static file with musl, in place of the system's OpenSSL opened at run time ([library.md](library.md)). `pr view`: 4.9 to 2.0 ms and 9.6 to 4.2 MB. No nearby row under 10 ms lost, most take half the time, and every row takes 4 to 6 MB less. Handing a call over: 0.69 to 0.46 ms, 0.25 of them starting any program.
+
 ## Tried and undone
 
 - OpenSSL without its error texts and name tables: OpenSSL 3 refuses to start with those options.
 - OpenSSL opened on a thread of its own beside the name lookup: 9.3 against 8.2 ms, and a third more processor time.
-- One piece by link-time optimisation, without the crash reporter and with or without the block cache: a call handed over costs 1.1 ms in every build, and no other row moved. What takes the time is the dynamic C library, which bh needs to look up names and to open OpenSSL.
+- With OpenSSL, before AWS-LC: one piece by link-time optimisation, without the crash reporter and with or without the block cache: a call handed over costs 1.1 ms in every build, and no other row moved. What takes the time is the dynamic C library, which bh needs to look up names and to open OpenSSL.
 
 ## Behind
 
-- `pr view` nearby, 5.4 ms against gitar's 4.0. OpenSSL takes 0.4 ms to load and 1.1 to fill its tables of algorithms, which nothing outside of it can skip. A TLS library of our own would save that; it isn't worth it for a program that holds a login, and at 25 ms the two are level.
-- Handed-over calls, by the 1.1 ms of the start.
+The published numbers are from before AWS-LC: `pr view` nearby against gitar, and handed-over calls. New ones follow when the climb is over.
 
 ## Limits
 
-- Every handed-over call pays 1.1 ms for looking first.
-- A small call is 4 to 7 ms, 2 of them loading OpenSSL and `SSL_CTX_new`, 30% of it OpenSSL building its algorithm tables and 30% the kernel mapping it; bh's own code is 3%. The tables are built while the connection is on its way, so at 25 ms the call takes 75.2 where the three round trips alone take 75.
+- Every handed-over call pays 0.2 ms for looking first.
+- The certificate step on GitHub's own chain takes 0.29 ms: 0.05 to read and parse the root, 0.21 for the signatures (one P-256, the others P-384). With the test chain it is 0.09, 0.04 of them the root.
 - A larger receive buffer saves a round trip for 300 KB here, but only because the stand-in on the same machine has no slow start worth the name.
 
 - Pages come one after another. Asking for the next one before the last is through would cost a request that gh doesn't make whenever a filter fails in between, and several at once is against what GitHub asks for.

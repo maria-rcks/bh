@@ -11,7 +11,7 @@ W, GAP, NAME, ROW = 760, 44, 82, 21
 
 def number(v, unit):
     if unit in ('ms', 'µs', 'ns') and v >= 1000: v, unit = v / 1000, {'ms': 's', 'µs': 'ms', 'ns': 'µs'}[unit]
-    return f'{v:.0f} {unit}' if v >= 99.5 else f'{v:.0f} {unit}' if v >= 20 else f'{v:.1f} {unit}'
+    return f'{v:.0f} {unit}' if v >= 9.95 else f'{v:.1f} {unit}'
 
 def race(x, y, w, us, title, unit, runs, c):
     runs = sorted(runs.items(), key=lambda r: r[1]); values = [v for _, v in runs]

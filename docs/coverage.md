@@ -27,7 +27,7 @@ There is one exception that it allows. `gh pr diff` looks the number up with Gra
 
 To `api.github.com` on port 443 and nowhere else. Every address that comes from a reply, in a redirect or a `Link`, is read whole by `src/place.blood`. A port, a user, an escape or capitals in it send the call to the original.
 
-TLS is the system's OpenSSL 3, opened when a connection is made, with the system's trusted roots. The certificate has to name the host as an alternative name; the common name doesn't count. Without OpenSSL 3 the original makes the call. `src/secure.blood` is the only file that knows sockets and TLS, `src/net.blood` speaks HTTP over it.
+TLS is AWS-LC, which is inside the program, with the system's trusted roots; [library.md](library.md) says what it checks. When a certificate is refused, the original gets the call and says why. `src/secure.blood` is the only file that knows sockets and TLS, `src/net.blood` speaks HTTP over it.
 
 ## Versions
 

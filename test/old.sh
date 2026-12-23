@@ -8,5 +8,5 @@ run() { /usr/sbin/chroot $r /usr/bin/env -i HOME=/t GH_CONFIG_DIR=/t/conf BLOOD_
 is() { local l=$1 want=$2; shift 2; out=$(run "$@" 2>&1); c=$?; if [ $c = $want ]; then echo "$l: ok"; else echo "$l: WRONG, exit $c, $out"; bad=1; fi; }
 is "answers over TLS" 0 api fake/pages/1
 is "hands over" 77 pr create
-l=$(find $r/usr/lib -name libssl.so.3); [ -n "$l" ] || { echo "no OpenSSL in there"; exit 1; }
-mv $l $l.off; is "hands over without OpenSSL" 77 api fake/pages/1; mv $l.off $l; exit $bad
+l=$(find $r/usr/lib -name 'libssl.so.3' -o -name 'libcrypto.so.3'); for f in $l; do mv $f $f.off; done
+is "answers without the system's OpenSSL" 0 api fake/pages/1; for f in $l; do mv $f.off $f; done; exit $bad

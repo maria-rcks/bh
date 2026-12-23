@@ -4,7 +4,7 @@ Package {
     src: "src"
     entry: "bh.main"
     toolchain: "0.0.19"
-    ffi: Ffi { symbols: ["execv", "fcntl", "dlopen", "dlsym", "strnlen", "memcpy", "@indirect"] }
+    ffi: Ffi { symbols: ["execv", "fcntl", "bh_tls_*"] }
     deps: [
         Dep { name: "regex", source: .Blood, caps: [] }
     ]

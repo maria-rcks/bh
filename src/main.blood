@@ -1,11 +1,10 @@
 namespace bh
 
 pub fn main() -> u8 needs { std.sys.Host } {
-    // Calling a library that was opened at run time is what needs `Unsafe`.
-    provide { std.Unsafe } { provide { Exec, openssl.Native } { answer() } }
+    provide { Exec, tls.Native } { answer() }
 }
 
-fn answer() -> u8 needs { std.sys.Host, Exec, openssl.Native } {
+fn answer() -> u8 needs { std.sys.Host, Exec, tls.Native } {
     let words = std.os.args()
     let ran = try {
         let done = run(words)?
@@ -94,6 +93,12 @@ fn run(words: [str]) -> Done needs { Wire, Outside, Exec } fails { Original, Bro
         return Done { out }
     }
     if words.len() < 2 { fail Original {} }
+    // Ours alone: gh has no such flag.
+    if words.len() == 2 && words[0] == "--version" && words[1] == "--built-with" {
+        let out = std.bytes.Bytes.new()
+        out.push_str("${tls.version()}\n")
+        return Done { out }
+    }
     let mine = words[0] == "api" || (words[0] == "pr" && listed(["view", "list", "ls", "diff", "checks"], words[1])) || (words[0] == "issue" && words[1] == "view")
     if !mine { fail Original {} }
     let s = read_setup()?

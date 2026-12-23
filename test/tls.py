@@ -1,4 +1,4 @@
-"""Certificates, broken connections and the library itself: `alone.sh python3 tls.py OURS GH MARK`.
+"""Certificates, broken connections and where the trusted roots lie: `alone.sh python3 tls.py OURS GH MARK`.
 
 Points api.github.com at itself and trusts a test authority, in the private copies that alone.sh made.
 Each case says whether we may answer. When we may not, the original has to get the call and the token
@@ -8,7 +8,7 @@ import warnings; warnings.simplefilter("ignore")
 import os, shutil, socket, ssl, subprocess, sys, tempfile, threading, time
 
 assert os.environ.get("ALONE"), "run it under alone.sh"
-HERE = os.path.dirname(os.path.abspath(sys.argv[0])); ours, gh, mark = map(os.path.abspath, sys.argv[1:4]); d = tempfile.mkdtemp(prefix="gh-tls-"); os.chdir(d); os.chmod(d, 0o755)
+ours, gh, mark = map(os.path.abspath, sys.argv[1:4]); d = tempfile.mkdtemp(prefix="gh-tls-"); os.chdir(d); os.chmod(d, 0o755)
 HOST = "api.github.com"; CERTS = "/etc/ssl/certs"; BUNDLE = CERTS + "/ca-certificates.crt"
 
 
@@ -19,10 +19,10 @@ def authority(name, *extra, ca="CA:TRUE", key="rsa:2048"):
     ssl_tool("req", "-x509", "-newkey", key, "-nodes", "-keyout", name + ".key", "-out", name + ".pem", "-days", "30", "-subj", "/CN=" + name, "-addext", "basicConstraints=critical," + ca, "-addext", "keyUsage=critical,keyCertSign", *extra)
 
 
-def leaf(name, san="DNS:" + HOST, cn=HOST, by="ca", when=("-days", "20"), usage="serverAuth", key=("ec", "-pkeyopt", "ec_paramgen_curve:P-256"), hash="-sha256", is_ca="CA:FALSE", more="", chain=()):
+def leaf(name, san="DNS:" + HOST, cn=HOST, by="ca", when=("-days", "20"), usage="serverAuth", key=("ec", "-pkeyopt", "ec_paramgen_curve:P-256"), hash="-sha256", is_ca="CA:FALSE", more="", chain=(), sign=()):
     ssl_tool("req", "-newkey", *key, "-nodes", "-keyout", name + ".key", "-out", name + ".csr", "-subj", "/CN=" + cn)
     open(name + ".ext", "w").write(("subjectAltName=%s\n" % san if san else "") + "keyUsage=critical,digitalSignature%s\nextendedKeyUsage=%s\nbasicConstraints=critical,%s\n%s" % (",keyCertSign" if is_ca != "CA:FALSE" else "", usage, is_ca, more))
-    if when[0] == "-days": ssl_tool("x509", "-req", "-in", name + ".csr", "-CA", by + ".pem", "-CAkey", by + ".key", "-CAcreateserial", "-out", name + ".pem", "-extfile", name + ".ext", hash, *when)
+    if when[0] == "-days": ssl_tool("x509", "-req", "-in", name + ".csr", "-CA", by + ".pem", "-CAkey", by + ".key", "-CAcreateserial", "-out", name + ".pem", "-extfile", name + ".ext", hash, *sign, *when)
     else:
         # `openssl x509` can't set a start date everywhere, `openssl ca` can.
         open("ca.cnf", "w").write("[ca]\ndefault_ca=x\n[x]\nnew_certs_dir=.\ndatabase=index\nserial=ser\ndefault_md=sha256\npolicy=p\nunique_subject=no\n[p]\nCN=supplied\n"); open("index", "w"); open("ser", "w").write("77\n")
@@ -33,17 +33,19 @@ def leaf(name, san="DNS:" + HOST, cn=HOST, by="ca", when=("-days", "20"), usage=
 authority("ca"); authority("other"); authority("tight", "-addext", "nameConstraints=critical,permitted;DNS:example.com")
 leaf("good"); leaf("goodrsa", key=("rsa:2048",)); leaf("wild", san="DNS:*.github.com"); leaf("name", san="DNS:example.com", cn="example.com"); leaf("cnonly", san=None); leaf("toowide", san="DNS:*.com"); leaf("ip", san="IP:127.0.0.1")
 leaf("expired", when=("20200101000000Z", "20210101000000Z")); leaf("early", when=("20400101000000Z", "20410101000000Z")); leaf("client", usage="clientAuth"); leaf("unknown", by="other"); leaf("outside", by="tight")
-leaf("sha1", hash="-sha1"); leaf("small", key=("rsa:1024",))
+PSS = ("-sigopt", "rsa_padding_mode:pss", "-sigopt", "rsa_pss_saltlen:-1"); leaf("sha1", hash="-sha1"); leaf("small", key=("rsa:1024",)); leaf("pss", sign=PSS); leaf("psssha1", hash="-sha1", sign=PSS); leaf("p384", key=("ec", "-pkeyopt", "ec_paramgen_curve:P-384"), hash="-sha384"); leaf("part", san="DNS:ap*.github.com"); leaf("early1", san="DNS:api.github.com.example.com")
+leaf("weakmid", is_ca="CA:TRUE", san=None, cn="weakmid", hash="-sha1"); leaf("viaweak", by="weakmid", chain=("weakmid",)); leaf("smallmid", is_ca="CA:TRUE", san=None, cn="smallmid", key=("rsa:1024",)); leaf("viasmall", by="smallmid", chain=("smallmid",))
 leaf("mid", is_ca="CA:TRUE", san=None, cn="mid"); leaf("viamid", by="mid", chain=("mid",)); leaf("nomid", by="mid"); leaf("underleaf", by="good", chain=("good",))
 ssl_tool("req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:P-256", "-nodes", "-keyout", "self.key", "-out", "self.pem", "-days", "20", "-subj", "/CN=" + HOST, "-addext", "subjectAltName=DNS:" + HOST)
 OK = b'HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 8\r\n\r\n{"ok":1}'; OPEN = b'HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nConnection: close\r\n\r\n{"ok":1}'
 A = "answered"; H = "handed over"
 # name, certificate, what we should do, server settings
-CASES = [("good", "good", A, {}), ("good, RSA key", "goodrsa", A, {}), ("wildcard for the name", "wild", A, {}), ("through an intermediate", "viamid", A, {}), ("TLS 1.2", "good", A, {"max": ssl.TLSVersion.TLSv1_2}), ("TLS 1.2, RSA key", "goodrsa", A, {"max": ssl.TLSVersion.TLSv1_2}),
+CASES = [("good", "good", A, {}), ("good, RSA key", "goodrsa", A, {}), ("wildcard for the name", "wild", A, {}), ("through an intermediate", "viamid", A, {}), ("signed by PSS", "pss", A, {}), ("P-384 and SHA-384", "p384", A, {}), ("TLS 1.2", "good", A, {"max": ssl.TLSVersion.TLSv1_2}), ("TLS 1.2, RSA key", "goodrsa", A, {"max": ssl.TLSVersion.TLSv1_2}),
          ("TLS 1.2 without a fresh key", "goodrsa", H, {"max": ssl.TLSVersion.TLSv1_2, "ciphers": "AES128-GCM-SHA256"}), ("TLS 1.1", "goodrsa", H, {"min": ssl.TLSVersion.TLSv1, "max": ssl.TLSVersion.TLSv1_1}),
          ("another name", "name", H, {}), ("name only in CN", "cnonly", H, {}), ("wildcard too wide", "toowide", H, {}), ("only an address", "ip", H, {}), ("expired", "expired", H, {}), ("not valid yet", "early", H, {}), ("for clients only", "client", H, {}), ("unknown authority", "unknown", H, {}), ("outside name limits", "outside", H, {}),
-         ("signed with SHA-1", "sha1", H, {}), ("RSA 1024", "small", H, {}), ("intermediate missing", "nomid", H, {}), ("signed by a leaf", "underleaf", H, {}), ("self-signed", "self", H, {}),
+         ("signed with SHA-1", "sha1", H, {}), ("RSA 1024", "small", H, {}), ("signed with SHA-1 by PSS", "psssha1", H, {}), ("intermediate by SHA-1", "viaweak", H, {}), ("intermediate of RSA 1024", "viasmall", H, {}), ("wildcard for part of a name", "part", H, {}), ("our name inside a longer one", "early1", H, {}), ("intermediate missing", "nomid", H, {}), ("signed by a leaf", "underleaf", H, {}), ("self-signed", "self", H, {}),
          ("reply in small pieces", "good", A, {"drip": 1}), ("no length, proper close", "good", A, {"send": OPEN, "bye": 1}), ("no length, cut", "good", H, {"send": OPEN, "sent": 1}), ("cut inside the reply", "good", H, {"send": OK[:-3], "sent": 1}), ("no reply", "good", H, {"send": b"", "sent": 1}), ("cut in the handshake", "good", H, {"dead": 1}), ("not TLS at all", "good", H, {"plain": 1})]
+ROOTS = [("roots only in a bundle", "bundle", A), ("a bundle without ours", "without", H), ("no roots at all", "none", H), ("a broken bundle", "junk", H)]
 got = {}
 
 
@@ -77,16 +79,11 @@ def judge(p): return H if p.returncode == 77 else A if (p.returncode, p.stdout, 
 
 
 os.makedirs("conf"); open("conf/config.yml", "w").write("version: 1\n"); open("conf/hosts.yml", "w").write("github.com:\n    oauth_token: gho_madeup\n    user: ada\n"); shutil.copy(mark, "mark")
-NAMES = [l.split('"')[1] for l in open(HERE + "/../src/openssl.blood") if l.startswith('    c"')]
 
 
-def fake_library(name, number, drop=()):
-    os.makedirs(name, exist_ok=True); open(name + "/l.c", "w").write("".join("long %s(){return 0;}\n" % n for n in NAMES if n not in ("OpenSSL_version_num", "OpenSSL_version") and n not in drop) + 'unsigned long OpenSSL_version_num(){return %s;}\nconst char*OpenSSL_version(int k){return "x";}\n' % number)
-    subprocess.run(["clang", "-shared", "-fPIC", "-w", "-o", name + "/libssl.so.3", name + "/l.c"], check=True); return {"env": {"LD_LIBRARY_PATH": d + "/" + name}}
+def roots(name): return {"before": ["unshare", "-m", "sh", "-c", 'mount --bind %s/%s %s && exec "$@"' % (d, name, CERTS), "sh"]}
 
 
-LIB = "/usr/lib/x86_64-linux-gnu/libssl.so.3"; open("empty", "w")
-NOLIB = [("library missing", {"before": ["unshare", "-m", "sh", "-c", 'mount --bind %s/empty %s && exec "$@"' % (d, os.path.realpath(LIB)), "sh"]}), ("library lacks a function", fake_library("lack", "0x30000000L", ("SSL_CTX_load_verify_dir",))), ("library is a 1.1", fake_library("old", "0x10101000L")), ("library is a 4", fake_library("new", "0x40000000L"))]
 hosts, bundle = open("/etc/hosts").read(), open(BUNDLE).read(); links = []; bad = 0
 try:
     open("/etc/hosts", "a").write("127.0.0.1 %s\n" % HOST); open(BUNDLE, "a").write(open("ca.pem").read() + open("tight.pem").read())
@@ -97,10 +94,12 @@ try:
         ok = mine == want and (want == A or not leak or o.get("sent")) and not (want == A and theirs == "refuses") and not (want == A and info.get("shake", (0, 0))[1] != "http/1.1"); bad += not ok
         print("%-28s %-12s token sent: %-3s gh %-8s %-9s %s" % (name, mine, "yes" if leak else "no", theirs, info.get("shake", ("",))[0] or "", "ok" if ok else "WRONG " + info.get("why", "")))
     t = time.time(); p, leak, _ = call(ours, "good", {"mute": 1}); t = time.time() - t; ok = judge(p) == H and not leak and 9 < t < 11.5; bad += not ok; print("%-28s %-12s token sent: %-3s after %.1f s %s" % ("a server that says nothing", judge(p), "yes" if leak else "no", t, "ok" if ok else "WRONG"))
-    for name, more in NOLIB:
-        p, leak, _ = call(ours, "good", {}, **more); ok = judge(p) == H and not leak; bad += not ok; print("%-28s %-12s token sent: %-3s %s" % (name, judge(p), "yes" if leak else "no", "ok" if ok else "WRONG"))
+    for n in ("bundle", "without", "none", "junk"): os.makedirs(n)
+    shutil.copy(BUNDLE, "bundle"); open("without/ca-certificates.crt", "w").write(bundle); open("junk/ca-certificates.crt", "w").write("-----BEGIN CERTIFICATE-----\nAAAA\n-----END CERTIFICATE-----\n")
+    for name, dir, want in ROOTS:
+        p, leak, _ = call(ours, "good", {}, **roots(dir)); ok = judge(p) == want and leak == (want == A); bad += not ok; print("%-28s %-12s token sent: %-3s %s" % (name, judge(p), "yes" if leak else "no", "ok" if ok else "WRONG"))
 finally:
     open("/etc/hosts", "w").write(hosts); open(BUNDLE, "w").write(bundle)
     for l in links: os.unlink(l)
     os.chdir("/"); shutil.rmtree(d)
-print("%d cases, %d wrong" % (len(CASES) + 1 + len(NOLIB), bad)); sys.exit(bad > 0)
+print("%d cases, %d wrong" % (len(CASES) + 1 + len(ROOTS), bad)); sys.exit(bad > 0)
