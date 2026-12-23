@@ -132,7 +132,11 @@ fn play(r: Reel) -> str needs { std.sys.Stdio, Ground } fails { std.sys.IoError 
         p.stopped = false
         p.bad = 0
         let packed = false
-        if s.text is .Some(t) { p.feed_all(t.view_of())? } else {
+        if s.text is .Some(t) {
+            // Its end comes with the last bytes too.
+            packed = true
+            p.feed_all(t.view_of())?
+        } else {
             let k = s.entry ?? continue
             packed = r.files[k].how == 8
             let kept = try r.held.get(k)

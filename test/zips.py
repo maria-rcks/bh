@@ -15,7 +15,7 @@ def is_(what, ok, *seen):
 
 
 def step(n, name=None, end="success"): return {"name": name or "step %d" % n, "status": "completed", "conclusion": end, "number": n, "started_at": T, "completed_at": T}
-def job(run, i=0, name="build", steps=(), end="success"): return {"id": run * 1000 + i, "run_id": run, "status": "completed", "conclusion": end, "name": name, "steps": list(steps), "started_at": T, "completed_at": T, "html_url": "https://github.com/o/r"}
+def job(run, i=0, name="build", steps=(), end="success"): return {"id": run * 1000 + i, "run_id": run, "status": "completed", "conclusion": end, "name": name, "steps": list(steps), "started_at": T, "completed_at": T, "html_url": "https://github.com/o/r", "labels": ["ubuntu-latest"]}
 def zipped(files, how=zipfile.ZIP_DEFLATED, comment=b""):
     o = io.BytesIO()
     with zipfile.ZipFile(o, "w", how) as z:
@@ -43,8 +43,8 @@ class Net:
                 x = stage[int(w[1])]; kind = "application/zip"; body = x["zip"] if w[2] == "run" else x["alone"].get(int(w[3]), b"")
                 if w[2] != "run" and int(w[3]) not in x["alone"]: code = 404
                 if w[0] == "blob" and x.get("back"): code, body, more = 302, b"", "Location: https://api.github.com/back/%s\r\n" % "/".join(w[1:])
-            elif w[4] == "runs" and len(w) == 6: body = json.dumps({"id": int(w[5]), "name": "ci", "status": "completed", "conclusion": "failure", "workflow_id": 1, "created_at": T, "updated_at": T, "run_started_at": T, "head_branch": "main", "jobs_url": "https://api.github.com/repos/o/r/actions/runs/%s/jobs" % w[5]}).encode()
-            elif w[4] == "workflows": body = b'{"id":1,"name":"CI"}'
+            elif w[4] == "runs" and len(w) == 6: body = json.dumps({"id": int(w[5]), "name": "ci", "status": "completed", "conclusion": "failure", "workflow_id": 1, "created_at": T, "updated_at": T, "run_started_at": T, "head_branch": "main", "head_commit": {"id": "%040x" % 7, "message": "x"}, "jobs_url": "https://api.github.com/repos/o/r/actions/runs/%s/jobs" % w[5]}).encode()
+            elif w[4] == "workflows": body = b'{"id":1,"name":"CI","created_at":"2020-01-10T23:10:37.000Z"}'
             elif w[-1] == "jobs": js = stage[int(w[5])]["jobs"]; body = json.dumps({"total_count": len(js), "jobs": js}).encode()
             elif w[-1] == "logs": n = int(w[5]); code, body, more = 302, b"", "Location: https://logs.blob.test/blob/%s\r\n" % ("%d/run" % n if w[4] == "runs" else "%d/job/%d" % (n // 1000, n))
             c.sendall(("HTTP/1.1 %d X\r\nContent-Type: %s\r\n%sContent-Length: %d\r\n\r\n" % (code, kind, more, len(body))).encode()); c.sendall(body)
@@ -112,12 +112,18 @@ beside("25 jobs that aren't in the file", put(many(25), files=[], alone={i: b"al
 beside("one of them is gone", put(many(4), files=[("0_job 0.txt", L)], alone={1: b"one\n", 3: b"three\n"}))
 n = put(lambda n: [job(n), job(n, 1, "alone")], files=[("0_build.txt", L)], alone={1: b"by itself\n"}, back=True); ask(ours, n, folder()); is_("sent back to GitHub by the other host: without the token", not leaks, leaks)
 
+# Where a piece of 64 KB ends, and the longest line that an older gh reads.
+P = 65536
+for how, kind in ((zipfile.ZIP_STORED, "plain"), (zipfile.ZIP_DEFLATED, "packed")):
+    for what, text in (("a line end cut in two", b"a" * (2 * P - 1) + b"\r\nnext\n"), ("a character cut in two", b"a" * (2 * P - 1) + "\u009b".encode() + b"a" * P + b"\n"), ("a line of 64 KB", b"a" * P + b"\nnext\n"), ("one byte less", b"a" * (P - 1) + b"\nnext\n"), ("a last line of 64 KB", b"a" * P), ("one byte less, the last", b"a" * (P - 1))): beside("%s, %s" % (what, kind), put(lambda n: [job(n)], zip=zipped([("0_build.txt", text)], how)))
+for k in (4094, 4095, 4096): beside("by itself, %d bytes after one that isn't text" % k, put(lambda n: [job(n)], files=[], alone={0: b"x" * 100 + b"\xff" + b"y" * k}))
+
 # Large ones. The ceiling is on addresses, so it counts more than what is used.
 def large(what, n, size):
     c = folder(); null = open("/dev/null", "wb"); q = subprocess.Popen(["wc", "-c"], stdin=subprocess.PIPE, stdout=subprocess.PIPE); ask_ = ask(ours, n, c, ceiling=128 * MB, become=False, out=q.stdin); q.stdin.close(); k = int(q.stdout.read()); is_("under 128 MB: " + what, ask_[0][0] == 0 and k == size, ask_, k, size)
 feed = zipped([("0_build.txt", b"\n" * (64 * MB))]); large("64 MB of empty lines", put(lambda n: [job(n)], zip=feed), 64 * MB * (len("build\tUNKNOWN STEP\t") + 1)); line = b"2026-01-02T03:04:05.1234567Z an ordinary line of a log, about as long as they are\n"
 large("100 jobs of one name", put(lambda n: [job(n, i) for i in range(100)], files=[("0_build.txt", line * 100000)]), 100 * 100000 * (len(line) + 19)); large("40 jobs of 8 MB", put(many(40), files=[("%d_job %d.txt" % (i, i), line * 100000) for i in range(40)]), sum(100000 * (len(line) + len("job %d\tUNKNOWN STEP\t" % i)) for i in range(40)))
-large("one line of 200 MB", put(lambda n: [job(n)], files=[("0_build.txt", b"a" * (200 * MB))]), 200 * MB + 20 if "2.108" in gh else 0); large("300 names for one file", put(lambda n: [job(n)], zip=same_bytes()), MB * 20)
+large("200 jobs of 3 MB", put(many(200), files=[("%d_job %d.txt" % (i, i), line * 38000) for i in range(200)]), sum(38000 * (len(line) + len("job %d\tUNKNOWN STEP\t" % i)) for i in range(200))); large("one line of 200 MB", put(lambda n: [job(n)], files=[("0_build.txt", b"a" * (200 * MB))]), 200 * MB + 20 if "2.108" in gh else 0); large("300 names for one file", put(lambda n: [job(n)], zip=same_bytes()), MB * 20)
 
 x = ask(ours, put(many(2), files=[], alone={0: line * 170000, 1: b"x\n"}), folder(), ceiling=20 * MB, become=False); is_("no memory left: a sentence, and nothing else", x == ((1, b"", b"gh: out of memory\n"), False), x)
 # What lies in the cache in the file's place.
