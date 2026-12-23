@@ -6,9 +6,13 @@ Rules: one change at a time, old and new measured in turn by `bench/run.sh --mor
 
 ## Kept
 
+- A whole reply is printed from where it was read. 1,000 pull requests (12 MB): 19.2 to 15.7 ms, 34.8 to 23.4 MB.
+
 ## Tried and undone
 
 ## Limits
+
+- Pages come one after another. Asking for the next one before the last is through would cost a request that gh doesn't make whenever a filter fails in between, and several at once is against what GitHub asks for.
 
 - Three round trips: connect, TLS 1.3, the request. GitHub refuses TCP Fast Open and TLS early data, and a resumed session saves no round trip.
 - A connection that a background process keeps open would save two of them, but holds the token in memory between calls.

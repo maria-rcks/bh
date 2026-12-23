@@ -235,7 +235,8 @@ fn show_reply(move r: Reply, graph: bool, program: E, newer: bool, filtered: boo
             }
             if !last && to > from && d[to - 1] == ']' { to -= 1 }
         }
-        done.out.push_bytes(body.view_range(from, to))
+        // One whole reply is printed from where it is; a large one would double the memory.
+        if from == 0 && to == body.len() && done.out.len() == 0 { done.out = std.mem.take(mut body) } else { done.out.push_bytes(body.view_range(from, to)) }
     }
     if cut {
         done.err.push("invalid UTF-8 string\n")
