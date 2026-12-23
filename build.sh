@@ -10,7 +10,9 @@ linux)
   # The C library and the TLS library are built from pinned sources, once, into work/.
   a=$(uname -m); c=${MUSL_DIR:-work/musl}; t=${TLS_DIR:-work/tls}
   (static/musl.sh "$c" && MUSL_INCLUDE=$(realpath "$c/include") tls/build.sh "$t") & tls=$!
-  w=$(mktemp -d); trap 'rm -rf "$w"' EXIT; blood build bh.main --emit ir -o "$w/ir"; mkdir "$w/o"
+  w=$(mktemp -d); trap 'rm -rf "$w"' EXIT; mkdir "$w/o"
+  # From a copy without Blood's cache: what an earlier build left there changes how the code is cut up.
+  cp -r src package.blood package.lock "$w/"; (cd "$w" && blood build bh.main --emit ir -o "$w/ir" > /dev/null)
   # Blood's crash reporter costs seven system calls at every start. Without it a crash ends the program with
   # its signal, as in any C program. Its block cache reads the environment and maps 2 MB before the first
   # allocation; the edit leaves the state that BLOOD_RT_NOCACHE=1 would.

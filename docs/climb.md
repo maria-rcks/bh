@@ -24,6 +24,7 @@ Rules: one change at a time, old and new measured in turn by `bench/run.sh --mor
 
 ## Tried and undone
 
+- blibc in place of musl: 1.45 against 1.46 ms, level, and the file is 0.1 MB larger.
 - OpenSSL without its error texts and name tables: OpenSSL 3 refuses to start with those options.
 - OpenSSL opened on a thread of its own beside the name lookup: 9.3 against 8.2 ms, and a third more processor time.
 - With OpenSSL, before AWS-LC: one piece by link-time optimisation, without the crash reporter and with or without the block cache: a call handed over costs 1.1 ms in every build, and no other row moved. What takes the time is the dynamic C library, which bh needs to look up names and to open OpenSSL.

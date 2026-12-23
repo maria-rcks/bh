@@ -3,7 +3,7 @@ Package {
     name: "bh"
     src: "src"
     entry: "bh.main"
-    toolchain: "0.0.19"
+    toolchain: "0.0.20"
     ffi: Ffi { symbols: ["execv", "strchr", "fcntl", "bh_tls_*"] }
     deps: [
         Dep { name: "regex", source: .Blood, caps: [] }

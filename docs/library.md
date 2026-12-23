@@ -16,7 +16,7 @@ A client in C did the same request with each, in one process per request, on the
 
 ## The same file for everybody
 
-Both libraries are fixed by version and checksum, and nothing of the machine that builds gets into the file, neither its folders nor its C library. Two builds in different folders are the same byte for byte. Another version of clang gives another file.
+Both libraries are fixed by version and checksum, and nothing of the machine that builds gets into the file, neither its folders nor its C library. Two builds in different folders are the same byte for byte. Another version of clang or Blood gives another file.
 
 ## What is checked
 
