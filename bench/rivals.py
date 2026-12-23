@@ -34,7 +34,7 @@ def measure(b):
     subprocess.run("git init -q . && git remote add origin https://github.com/o/r.git", shell=True, check=True, cwd=d + "/repo"); os.chdir(d + "/repo")
     env = b.env; E = {"bh": b.mine, "octo": dict(env, GITHUB_TOKEN="gho_madeup"), "cha": dict(env, CHA_TOKEN="gho_madeup"), "gh-rs": dict(env, GH_RS_TEST_TOKEN="gho_madeup")}
     sh = lambda c: ["/bin/bash", "-o", "pipefail", "-c", c]; JAQ = R + "jaq"
-    prog = {"bh": b.BH, "gh": b.GH, "gitar": R + "gitar-measured"}
+    prog = {"bh": b.BH, "gh": b.GH, "gitar, its cache": R + "gitar"}
 
     def go(name, asked, others, facts=(), far=False):
         """`asked` is gh's command line. Of `others`, each prints the same, or all of `facts`."""
@@ -68,7 +68,6 @@ def measure(b):
         "cha": ["pr", "view", str(P), "-R", "github.com/o/r", "--json", "title,state,body"], "gh-rs": ["pr", "view", str(P), "--repo", "o/r", "--json"],
         "gcli": ["-t", "github", "--no-spinner", "pulls", "-o", "o", "-r", "r", "-i", str(P), "op", "status"], "hub": ["pr", "show", "-f", "%t%n%S%n%b", str(P)],
         "octo|jaq": R + "octo pulls get --repo o/r --pull_number %d --raw-output | %s -c '{title,state,body}'" % (P, JAQ), "gitar": ["mr", "get", str(P), "--repo", "github.com/o/r", "--no-cache"], "gitar, its cache": ["mr", "get", str(P), "--repo", "github.com/o/r"]}, [title])
-    prog["gitar, its cache"] = prog["gitar"]
     lst = ("pr list, %d" % b.some, ["pr", "list", "-R", "o/r", "--json", "number,title,author", "--limit", str(b.some)], {
         "cha": ["pr", "list", "-R", "github.com/o/r", "--json", "number,title,user.login", "--limit", str(b.some)], "gh-rs": ["pr", "list", "--repo", "o/r", "--json", "--limit", str(b.some)],
         "gcli": ["-t", "github", "--no-spinner", "pulls", "-o", "o", "-r", "r", "-n", str(b.some)], "hub": ["pr", "list", "-L", str(b.some), "-f", "%I %t %au%n"],
