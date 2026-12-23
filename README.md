@@ -9,7 +9,7 @@ The reading half of the [GitHub CLI](https://github.com/cli/cli), written in [Bl
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/numbers-dark.svg">
-  <img src="docs/numbers-light.svg" alt="View a pull request: bh 2.0 ms, gitar 4.0 ms, gh-rs 5.9 ms, gcli 19 ms, cha 19 ms, hub 28 ms, gh 40 ms, octo 75 ms. Read one repository: bh 1.8 ms, curl 19 ms, hub 26 ms, xh 27 ms, gh-rs 28 ms, restish 28 ms, gh 35 ms. Filter 1,000 pull requests: bh 20 ms, curl 114 ms, hub 118 ms, xh 134 ms, gh 252 ms, gh-rs 258 ms, restish 454 ms. Read a diff: bh 2.7 ms, curl 20 ms, gh-rs 27 ms, gh 41 ms, cha 57 ms. Pass a call on to gh: bh 22 ms, gh 22 ms." width="760">
+  <img src="docs/numbers-light.svg" alt="View a pull request: bh 1.8 ms, gitar 3.5 ms, gh-rs 5.0 ms, gcli 17 ms, cha 18 ms, hub 26 ms, gh 35 ms, octo 65 ms. Read one repository: bh 1.9 ms, curl 19 ms, hub 26 ms, gh-rs 27 ms, xh 27 ms, restish 28 ms, gh 37 ms. Filter 1,000 pull requests: bh 19 ms, curl 96 ms, hub 105 ms, xh 122 ms, gh 240 ms, gh-rs 251 ms, restish 441 ms. Read a diff: bh 2.0 ms, curl 19 ms, gh-rs 25 ms, gh 36 ms, cha 52 ms. Pass a call on to gh: gh 23 ms, bh 24 ms." width="760">
 </picture>
 
 Fastest in 31 of 44 tests, tied in 11, behind in 2. The two behind are calls that bh only passes on to gh. GitHub itself adds 300 to 450 ms to each request, whoever asks.
