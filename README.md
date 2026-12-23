@@ -9,7 +9,7 @@ The reading half of the [GitHub CLI](https://github.com/cli/cli), written in [Bl
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/numbers-dark.svg">
-  <img src="docs/numbers-light.svg" alt="View a pull request: gitar 4.0 ms, bh 5.4 ms, gh-rs 6.7 ms, gcli 19.9 ms, cha 20 ms, hub 30 ms, gh 39 ms, octo 79 ms. Read one repository: bh 5.4 ms, curl 24 ms, gh-rs 29 ms, xh 30 ms, hub 32 ms, restish 33 ms, gh 45 ms. Filter 1,000 pull requests: bh 22 ms, curl 116 ms, hub 118 ms, xh 142 ms, gh 262 ms, gh-rs 263 ms, restish 468 ms. Read a diff: bh 5.1 ms, curl 20 ms, gh-rs 28 ms, gh 42 ms, cha 56 ms." width="760">
+  <img src="docs/numbers-light.svg" alt="View a pull request: gitar 4.0 ms, bh 5.4 ms, gh-rs 6.7 ms, gcli 19.9 ms, cha 20 ms, hub 30 ms, gh 39 ms, octo 79 ms. Read one repository: bh 5.4 ms, curl 24 ms, gh-rs 29 ms, xh 30 ms, hub 32 ms, restish 33 ms, gh 45 ms. Filter 1,000 pull requests: bh 22 ms, curl 116 ms, hub 118 ms, xh 142 ms, gh 262 ms, gh-rs 263 ms, restish 468 ms. Read a diff: bh 5.1 ms, curl 20 ms, gh-rs 27 ms, gh 42 ms, cha 56 ms." width="760">
 </picture>
 
 Fastest in 28 of 44 tests, tied in 12, behind in 4. `gitar` views a nearby pull request sooner, but prints less of it. GitHub itself adds 300 to 450 ms to each request, whoever asks.
