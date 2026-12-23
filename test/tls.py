@@ -15,8 +15,18 @@ HOST = "api.github.com"; CERTS = "/etc/ssl/certs"; BUNDLE = CERTS + "/ca-certifi
 def ssl_tool(*a): p = subprocess.run(["openssl"] + list(a), capture_output=True, text=True); assert p.returncode == 0, (a, p.stderr); return p.stdout
 
 
-def authority(name, *extra, ca="CA:TRUE", key="rsa:2048"):
-    ssl_tool("req", "-x509", "-newkey", key, "-nodes", "-keyout", name + ".key", "-out", name + ".pem", "-days", "30", "-subj", "/CN=" + name, "-addext", "basicConstraints=critical," + ca, "-addext", "keyUsage=critical,keyCertSign", *extra)
+def authority(name, *extra, ca="CA:TRUE", key="rsa:2048", usage="keyCertSign", days=None, bare=False):
+    ext = [] if bare else ["-addext", "basicConstraints=critical," + ca, "-addext", "keyUsage=critical," + usage]
+    if not days and not bare: return ssl_tool("req", "-x509", "-newkey", key, "-nodes", "-keyout", name + ".key", "-out", name + ".pem", "-days", "30", "-subj", "/CN=" + name, *ext, *extra)
+    ssl_tool("req", "-newkey", key, "-nodes", "-keyout", name + ".key", "-out", name + ".csr", "-subj", "/CN=" + name)
+    if bare: return ssl_tool("x509", "-req", "-in", name + ".csr", "-signkey", name + ".key", "-out", name + ".pem", "-days", "30")
+    open(name + ".ext", "w").write("basicConstraints=critical,%s\nkeyUsage=critical,%s\n" % (ca, usage)); signing_folder()
+    ssl_tool("ca", "-batch", "-selfsign", "-config", "ca.cnf", "-keyfile", name + ".key", "-in", name + ".csr", "-out", name + ".pem", "-extfile", name + ".ext", "-notext", "-startdate", days[0], "-enddate", days[1])
+
+
+def signing_folder():
+    # `openssl x509` can't set a start date everywhere, `openssl ca` can.
+    open("ca.cnf", "w").write("[ca]\ndefault_ca=x\n[x]\nnew_certs_dir=.\ndatabase=index\nserial=ser\ndefault_md=sha256\npolicy=p\nunique_subject=no\n[p]\nCN=supplied\n"); open("index", "w"); open("ser", "w").write("77\n")
 
 
 def leaf(name, san="DNS:" + HOST, cn=HOST, by="ca", when=("-days", "20"), usage="serverAuth", key=("ec", "-pkeyopt", "ec_paramgen_curve:P-256"), hash="-sha256", is_ca="CA:FALSE", more="", chain=(), sign=()):
@@ -24,18 +34,25 @@ def leaf(name, san="DNS:" + HOST, cn=HOST, by="ca", when=("-days", "20"), usage=
     open(name + ".ext", "w").write(("subjectAltName=%s\n" % san if san else "") + "keyUsage=critical,digitalSignature%s\nextendedKeyUsage=%s\nbasicConstraints=critical,%s\n%s" % (",keyCertSign" if is_ca != "CA:FALSE" else "", usage, is_ca, more))
     if when[0] == "-days": ssl_tool("x509", "-req", "-in", name + ".csr", "-CA", by + ".pem", "-CAkey", by + ".key", "-CAcreateserial", "-out", name + ".pem", "-extfile", name + ".ext", hash, *sign, *when)
     else:
-        # `openssl x509` can't set a start date everywhere, `openssl ca` can.
-        open("ca.cnf", "w").write("[ca]\ndefault_ca=x\n[x]\nnew_certs_dir=.\ndatabase=index\nserial=ser\ndefault_md=sha256\npolicy=p\nunique_subject=no\n[p]\nCN=supplied\n"); open("index", "w"); open("ser", "w").write("77\n")
+        signing_folder()
         ssl_tool("ca", "-batch", "-config", "ca.cnf", "-cert", by + ".pem", "-keyfile", by + ".key", "-in", name + ".csr", "-out", name + ".pem", "-extfile", name + ".ext", "-notext", "-startdate", when[0], "-enddate", when[1])
     for c in chain: open(name + ".pem", "a").write(open(c + ".pem").read())
 
 
 authority("ca"); authority("other"); authority("tight", "-addext", "nameConstraints=critical,permitted;DNS:example.com")
+authority("flat", ca="CA:TRUE,pathlen:0"); authority("one", ca="CA:TRUE,pathlen:1"); authority("clients", "-addext", "extendedKeyUsage=clientAuth"); authority("odd", "-addext", "1.2.3.4=critical,ASN1:UTF8String:x")
+authority("notca", ca="CA:FALSE"); authority("nosign", usage="digitalSignature"); authority("old", days=("20200101000000Z", "20210101000000Z")); authority("young", days=("20400101000000Z", "20410101000000Z")); authority("weakroot", key="rsa:1024"); authority("sha1root", "-sha1"); authority("plain", bare=True)
+ROOTED = ("ca", "tight", "flat", "one", "clients", "odd", "notca", "nosign", "old", "young", "weakroot", "sha1root", "plain")
 leaf("good"); leaf("goodrsa", key=("rsa:2048",)); leaf("wild", san="DNS:*.github.com"); leaf("name", san="DNS:example.com", cn="example.com"); leaf("cnonly", san=None); leaf("toowide", san="DNS:*.com"); leaf("ip", san="IP:127.0.0.1")
 leaf("expired", when=("20200101000000Z", "20210101000000Z")); leaf("early", when=("20400101000000Z", "20410101000000Z")); leaf("client", usage="clientAuth"); leaf("unknown", by="other"); leaf("outside", by="tight")
 PSS = ("-sigopt", "rsa_padding_mode:pss", "-sigopt", "rsa_pss_saltlen:-1"); leaf("sha1", hash="-sha1"); leaf("small", key=("rsa:1024",)); leaf("pss", sign=PSS); leaf("psssha1", hash="-sha1", sign=PSS); leaf("p384", key=("ec", "-pkeyopt", "ec_paramgen_curve:P-384"), hash="-sha384"); leaf("part", san="DNS:ap*.github.com"); leaf("early1", san="DNS:api.github.com.example.com")
 leaf("weakmid", is_ca="CA:TRUE", san=None, cn="weakmid", hash="-sha1"); leaf("viaweak", by="weakmid", chain=("weakmid",)); leaf("smallmid", is_ca="CA:TRUE", san=None, cn="smallmid", key=("rsa:1024",)); leaf("viasmall", by="smallmid", chain=("smallmid",))
 leaf("mid", is_ca="CA:TRUE", san=None, cn="mid"); leaf("viamid", by="mid", chain=("mid",)); leaf("nomid", by="mid"); leaf("underleaf", by="good", chain=("good",))
+# Limits that the trusted root itself carries.
+leaf("flat0", by="flat"); leaf("flatmid", is_ca="CA:TRUE", san=None, cn="flatmid", by="flat"); leaf("flat1", by="flatmid", chain=("flatmid",))
+leaf("onemid", is_ca="CA:TRUE", san=None, cn="onemid", by="one"); leaf("one1", by="onemid", chain=("onemid",)); leaf("onemid2", is_ca="CA:TRUE", san=None, cn="onemid2", by="onemid"); leaf("one2", by="onemid2", chain=("onemid2", "onemid"))
+for n in ("notca", "nosign", "old", "young", "weakroot", "sha1root", "plain"): leaf("by" + n, by=n)
+leaf("byclients", by="clients"); leaf("byodd", by="odd"); leaf("flatca", is_ca="CA:TRUE,pathlen:0", san=None, cn="flatca"); leaf("flatca2", is_ca="CA:TRUE", san=None, cn="flatca2", by="flatca"); leaf("deep", by="flatca2", chain=("flatca2", "flatca"))
 ssl_tool("req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:P-256", "-nodes", "-keyout", "self.key", "-out", "self.pem", "-days", "20", "-subj", "/CN=" + HOST, "-addext", "subjectAltName=DNS:" + HOST)
 OK = b'HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 8\r\n\r\n{"ok":1}'; OPEN = b'HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nConnection: close\r\n\r\n{"ok":1}'
 A = "answered"; H = "handed over"
@@ -43,7 +60,7 @@ A = "answered"; H = "handed over"
 CASES = [("good", "good", A, {}), ("good, RSA key", "goodrsa", A, {}), ("wildcard for the name", "wild", A, {}), ("through an intermediate", "viamid", A, {}), ("signed by PSS", "pss", A, {}), ("P-384 and SHA-384", "p384", A, {}), ("TLS 1.2", "good", A, {"max": ssl.TLSVersion.TLSv1_2}), ("TLS 1.2, RSA key", "goodrsa", A, {"max": ssl.TLSVersion.TLSv1_2}),
          ("TLS 1.2 without a fresh key", "goodrsa", H, {"max": ssl.TLSVersion.TLSv1_2, "ciphers": "AES128-GCM-SHA256"}), ("TLS 1.1", "goodrsa", H, {"min": ssl.TLSVersion.TLSv1, "max": ssl.TLSVersion.TLSv1_1}),
          ("another name", "name", H, {}), ("name only in CN", "cnonly", H, {}), ("wildcard too wide", "toowide", H, {}), ("only an address", "ip", H, {}), ("expired", "expired", H, {}), ("not valid yet", "early", H, {}), ("for clients only", "client", H, {}), ("unknown authority", "unknown", H, {}), ("outside name limits", "outside", H, {}),
-         ("signed with SHA-1", "sha1", H, {}), ("RSA 1024", "small", H, {}), ("signed with SHA-1 by PSS", "psssha1", H, {}), ("intermediate by SHA-1", "viaweak", H, {}), ("intermediate of RSA 1024", "viasmall", H, {}), ("wildcard for part of a name", "part", H, {}), ("our name inside a longer one", "early1", H, {}), ("intermediate missing", "nomid", H, {}), ("signed by a leaf", "underleaf", H, {}), ("self-signed", "self", H, {}),
+         ("signed with SHA-1", "sha1", H, {}), ("RSA 1024", "small", H, {}), ("signed with SHA-1 by PSS", "psssha1", H, {}), ("intermediate by SHA-1", "viaweak", H, {}), ("intermediate of RSA 1024", "viasmall", H, {}), ("wildcard for part of a name", "part", H, {}), ("our name inside a longer one", "early1", H, {}), ("root allows none between", "flat0", A, {}), ("root allows none, has one", "flat1", H, {}), ("root allows one between", "one1", A, {}), ("root allows one, has two", "one2", H, {}), ("intermediate allows none", "deep", H, {}), ("root for clients only", "byclients", H, {}), ("root with an unknown rule", "byodd", H, {}), ("root that is no authority", "bynotca", H, {}), ("root that may not sign", "bynosign", H, {}), ("root expired", "byold", H, {}), ("root not valid yet", "byyoung", H, {}), ("root of RSA 1024", "byweakroot", H, {}), ("root by SHA-1", "bysha1root", A, {}), ("root of version 1", "byplain", A, {}), ("intermediate missing", "nomid", H, {}), ("signed by a leaf", "underleaf", H, {}), ("self-signed", "self", H, {}),
          ("reply in small pieces", "good", A, {"drip": 1}), ("no length, proper close", "good", A, {"send": OPEN, "bye": 1}), ("no length, cut", "good", H, {"send": OPEN, "sent": 1}), ("cut inside the reply", "good", H, {"send": OK[:-3], "sent": 1}), ("no reply", "good", H, {"send": b"", "sent": 1}), ("cut in the handshake", "good", H, {"dead": 1}), ("not TLS at all", "good", H, {"plain": 1})]
 ROOTS = [("roots only in a bundle", "bundle", A), ("a bundle without ours", "without", H), ("no roots at all", "none", H), ("a broken bundle", "junk", H)]
 got = {}
@@ -86,8 +103,8 @@ def roots(name): return {"before": ["unshare", "-m", "sh", "-c", 'mount --bind %
 
 hosts, bundle = open("/etc/hosts").read(), open(BUNDLE).read(); links = []; bad = 0
 try:
-    open("/etc/hosts", "a").write("127.0.0.1 %s\n" % HOST); open(BUNDLE, "a").write(open("ca.pem").read() + open("tight.pem").read())
-    for c in ("ca", "tight"):
+    open("/etc/hosts", "a").write("127.0.0.1 %s\n" % HOST); open(BUNDLE, "a").write("".join(open(c + ".pem").read() for c in ROOTED))
+    for c in ROOTED:
         l = "%s/%s.0" % (CERTS, ssl_tool("x509", "-hash", "-noout", "-in", c + ".pem").strip()); assert not os.path.exists(l); shutil.copy(c + ".pem", l); os.chmod(l, 0o644); links.append(l)
     for name, cert, want, o in CASES:
         p, leak, info = call(ours, cert, dict(o, both=1)); q, _, _ = call(gh, cert, o); mine = judge(p); theirs = "accepts" if q.returncode == 0 else "refuses"
