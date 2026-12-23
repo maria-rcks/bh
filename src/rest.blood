@@ -1,0 +1,50 @@
+/// Reads of GitHub's REST API by gh's own commands, with gh's words for what goes wrong.
+namespace bh
+
+const PREVIEWS: str = "application/vnd.github.merge-info-preview+json, application/vnd.github.nebula-preview"
+
+/// One GET. The reply is unpacked, whatever its status.
+fn ask_rest(s: Setup, mut l: Line, path: str, accept: str) -> Reply needs { Wire, Exec } fails { Broken } {
+    let r = get(s, mut l, path, [Header { name: "Content-Type", value: "application/json; charset=utf-8" }, Header { name: "Accept", value: accept.clone() }])?
+    open_up(mut r)?
+    r
+}
+
+/// What a reply holds. An error or something that isn't JSON ends the call, with `before` ahead of gh's words.
+fn rest_value(s: Setup, mut r: Reply, before: str) -> J fails { Original } {
+    if r.status < 200 || r.status > 299 { fail Original { said: "$before${http_trouble(s, r, r.at)?}" } }
+    let clean = if r.is_json() { sanitize(std.mem.take(mut r.body)) } else { Clean { text: std.mem.take(mut r.body) } }
+    if clean.cut { fail Original {} }
+    let read: Option<J> = try parse_reply(clean.text)
+    let .Some(v) = read else { fail Original { said: "$before${not_json(clean.text.view_of())?}" } }
+    if !(v is .Obj(_)) { fail Original {} }
+    v
+}
+
+fn rest(s: Setup, mut l: Line, path: str, before: str) -> J needs { Wire, Exec } fails { Original, Broken } {
+    let r = ask_rest(s, mut l, path, PREVIEWS)?
+    rest_value(s, mut r, before)?
+}
+
+/// The path of the page that a reply names as the next one.
+fn next_path(r: Reply) -> Option<str> fails { Original, Broken } {
+    let .Some(url) = next_page(r) else { return .None }
+    let Place { host, target } = read_place(url)?
+    if host != API { fail Original {} }
+    .Some(target)
+}
+
+/// The members of a list, none when it is missing or null.
+fn list_at(v: J, key: str) -> Vec<J> fails { Original } {
+    match at(v, key) {
+        .Arr(xs) => xs.clone()
+        .Null => []
+        _ => fail Original {}
+    }
+}
+
+/// Appends `key=value` to a query that is built in the order of the keys. An empty value is left out.
+fn also(mut q: str, key: str, value: str) {
+    if value == "" { return }
+    q.push("${if q == "" { "?" } else { "&" }}$key=${query_part(value)}")
+}

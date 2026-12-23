@@ -138,12 +138,13 @@ fn clock_seconds(t: str) -> i64 {
     days * 86400 + part(t, 11, 13) * 3600 + part(t, 14, 16) * 60 + part(t, 17, 19)
 }
 
-@derive(Copy) enum By { Newest, Table }
+@derive(Copy) enum By { Newest, Oldest, Table }
 
 /// gh's comparisons. `Table` isn't a consistent order, so the result depends on the algorithm.
 fn check_less(by: By, a: Check, b: Check) -> bool {
     match by {
         .Newest => a.started > b.started
+        .Oldest => a.started < b.started
         .Table => {
             if a.bucket == b.bucket {
                 if a.name == b.name { return a.link < b.link }

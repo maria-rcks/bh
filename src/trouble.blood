@@ -3,7 +3,10 @@
 namespace bh
 
 /// go-gh's text for a reply that isn't a success, and the advice gh prints below it.
-fn http_trouble(s: Setup, r: Reply, path: str) -> str fails { Original } {
+fn http_trouble(s: Setup, r: Reply, path: str) -> str fails { Original } { worded_trouble(s, r, path, "")? }
+
+/// The same with a message of gh's own in place of GitHub's.
+fn worded_trouble(s: Setup, r: Reply, path: str, instead: str) -> str fails { Original } {
     let message: str = r.line.clone()
     if r.is_json() {
         let clean = sanitize(copy_of(r.body.view_of()))
@@ -11,6 +14,7 @@ fn http_trouble(s: Setup, r: Reply, path: str) -> str fails { Original } {
         message = ""
         if (try parse_json(clean.text, false)) is .Ok(v) { message = reply_messages(v)? }
     }
+    if instead != "" { message = instead.clone() }
     let at = "https://$API$path"
     let first = message.clone()
     let rest: str = ""

@@ -51,14 +51,51 @@ def asked(r, n):
     return c
 
 
+RUN = "name displayTitle headBranch headSha createdAt updatedAt startedAt attempt status conclusion event number databaseId workflowDatabaseId workflowName url".split()
+FOUND = "assignees author authorAssociation body closedAt commentsCount createdAt id isLocked isPullRequest labels number repository state title updatedAt url".split()
+
+
+def run(r, x):
+    if r.random() < .45:
+        c = ["run", "view", str(10**10 + r.randrange(300))] + flag_repo(r, x) + ["--json", pick(r, RUN + ["jobs"])]
+        if r.random() < .4: c = c[:-1] + ["status,conclusion,jobs", r.choice(["-q", "--jq"]), r.choice([".status", ".jobs[]|select(.conclusion==\"failure\")|.name", "[.jobs[].steps[]?.name]", ".jobs|length", ".conclusion // .status"])]
+        return c
+    c = ["run", r.choice(["list", "list", "ls"])] + flag_repo(r, x) + ["--json", pick(r, RUN)]
+    if r.random() < .5: c += [r.choice(["-L", "--limit"]), str(r.choice([1, 3, 20, 99, 100, 101, 150, 300]))]
+    if r.random() < .4: c += [r.choice(["-w", "--workflow"]), r.choice(["CI", "ci", "CI 3", "Release", "nothing", "w1.yml", "W2.YAML", "w3.yml", "100", "103", "999", "a, b", "Déploy", "+5", ""])]
+    for f, vs in (("--branch", ["main", "a/b c", ""]), ("--status", ["success", "in_progress", "Success", "odd"]), ("--event", ["push"]), ("--user", ["ada"]), ("--commit", ["abc"]), ("--created", [">=2026-01-01", "2026-01-01..2026-02-01"])):
+        if r.random() < .15: c += [f, r.choice(vs)]
+    if r.random() < .2: c += ["--all"]
+    if r.random() < .3: c += ["--jq", r.choice([".[0].status", "length", ".[]|[.databaseId,.workflowName]|@tsv", "map(.conclusion)"])]
+    return c
+
+
+def search(r):
+    prs = r.random() < .5; c = ["search", "prs" if prs else "issues"] + r.sample(["fix", "a b", "label:bug", "label:help wanted", 'say "x"', "é", "日本 語", "Привет мир", "→ 😀 x", "OR", "back\\slash y", "is:open"], r.randrange(4))
+    if r.random() < .85: c += ["--json", pick(r, FOUND + ["isDraft"] * prs)]
+    if "--json" in c and r.random() < .3: c += ["--jq", r.choice([".[].number", "length", ".[]|\"\\(.repository.nameWithOwner)#\\(.number) \\(.title)\"", "map(.state)|unique"])]
+    for f, vs in (("--repo", ["o1/r-1", "o1/r-1,o2/r-2", "b/c"]), ("--limit", ["1", "5", "30", "100", "120", "300", "1000", "1001", "0"]), ("--state", ["open", "closed", "OPEN"]), ("--label", ["bug", "z,a b", "é"]), ("--owner", ["cli", "x,y"]), ("--author", ["@me", "ada", ""]), ("--assignee", ["ada"]), ("--created", [">2026-01-01"]), ("--updated", ["<2026-01-01"]), ("--sort", ["updated", "reactions-+1", "odd"]), ("--order", ["asc", "desc"]), ("--mentions", ["ada"]), ("--involves", ["ada"]), ("--commenter", ["ada"]), ("--closed", ["2026-01-01"])):
+        if r.random() < .16: c += [f, r.choice(vs)]
+    for f, vs in (("--base", ["main"]), ("--head", ["a b"]), ("--review", ["none", "approved"]), ("--review-requested", ["ada", "o/team"]), ("--reviewed-by", ["ada"]), ("--checks", ["success"]), ("--merged-at", [">2026-01-01"])):
+        if r.random() < (.12 if prs else .01): c += [f, r.choice(vs)]
+    if r.random() < .3: c += ["--merged" if prs else "--include-prs"]
+    if r.random() < .2: c += ["-R", "o2/r-1"]
+    if r.random() < .3: c += ["--"] + r.sample(["fix", "-label:bug", "a b", "--", "-x", "NOT y"], r.randrange(4))
+    return c
+
+
 def one(r, group):
     x, n = repo(r), r.randrange(1, 400)
     if r.random() < .08: n = 900000 + n
-    g = group or r.choice(["pr", "pr", "issue", "list", "checks", "diff", "api", "api", "graph", "graph"])
+    g = group or r.choice(["pr", "pr", "issue", "list", "checks", "diff", "api", "api", "graph", "graph", "run", "run", "search"])
+    if g == "run": return run(r, x)
+    if g == "search": return search(r)
     if g in ("pr", "issue"):
         fields = PULL if g == "pr" else ISSUE
         at = [str(n)] + flag_repo(r, x) if r.random() < .8 else ["https://github.com/%s/%s/%d" % (x, "pull" if g == "pr" or r.random() < .5 else "issues", n)] if r.random() < .8 else ["#%d" % n] + flag_repo(r, x)
         c = [g, "view"] + at
+        if g == "issue" and r.random() < .3: return c + r.choice([["--comments"], ["-c"], ["--comments"], ["--comments", "--json", "number"]])
+        if r.random() < .04: return [g, "view"] + at[1:] + ["--json", pick(r, fields)] + ["--"] + at[:1] + r.choice([[], [], ["--json"]])
         if r.random() < .35:
             j = r.choice(JQ_PULL if g == "pr" else JQ_PULL[:7:1])
             need = [f for f in fields if f in j] or ["number", "state", "author"]
@@ -67,6 +104,13 @@ def one(r, group):
     if g == "list":
         c = ["pr", "list"] + flag_repo(r, x) + ["--json", pick(r, PULL)]
         if r.random() < .3: c = ["pr", "list"] + flag_repo(r, x) + ["--json", "number,title,state,author,isDraft", "--jq", r.choice(JQ_LIST)]
+        if r.random() < .3: c = ["pr", "list"] + flag_repo(r, x)
+        if r.random() < .35:
+            c = ["issue", r.choice(["list", "list", "ls"])] + flag_repo(r, x) + r.choice([[], ["--json", pick(r, ISSUE)], ["--json", pick(r, ISSUE)], ["--json", "number,title,state,author", "--jq", r.choice([q for q in JQ_LIST if "isDraft" not in q])]])
+            if r.random() < .6: c += [r.choice(["-L", "--limit"]), str(r.choice([1, 5, 30, 100, 101, 150, 250]))]
+            for f, vs in (("--state", ["open", "closed", "all", "ALL", "merged"]), ("--search", ["fix in:title", "is:closed foo", "is:pr x", "TYPE:PR", "author:x OR author:y", "closed:>2026-01-01", 'says "x"']), ("--author", ["@me", "ada", "app/bot"]), ("--label", ["bug", "help wanted", "a,b", ""]), ("--assignee", ["ada", "@me"]), ("--mention", ["ada"]), ("--milestone", ["v1"])):
+                if r.random() < .16: c += [f, r.choice(vs)]
+            return c
         if r.random() < .7: c += [r.choice(["-L", "--limit"]), str(r.choice([1, 5, 10, 30, 99, 100, 101, 150, 250]))]
         if r.random() < .6: c += ["--state", r.choice(["open", "closed", "merged", "all", "OPEN"])]
         for f, vs in (("--search", ["fix in:title", "is:merged foo", "author:x OR author:y", "head:a/b", "merged:>2026-01-01", "sha1 sort:updated-desc", 'says "is:open"']), ("--author", ["@me", "ada", "app/bot"]), ("--label", ["bug", "help wanted", "a,b"]), ("--head", ["fix/a"]), ("--base", ["main", "rel 1"]), ("--assignee", ["ada"])):

@@ -57,6 +57,7 @@ fn get(s: Setup, mut l: Line, path: str, extra: [Header]) -> Reply needs { Wire,
         let r = if reuse { l.ask(a)? } else { ask_away(s, a)? }
         if !(r.status == 301 || r.status == 302 || r.status == 303 || r.status == 307 || r.status == 308) {
             r.away = away
+            r.at = at
             return r
         }
         let Place { host: to, target } = read_place(r.header("location") ?? fail Broken { step: 20 })?

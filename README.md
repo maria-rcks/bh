@@ -32,8 +32,9 @@ The result is one static file. [AWS-LC](https://github.com/aws/aws-lc) 5.19.0 do
 
 - `gh api` for reading, also as `-X GET` with fields, with `--jq`, `--paginate`, `--slurp`, `--silent` and `-H "Accept: ..."`
 - `gh api graphql` with documents that only hold queries
-- `gh pr view`, `gh pr list` and `gh issue view` with `--json` and `--jq`
-- `gh pr checks` and `gh pr diff`
+- `gh pr view`, `gh issue view`, `gh run view` and `gh run list` with `--json` and `--jq`
+- `gh pr list`, `gh issue list`, `gh search issues` and `gh search prs`, as text or with `--json`
+- `gh pr checks`, `gh pr diff` and `gh issue view --comments`
 
 All with the repository named by `-R` or a link, when the output is not a terminal, and when the original is gh 2.102.0, 2.103.3 or 2.108.0. Those are the versions it was compared with.
 
@@ -47,7 +48,9 @@ An account may make 5,000 REST requests an hour and spend 5,000 points on GraphQ
 |---|---|---|
 | `pr checks` | 1 point | 2 points |
 | `pr diff` | 1 request | 1 request, 1 point |
-| `api`, `api graphql`, `pr view`, `pr list`, `issue view` | the same as gh | |
+| `search issues`, `search prs` | 1 request | 1 request, 1 point |
+| `run list` without the workflow's name | 1 request | 2 requests or more |
+| the others | the same as gh, or less | |
 
 One exception: `pr diff` for a pull request that doesn't exist costs one request more. The tests count every call and accept no other.
 

@@ -99,7 +99,7 @@ fn run(words: [str]) -> Done needs { Wire, Outside, Exec } fails { Original, Bro
         out.push_str("${tls.version()}\n")
         return Done { out }
     }
-    let mine = words[0] == "api" || (words[0] == "pr" && listed(["view", "list", "ls", "diff", "checks"], words[1])) || (words[0] == "issue" && words[1] == "view")
+    let mine = words[0] == "api" || (words[0] == "run" && listed(["list", "ls", "view"], words[1])) || (words[0] == "search" && listed(["issues", "prs"], words[1])) || (words[0] == "pr" && listed(["view", "list", "ls", "diff", "checks"], words[1])) || (words[0] == "issue" && listed(["view", "list", "ls"], words[1]))
     if !mine { fail Original {} }
     let s = read_setup()?
     if words[0] == "api" { return run_api(words[1..words.len()], s)? }
@@ -111,5 +111,8 @@ fn run(words: [str]) -> Done needs { Wire, Outside, Exec } fails { Original, Bro
         if words[1] == "checks" { return run_checks(rest, s)? }
     }
     if words[0] == "issue" && words[1] == "view" { return run_view(rest, s, true)? }
+    if words[0] == "issue" { return run_issue_list(rest, s)? }
+    if words[0] == "run" { return (if words[1] == "view" { run_run_view(rest, s)? } else { run_run_list(rest, s)? }) }
+    if words[0] == "search" { return run_search(rest, s, words[1] == "prs")? }
     fail Original {}
 }

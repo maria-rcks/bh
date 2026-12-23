@@ -12,6 +12,9 @@ ours, gh, mark = map(os.path.abspath, sys.argv[1:4]); d = tempfile.mkdtemp(prefi
 HOST = "api.github.com"; CERTS = "/etc/ssl/certs"; BUNDLE = CERTS + "/ca-certificates.crt"
 
 
+A = "answered"; H = "handed over"
+
+
 def ssl_tool(*a): p = subprocess.run(["openssl"] + list(a), capture_output=True, text=True); assert p.returncode == 0, (a, p.stderr); return p.stdout
 
 
@@ -29,9 +32,9 @@ def signing_folder():
     open("ca.cnf", "w").write("[ca]\ndefault_ca=x\n[x]\nnew_certs_dir=.\ndatabase=index\nserial=ser\ndefault_md=sha256\npolicy=p\nunique_subject=no\n[p]\nCN=supplied\n"); open("index", "w"); open("ser", "w").write("77\n")
 
 
-def leaf(name, san="DNS:" + HOST, cn=HOST, by="ca", when=("-days", "20"), usage="serverAuth", key=("ec", "-pkeyopt", "ec_paramgen_curve:P-256"), hash="-sha256", is_ca="CA:FALSE", more="", chain=(), sign=()):
+def leaf(name, san="DNS:" + HOST, cn=HOST, by="ca", when=("-days", "20"), usage="serverAuth", key=("ec", "-pkeyopt", "ec_paramgen_curve:P-256"), hash="-sha256", is_ca="CA:FALSE", more="", chain=(), sign=(), signs=None):
     ssl_tool("req", "-newkey", *key, "-nodes", "-keyout", name + ".key", "-out", name + ".csr", "-subj", "/CN=" + cn)
-    open(name + ".ext", "w").write(("subjectAltName=%s\n" % san if san else "") + "keyUsage=critical,digitalSignature%s\nextendedKeyUsage=%s\nbasicConstraints=critical,%s\n%s" % (",keyCertSign" if is_ca != "CA:FALSE" else "", usage, is_ca, more))
+    open(name + ".ext", "w").write(("subjectAltName=%s\n" % san if san else "") + "keyUsage=critical,digitalSignature%s\n%s%s%s" % (",keyCertSign" if (is_ca != "CA:FALSE" if signs is None else signs) else "", "extendedKeyUsage=%s\n" % usage if usage else "", "basicConstraints=critical,%s\n" % is_ca if is_ca else "", more))
     if when[0] == "-days": ssl_tool("x509", "-req", "-in", name + ".csr", "-CA", by + ".pem", "-CAkey", by + ".key", "-CAcreateserial", "-out", name + ".pem", "-extfile", name + ".ext", hash, *sign, *when)
     else:
         signing_folder()
@@ -53,15 +56,18 @@ leaf("flat0", by="flat"); leaf("flatmid", is_ca="CA:TRUE", san=None, cn="flatmid
 leaf("onemid", is_ca="CA:TRUE", san=None, cn="onemid", by="one"); leaf("one1", by="onemid", chain=("onemid",)); leaf("onemid2", is_ca="CA:TRUE", san=None, cn="onemid2", by="onemid"); leaf("one2", by="onemid2", chain=("onemid2", "onemid"))
 for n in ("notca", "nosign", "old", "young", "weakroot", "sha1root", "plain"): leaf("by" + n, by=n)
 leaf("byclients", by="clients"); leaf("byodd", by="odd"); leaf("flatca", is_ca="CA:TRUE,pathlen:0", san=None, cn="flatca"); leaf("flatca2", is_ca="CA:TRUE", san=None, cn="flatca2", by="flatca"); leaf("deep", by="flatca2", chain=("flatca2", "flatca"))
+# The same limits, and others, on an authority in between.
+BETWEEN = [("no authority", dict(is_ca="CA:FALSE", signs=True), H), ("nothing said about that", dict(is_ca=None, signs=True), H), ("may not sign", dict(is_ca="CA:TRUE", signs=False), H), ("for clients only", dict(is_ca="CA:TRUE", usage="clientAuth"), H), ("for no named use", dict(is_ca="CA:TRUE", usage=None), A), ("an unknown rule", dict(is_ca="CA:TRUE", more="1.2.3.4=critical,ASN1:UTF8String:x\n"), H), ("an unknown remark", dict(is_ca="CA:TRUE", more="1.2.3.4=ASN1:UTF8String:x\n"), A), ("other names only", dict(is_ca="CA:TRUE", more="nameConstraints=critical,permitted;DNS:example.com\n"), H), ("not our name", dict(is_ca="CA:TRUE", more="nameConstraints=critical,excluded;DNS:github.com\n"), H), ("our name", dict(is_ca="CA:TRUE", more="nameConstraints=critical,permitted;DNS:github.com\n"), A), ("expired", dict(is_ca="CA:TRUE", when=("20200101000000Z", "20210101000000Z")), H), ("not valid yet", dict(is_ca="CA:TRUE", when=("20400101000000Z", "20410101000000Z")), H)]
+for i, (_, how, _) in enumerate(BETWEEN): leaf("b%d" % i, san=None, cn="b%d" % i, **how); leaf("under%d" % i, by="b%d" % i, chain=("b%d" % i,))
 ssl_tool("req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:P-256", "-nodes", "-keyout", "self.key", "-out", "self.pem", "-days", "20", "-subj", "/CN=" + HOST, "-addext", "subjectAltName=DNS:" + HOST)
 OK = b'HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 8\r\n\r\n{"ok":1}'; OPEN = b'HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nConnection: close\r\n\r\n{"ok":1}'
-A = "answered"; H = "handed over"
 # name, certificate, what we should do, server settings
 CASES = [("good", "good", A, {}), ("good, RSA key", "goodrsa", A, {}), ("wildcard for the name", "wild", A, {}), ("through an intermediate", "viamid", A, {}), ("signed by PSS", "pss", A, {}), ("P-384 and SHA-384", "p384", A, {}), ("TLS 1.2", "good", A, {"max": ssl.TLSVersion.TLSv1_2}), ("TLS 1.2, RSA key", "goodrsa", A, {"max": ssl.TLSVersion.TLSv1_2}),
          ("TLS 1.2 without a fresh key", "goodrsa", H, {"max": ssl.TLSVersion.TLSv1_2, "ciphers": "AES128-GCM-SHA256"}), ("TLS 1.1", "goodrsa", H, {"min": ssl.TLSVersion.TLSv1, "max": ssl.TLSVersion.TLSv1_1}),
          ("another name", "name", H, {}), ("name only in CN", "cnonly", H, {}), ("wildcard too wide", "toowide", H, {}), ("only an address", "ip", H, {}), ("expired", "expired", H, {}), ("not valid yet", "early", H, {}), ("for clients only", "client", H, {}), ("unknown authority", "unknown", H, {}), ("outside name limits", "outside", H, {}),
          ("signed with SHA-1", "sha1", H, {}), ("RSA 1024", "small", H, {}), ("signed with SHA-1 by PSS", "psssha1", H, {}), ("intermediate by SHA-1", "viaweak", H, {}), ("intermediate of RSA 1024", "viasmall", H, {}), ("wildcard for part of a name", "part", H, {}), ("our name inside a longer one", "early1", H, {}), ("root allows none between", "flat0", A, {}), ("root allows none, has one", "flat1", H, {}), ("root allows one between", "one1", A, {}), ("root allows one, has two", "one2", H, {}), ("intermediate allows none", "deep", H, {}), ("root for clients only", "byclients", H, {}), ("root with an unknown rule", "byodd", H, {}), ("root that is no authority", "bynotca", H, {}), ("root that may not sign", "bynosign", H, {}), ("root expired", "byold", H, {}), ("root not valid yet", "byyoung", H, {}), ("root of RSA 1024", "byweakroot", H, {}), ("root by SHA-1", "bysha1root", A, {}), ("root of version 1", "byplain", A, {}), ("intermediate missing", "nomid", H, {}), ("signed by a leaf", "underleaf", H, {}), ("self-signed", "self", H, {}),
          ("reply in small pieces", "good", A, {"drip": 1}), ("no length, proper close", "good", A, {"send": OPEN, "bye": 1}), ("no length, cut", "good", H, {"send": OPEN, "sent": 1}), ("cut inside the reply", "good", H, {"send": OK[:-3], "sent": 1}), ("no reply", "good", H, {"send": b"", "sent": 1}), ("cut in the handshake", "good", H, {"dead": 1}), ("not TLS at all", "good", H, {"plain": 1})]
+CASES[19:19] = [("between: " + name, "under%d" % i, want, {}) for i, (name, _, want) in enumerate(BETWEEN)]
 ROOTS = [("roots only in a bundle", "bundle", A), ("a bundle without ours", "without", H), ("no roots at all", "none", H), ("a broken bundle", "junk", H)]
 got = {}
 

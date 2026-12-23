@@ -20,7 +20,7 @@ Both libraries are fixed by version and checksum, and nothing of the machine tha
 
 ## What is checked
 
-TLS 1.2 or 1.3, a fresh key for each connection, sealed ciphers only. The certificate has to lead to a root that the system trusts, be valid now, and name the host as an alternative name; a common name doesn't count. The limits a root sets for itself count too: how many authorities may follow it, which names, and for what use. No SHA-1 signature below the root and no RSA key under 2,048 bits anywhere in the chain. The token is sent after all of that. `test/tls.py` tries 56 cases, most of them bad ones.
+TLS 1.2 or 1.3, a fresh key for each connection, sealed ciphers only. The certificate has to lead to a root that the system trusts, be valid now, and name the host as an alternative name; a common name doesn't count. The limits that a root or an authority in between carries count: how many authorities may follow it, which names, for what use, until when, and any rule marked critical that nobody knows. No SHA-1 signature below the root and no RSA key under 2,048 bits anywhere in the chain. The token is sent after all of that. `test/tls.py` tries 68 cases, most of them bad ones.
 
 The system's folder of trusted roots is used where its files are named by hash, else its bundle. A certificate that a company adds there works.
 

@@ -4,6 +4,13 @@ namespace bh
 /// Runs a query and returns `data`. An error in the reply ends the call in gh's words. `issues_of` is the
 /// repository when an issue is asked for, since gh has a sentence for one without issues.
 fn graphql(s: Setup, mut l: Line, query: str, vars: Vec<Pair>, issues_of: str) -> J needs { Wire, Exec } fails { Original, Broken } {
+    let r = post_vars(s, mut l, query, vars)?
+    if r.status < 200 || r.status > 299 { fail Original { said: http_trouble(s, r, "/graphql")? } }
+    graphql_data(move r, issues_of)?
+}
+
+/// Sends a query with its variables. The reply is unpacked, whatever its status.
+fn post_vars(s: Setup, mut l: Line, query: str, vars: Vec<Pair>) -> Reply needs { Wire, Exec } fails { Original, Broken } {
     let b = std.bytes.Bytes.new()
     b.push_str("{\"query\":")
     write_text(query, .Plain, mut b)
@@ -16,7 +23,11 @@ fn graphql(s: Setup, mut l: Line, query: str, vars: Vec<Pair>, issues_of: str) -
     headers.push(Header { name: "GraphQL-Features", value: "merge_queue" })
     let r = l.ask(Ask { host: API, path: "/graphql", body: b.to_str() ?? fail Original {}, headers, token: s.token.clone() })?
     open_up(mut r)?
-    if r.status < 200 || r.status > 299 { fail Original { said: http_trouble(s, r, "/graphql")? } }
+    r
+}
+
+/// `data` of a reply that isn't a refusal.
+fn graphql_data(move r: Reply, issues_of: str) -> J fails { Original } {
     if r.status != 200 { fail Original {} }
     // Only JSON goes through gh's cleaning; it reads whatever comes as JSON, though.
     let clean = if r.is_json() { sanitize(std.mem.take(mut r.body)) } else { Clean { text: std.mem.take(mut r.body) } }

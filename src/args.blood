@@ -9,13 +9,21 @@ struct Given { name: str, value: str }
 
 struct Args { flags: Vec<Given> = [], rest: Vec<str> = [] }
 
-/// Reads `words` against `known`. Any other flag, spelling or `--` sends the call to the original.
+/// Reads `words` against `known`. Any other flag or spelling sends the call to the original. After `--` there
+/// are no more flags.
 fn read_args(words: [str], known: [Flag]) -> Args fails { Original } {
     let a = Args {}
     let i: u64 = 0
     while i < words.len() {
         let w: view str = words[i]
         i += 1
+        if w == "--" {
+            while i < words.len() {
+                a.rest.push(words[i].clone())
+                i += 1
+            }
+            break
+        }
         if w.len() < 2 || w.byte(0) != '-' {
             a.rest.push(w.to_owned())
             continue

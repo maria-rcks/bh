@@ -21,6 +21,8 @@ pub struct Reply {
     body: std.bytes.Bytes
     /// Whether another host answered, or a redirect passed through one.
     away: bool = false
+    /// The path it came from in the end, after any redirect.
+    at: str = ""
     /// Whether `body` is still compressed, which only a large one is.
     packed: bool = false
 }

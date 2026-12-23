@@ -1,0 +1,155 @@
+/// `gh issue list`, and the comments of `gh issue view --comments`.
+namespace bh
+
+const ISSUE_LIST_FLAGS: [Flag; 10] = [
+    Flag { name: "repo", short: 'R', kind: .Value },
+    Flag { name: "json", kind: .Value },
+    Flag { name: "jq", short: 'q', kind: .Value },
+    Flag { name: "limit", short: 'L', kind: .Value },
+    Flag { name: "state", short: 's', kind: .Value },
+    Flag { name: "label", short: 'l', kind: .Value },
+    Flag { name: "author", short: 'A', kind: .Value },
+    Flag { name: "assignee", short: 'a', kind: .Value },
+    Flag { name: "mention", kind: .Value },
+    Flag { name: "search", short: 'S', kind: .Value },
+]
+
+fn run_issue_list(words: [str], s: Setup) -> Done needs { Wire, Exec } fails { Original, Broken } {
+    let a = read_args(words, ISSUE_LIST_FLAGS)?
+    if a.rest.len() != 0 { fail Original {} }
+    let known: Vec<str> = [f.clone() for f in SHARED_FIELDS]
+    for f in ISSUE_FIELDS { known.push(f.clone()) }
+    let export = a.has("json")
+    if !export && a.has("jq") { fail Original {} }
+    let fields: Vec<str> = if export { json_fields(a, known)? } else { ["number", "title", "state", "updatedAt", "labels"] }
+    check_filter(a, s)?
+    let repo = repo_flag(a)?
+    let limit = read_number(a.last("limit") ?? "30")?
+    if !export && limit > 1000 { fail Original {} }
+    let state = std.text.ascii_lower_str(a.last("state") ?? "open")
+    if !listed(["open", "closed", "all"], state) { fail Original {} }
+    let search = a.last("search") ?? ""
+    let labels = plain_labels(a)?
+    let people: Vec<(str, str, str)> = [("assignee", "assignee", a.last("assignee") ?? ""), ("author", "createdBy", a.last("author") ?? ""), ("mention", "mentioned", a.last("mention") ?? "")]
+    let wanted = selection(fields, false)
+    let vars: Vec<Pair> = [pair("o", .Str(repo.owner.clone())), pair("r", .Str(repo.name.clone()))]
+    let query: str = ""
+    let by_search = search != "" || labels.len() > 0
+    if by_search {
+        // gh refuses to look for pull requests here.
+        let low = std.text.ascii_lower_str(search.clone())
+        if low.contains("is:p") || low.contains("type:p") { fail Original {} }
+        let st = if state == "open" && names_state(search)? { "" } else { state }
+        let q: str = ""
+        qualifier(mut q, "assignee", people[0].2)?
+        qualifier(mut q, "author", people[1].2)?
+        for t in labels { q.push(t) }
+        qualifier(mut q, "mentions", people[2].2)?
+        q.push(" repo:${repo.owner}/${repo.name}")
+        if st == "open" || st == "closed" { q.push(" state:$st") }
+        q.push(" type:issue")
+        vars.push(pair("q", .Str(if search == "" { q[1..q.len()].clone() } else { "( $search )$q" })))
+        // `last` is what gh says.
+        query = "query($$o:String!,$$r:String!,$$q:String!,$$limit:Int!,$$after:String){repository(owner:$$o,name:$$r){hasIssuesEnabled}search(type:ISSUE_ADVANCED,last:$$limit,after:$$after,query:$$q){nodes{...on Issue{$wanted}}pageInfo{hasNextPage endCursor}}}"
+    } else {
+        let decl: str = ""
+        let by: str = ""
+        for (flag, name, who) in people {
+            if who == "" { continue }
+            // gh looks up who that is.
+            if who == "@me" { fail Original {} }
+            vars.push(pair(flag, .Str(who.clone())))
+            decl.push(",$$$flag:String")
+            by.push("${if by == "" { "" } else { "," }}$name:$$$flag")
+        }
+        let states: str = if state == "open" { "OPEN" } else if state == "closed" { "CLOSED" } else { "OPEN,CLOSED" }
+        query = "query($$o:String!,$$r:String!,$$limit:Int!,$$after:String$decl){repository(owner:$$o,name:$$r){hasIssuesEnabled issues(first:$$limit,after:$$after,orderBy:{field:CREATED_AT,direction:DESC},states:[$states]${if by == "" { "" } else { ",filterBy:{$by}" }}){nodes{$wanted}pageInfo{hasNextPage endCursor}}}}"
+    }
+    let line = open_line(s, API)?
+    defer close_line(move line)
+    let found: Vec<J> = []
+    let cursor: Option<str> = .None
+    let page: i64 = if limit < 100 { limit } else { 100 }
+    loop {
+        let now = vars.clone()
+        now.push(pair("limit", .Int(page)))
+        if cursor is .Some(c) { now.push(pair("after", .Str(c))) }
+        let data = graphql(s, mut line, query, now, "")?
+        if !flag_at(at(data, "repository"), "hasIssuesEnabled") { fail Original { said: "the '${repo.owner}/${repo.name}' repository has disabled issues\n" } }
+        let list = if by_search { at(data, "search") } else { at(at(data, "repository"), "issues") }
+        let .Arr(ns) = at(list, "nodes") else { fail Original {} }
+        for n in ns { if found.len().to_i64() < limit { found.push(n.clone()) } }
+        if found.len().to_i64() == limit { break }
+        let .Some(next) = page_after(list)? else { break }
+        cursor = .Some(next.clone())
+        let left = limit - found.len().to_i64()
+        // In a search gh asks for whole pages to the end.
+        if !by_search && left < page { page = left }
+        next_line(s, mut line)?
+    }
+    if export {
+        let out: Vec<J> = []
+        for n in found { out.push(export_item(n, fields, true)?) }
+        return print_export(.Arr(out), a, s)?
+    }
+    let d = Done { out: std.bytes.Bytes.new() }
+    for n in found {
+        let names: Vec<str> = []
+        for l in nodes(n, "labels")? { names.push(text_at(l, "name")?) }
+        d.out.push_str("${whole_at(n, "number")?}\t${text_at(n, "state")?}\t${one_space(text_at(n, "title")?)}\t${std.text.join(names, ", ")}\t${time_text(n, "updatedAt")?}\n")
+    }
+    d
+}
+
+/// The labels asked for as parts of a search, in order.
+fn plain_labels(a: Args) -> Vec<str> fails { Original } {
+    let tags: Vec<str> = []
+    for v in a.all("label") {
+        if v.contains("\"") { fail Original {} }
+        for p in v.split(",") {
+            let t: str = ""
+            qualifier(mut t, "label", p)?
+            if t != "" { tags.push(t) }
+        }
+    }
+    tags.sort()
+    tags
+}
+
+/// gh also asks for the projects of an issue whose comments it prints, and passes over them. For a pull request
+/// that question fails, and gh with it, unless the login may not see projects at all.
+fn no_projects(s: Setup, mut l: Line, repo: Repo, number: i64) needs { Wire, Exec } fails { Original, Broken } {
+    next_line(s, mut l)?
+    let query = "query IssueProjectItems($$name:String!$$number:Int!$$owner:String!){repository(owner:$$owner,name:$$name){issue(number:$$number){projectItems(first:1){totalCount}}}}"
+    let who = [pair("name", .Str(repo.name.clone())), pair("number", .Int(number)), pair("owner", .Str(repo.owner.clone()))]
+    let r = post_vars(s, mut l, query, who.to_vec())?
+    // The part of gh that asks this has its own words for a refusal.
+    if r.status != 200 {
+        let body = if r.is_json() { sanitize(std.mem.take(mut r.body)).text } else { std.mem.take(mut r.body) }
+        fail Original { said: "non-200 OK status code: ${r.line} body: ${go_quoted(body.to_str() ?? fail Original {})?}\n${sso_note(r)}" }
+    }
+    try { let _ = graphql_data(move r, "")? } catch {
+        Original { said } => {
+            for w in ["field requires one of the following scopes: ['read:project']", "Field 'projectItems' doesn't exist on type 'Issue'", "Resource not accessible by"] { if said.contains(w) { return } }
+            fail Original { said }
+        }
+    }
+}
+
+/// The comments as gh prints them into a pipe, the oldest first.
+fn comment_list(it: J) -> Done fails { Original } {
+    let all = nodes(it, "comments")?
+    let when: Vec<Check> = []
+    for c in all { when.push(Check { name: "", state: "", started: time_text(c, "createdAt")?, completed: "", link: "", bucket: "", event: "", workflow: "", about: "", context: "", required: false }) }
+    let d = Done { out: std.bytes.Bytes.new() }
+    for i in go_sort(when, .Oldest) {
+        let c = all[i]
+        if flag_at(c, "isMinimized") { continue }
+        let who = text_at(at(c, "author"), "login")?
+        if listed(["copilot-swe-agent", "copilot-pull-request-reviewer", "Copilot"], who) { who = "Copilot (AI)" }
+        let link = text_at(c, "authorAssociation")?
+        let edited = flag_at(c, "includesCreatedEdit")
+        d.out.push_str("author:\t$who\nassociation:\t${std.text.ascii_lower_str(link)}\nedited:\t$edited\nstatus:\tnone\n--\n${text_at(c, "body")?}\n--\n")
+    }
+    d
+}

@@ -60,7 +60,7 @@ def context(r):
 def linked(r): return {"id": "I_%d" % r.randrange(999), "number": r.randrange(1, 999), "url": "https://github.com/o/r/issues/1", "title": text(r), "state": r.choice(["OPEN", "CLOSED"]), "repository": {"id": "R_1", "name": "r", "nameWithOwner": "o/r", "owner": {"id": "O_1", "login": "o"}}}
 
 
-@functools.lru_cache(4000)
+@functools.lru_cache(4000, typed=True)  # 1 and true are different numbers here
 def thing(owner, name, number, pull=None, size=size):
     r = rng("thing", owner, name, number)
     if pull is None: pull = r.random() < .5
@@ -172,7 +172,8 @@ def field(o, name, args, v):
         if name == "search":
             assert args["type"] == "ISSUE_ADVANCED"
             q = args["query"]; r = rng("search", q)
-            items = [dict(thing("o", "r", r.randrange(1, 150), True, small), body="asked: " + q) for _ in range(size(r))]
+            items = [dict(thing("o", "r", r.randrange(1, 150), "type:issue" not in q, small), body="asked: " + q) for _ in range(size(r))]
+            if args.get("last"): args = {"first": args["last"], "after": args.get("after")}
             out = page(items, args); out["issueCount"] = len(items); return out
         if name == "__type":
             fs = {"PullRequest": ["isInMergeQueue", "isMergeQueueEnabled"], "StatusCheckRollupContextConnection": ["checkRunCount", "checkRunCountsByState", "statusContextCount", "statusContextCountsByState"], "WorkflowRun": ["event"]}.get(args["name"], [])
@@ -183,10 +184,19 @@ def field(o, name, args, v):
         if name in ("pullRequest", "issueOrPullRequest"):
             if args["number"] >= 900000: raise Missing("Issue" if name != "pullRequest" else "PullRequest", args["number"], o)
             return thing(o["owner"], o["name"], args["number"], True if name == "pullRequest" else None)
+        if name == "issue":
+            t = thing(o["owner"], o["name"], args["number"], None)
+            if t["__typename"] != "Issue": raise Missing("Issue", args["number"], o)
+            return t
+        if name == "issues":
+            st = args.get("states") or []; st = [st] if isinstance(st, str) else st; by = {k: x for k, x in (args.get("filterBy") or {}).items() if x}
+            r = rng("issues", o["owner"], o["name"], sorted(st), sorted(by.items()))
+            return page([dict(thing(o["owner"], o["name"], r.randrange(1, 200), False, small), body="states %s %s" % (sorted(st), sorted(by.items()))) for _ in range(size(r))], args)
         if name == "pullRequests":
             st = args.get("states") or []; st = [st] if isinstance(st, str) else st
             r = rng("list", o["owner"], o["name"], sorted(st), args.get("baseRefName"), args.get("headRefName"))
             return page([dict(thing(o["owner"], o["name"], r.randrange(1, 200), True, small), body="states %s %s %s" % (sorted(st), args.get("baseRefName"), args.get("headRefName"))) for _ in range(size(r))], args)
+    if name == "projectItems": return page([], args)
     if name not in o: raise KeyError("no field %s on %s" % (name, o.get("__typename", k)))
     x = o[name]
     if isinstance(x, list) and name not in ("reactionGroups", "fields", "nodes", "enumValues"): return page(x, args)
@@ -271,11 +281,62 @@ class Handler(BaseHTTPRequestHandler):
             if n % 10 == 4: out = {"errors": [{"type": "RATE_LIMITED", "message": "API rate limit exceeded for user ID 1."}]}
             elif n % 10 == 5: out = {"data": {"repository": None}, "errors": [{"type": "FORBIDDEN", "path": ["repository", 0, "x"], "extensions": {"saml_failure": True}, "message": "Resource protected by organization SAML enforcement."}, {"message": "two <b>"}]}
             else: out = {"data": {"repository": {"hasIssuesEnabled": repo["name"] != "r-2", e.path: None}}, "errors": [{"type": "NOT_FOUND", "path": ["repository", e.path], "message": "Could not resolve to a %s with the number of %d." % (kind if e.path != "issue" else "issue or pull request", n)}]}
+            if "hasIssuesEnabled" not in q["query"] and (out.get("data") or {}).get("repository"): del out["data"]["repository"]["hasIssuesEnabled"]
         except Exception as e:
             if self.headers.get("GraphQL-Features"): print("FAKE", repr(e), q["query"][:300], file=sys.stderr, flush=True)
             out = {"errors": [{"message": "fake: " + type(e).__name__}] + [{"message": "two <b>"}, "three"][:len(q["query"]) % 3]}
         if "MUTATION" in os.environ and re.search(r"^\s*mutation", q["query"]): print("MUTATION SENT", file=sys.stderr, flush=True)
         self.send(200, self.dump(out, r))
+
+    def fail(self, r, scopes, extra=()):
+        """A refusal as GitHub words them, or something in between that isn't JSON."""
+        k = r.randrange(7)
+        if k == 0: return self.send(502, b"<html>bad gateway</html>", "text/html")
+        if k == 1: return self.send(401, b'{"message":"Bad credentials","documentation_url":"https://docs"}')
+        if k == 2: return self.send(403, b'{"message":"API rate limit exceeded\\nfor user <b>"}', headers=scopes + [("X-GitHub-SSO", "required; url=https://github.com/orgs/o/sso?x=1")])
+        if k == 3: return self.send(200, r.choice([b"<html>sign in</html>", b'{"a":tru}']), "application/json")
+        if k == 4: return self.send(422, b'{"message":"Validation Failed","errors":[{"message":"The listed \\"x\\" cannot be searched","resource":"Search","field":"q","code":"invalid"}]}', headers=scopes)
+        return self.send(404, b'{"message":"Not Found","documentation_url":"https://docs"}', headers=scopes)
+
+    def actions(self, repo, what, q, r, p, scopes):
+        w = rng("workflows", repo); many = w.choice([0, 1, 3, 5, 100, 130])
+        flows = [{"id": 100 + i, "name": w.choice(["CI", "ci", "Release", "Déploy", "a, b", text(w, 2), ""]) if i % 3 else "CI %d" % i, "path": ".github/workflows/w%d.yml" % i, "state": w.choice(["active"] * 4 + ["disabled_manually", "disabled_inactivity", "deleted"])} for i in range(many)]
+        def one(r, i):
+            done = r.random() < .8
+            return {"id": 10**10 + i, "name": text(r, 2), "display_title": r.choice(["", text(r, 6)]), "head_branch": r.choice([None, "main", "b x/é"]), "head_sha": "%040x" % r.getrandbits(160), "created_at": when(r), "updated_at": when(r), "run_started_at": maybe(r, when(r)), "run_attempt": r.choice([1, 2]), "status": "completed" if done else r.choice(["queued", "in_progress", None]), "conclusion": r.choice(["success", "failure", "cancelled", "skipped"]) if done else None,
+                    "event": "push", "run_number": r.randrange(9999), "workflow_id": 100 + r.randrange(max(1, many) + 2), "html_url": "https://github.com/%s/actions/runs/%d" % (repo, i), "jobs_url": "https://api.github.com/repos/%s/actions/runs/%d/jobs" % (repo, 10**10 + i), "head_repository": r.choice([None, {"name": repo.split("/")[1], "owner": {"login": repo.split("/")[0]}}]), "head_commit": {"message": text(r)}, "pull_requests": []}
+        if r.random() < .07: return self.fail(r, scopes)
+        if what == "workflows":
+            n, per = int(q["page"][0]), int(q["per_page"][0]); return self.send(200, self.dump({"total_count": many, "workflows": flows[(n - 1) * per:n * per]}, r))
+        m = re.fullmatch(r"workflows/([^/]+)", what)
+        if m:
+            f = [x for x in flows if m[1] in (str(x["id"]), x["path"].rsplit("/", 1)[1])]
+            return self.send(200, self.dump(f[0], r)) if f else self.send(404, b'{"message":"Not Found","documentation_url":"https://docs"}', headers=scopes)
+        if re.fullmatch(r"(workflows/\d+/)?runs", what):
+            total = rng("runs", repo, what, q.get("branch")).choice([0, 1, 4, 30, 100, 101, 240]); per = int(q["per_page"][0]); n = int(q.get("page", ["1"])[0]); go = "https://api.github.com%s?per_page=%d&page=%%d" % (p, per)
+            links = [("Link", '<%s>; rel="next", <%s>; rel="last"' % (go % (n + 1), go % 9))] if n * per < total else []
+            return self.send(200, self.dump({"total_count": total, "workflow_runs": [one(rng("run", repo, i), i) for i in range((n - 1) * per, min(total, n * per))]}, r), headers=links)
+        m = re.fullmatch(r"runs/(\d+)", what)
+        if m: x = one(rng("run", repo, int(m[1])), int(m[1])); x["workflow_id"] = r.choice([100, 100, 101, x["workflow_id"]]); return self.send(200, self.dump(x, r))
+        m = re.fullmatch(r"runs/(\d+)/jobs", what)
+        if m:
+            total = rng("jobs", repo, m[1]).choice([0, 1, 3, 120]); n = int(q.get("page", ["1"])[0]); links = [("Link", '<https://api.github.com%s?per_page=100&page=%d>; rel="next"' % (p, n + 1))] if n * 100 < total else []
+            step = lambda k: {"name": text(r, 3), "status": "completed", "conclusion": r.choice(["success", "failure", None]), "number": k, "started_at": maybe(r, when(r)), "completed_at": maybe(r, when(r))}
+            return self.send(200, self.dump({"total_count": total, "jobs": [{"id": 5 * 10**10 + i, "run_id": int(m[1]), "status": "completed", "conclusion": r.choice(["success", "failure", None]), "name": text(r, 3), "steps": r.choice([None, [step(k) for k in range(r.randrange(4))]]), "started_at": when(r), "completed_at": maybe(r, when(r)), "html_url": "https://github.com/%s/job/%d" % (repo, i)} for i in range((n - 1) * 100, min(total, n * 100))]}, r), headers=links)
+        return self.send(404, b'{"message":"Not Found"}')
+
+    def search(self, q, r, scopes):
+        if r.random() < .12: return self.fail(r, scopes)
+        s = rng("search", q.get("q", [""])[0]); total = s.choice([0, 1, 7, 100, 130, 250]); per, n = [int(x) if x.isdigit() and x != "0" else d for x, d in ((q.get("per_page", [""])[0], 30), (q.get("page", [""])[0], 1))]
+        def user(r): return {"login": r.choice(["ada", "bot[bot]"]), "node_id": r.choice(["U_1", ""]), "type": r.choice(["User", "Bot"]), "html_url": "https://github.com/ada", "site_admin": False}
+        def item(r, i):
+            pull = r.random() < .5
+            x = {"node_id": "I_%d" % i, "number": i + 1, "title": r.choice([text(r, 6), "  two  spaces\n and\ttab ", "x"]), "user": user(r), "assignees": [user(r) for _ in range(r.randrange(3))], "author_association": r.choice(["NONE", "MEMBER"]), "body": maybe(r, text(r, 20)), "closed_at": maybe(r, when(r)), "comments": r.randrange(9), "created_at": when(r), "updated_at": when(r), "labels": [{"color": "ff0000", "description": maybe(r, "d"), "node_id": "L", "name": r.choice(["bug", "a b", "é"]), "id": 1} for _ in range(r.randrange(3))],
+                 "locked": r.random() < .2, "repository_url": "https://api.github.com/repos/o%d/r-%d" % (r.randrange(3), r.randrange(3)), "state": r.choice(["open", "closed"]), "state_reason": None, "html_url": "https://github.com/o/r/issues/%d" % i}
+            if pull: x.update(draft=r.random() < .3, pull_request={"html_url": "https://github.com/o/r/pull/%d" % i, "merged_at": maybe(r, when(r))})
+            return x
+        go = "https://api.github.com/search/issues?q=x&per_page=%d&page=%d"; links = [("Link", "<%s>; rel=\"next\"" % (go % (per, n + 1)))] if n * per < total else []
+        self.send(200, self.dump({"total_count": total, "incomplete_results": False, "items": [item(rng("found", q.get("q", [""])[0], i), i) for i in range((n - 1) * per, min(total, n * per))]}, r), headers=links)
 
     def do_GET(self):
         u = urlsplit(self.path); q = parse_qs(u.query); r = rng(self.path, self.headers.get("Accept")); p = u.path; self.count(1, 0)
@@ -314,6 +375,9 @@ class Handler(BaseHTTPRequestHandler):
             items = [{"n": i, "t": text(rng("item", i))} for i in range((n - 1) * per, min(total, n * per))]
             links = [("Link", ", ".join(['<https://api.github.com%s?per_page=%d&page=%d>; rel="%s"' % (p, per, k, w) for k, w in ([(n - 1, "prev")] if n > 1 else []) + ([(n + 1, "next"), (last, "last")] if n < last else []) + ([(1, "first")] if n > 1 else [])]))] if last > 1 else []
             return self.send(200, self.dump(items if "wrap" not in q else {"total": total, "items": items}, r), headers=links)
+        m = re.fullmatch(r"/repos/([^/]+/[^/]+)/actions/(.*)", p)
+        if m: return self.actions(m[1], m[2], q, r, p, scopes)
+        if p == "/search/issues": return self.search(q, r, scopes)
         if p.startswith("/repos/") and r.random() < .03: return self.send(404, b'{"message":"Not Found","documentation_url":"https://docs"}', headers=scopes)
         doc = anything(r) if p.startswith("/fake/any") else {"id": r.randrange(10**9), "name": text(r), "items": [anything(r) for _ in range(5)], "user": {"login": "ada"}, "body": text(r, 40), "commit": {"message": text(r), "author": {"date": when(r)}}, "content": "aGVsbG8g8J+YgA=="}
         body = self.dump(doc, r)

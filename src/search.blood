@@ -1,0 +1,293 @@
+/// `gh search issues` and `gh search prs`.
+namespace bh
+
+const FOUND_FIELDS: [str; 18] = ["assignees", "author", "authorAssociation", "body", "closedAt", "commentsCount", "createdAt", "id", "isLocked", "isPullRequest", "labels", "number", "repository", "state", "title", "updatedAt", "url", "isDraft"]
+const ORDERS: [str; 11] = ["comments", "created", "interactions", "reactions", "reactions-+1", "reactions--1", "reactions-heart", "reactions-smile", "reactions-tada", "reactions-thinking_face", "updated"]
+
+const SEARCH_FLAGS: [Flag; 26] = [
+    Flag { name: "repo", short: 'R', kind: .Value },
+    Flag { name: "json", kind: .Value },
+    Flag { name: "jq", short: 'q', kind: .Value },
+    Flag { name: "limit", short: 'L', kind: .Value },
+    Flag { name: "sort", kind: .Value },
+    Flag { name: "order", kind: .Value },
+    Flag { name: "state", kind: .Value },
+    Flag { name: "label", kind: .Value },
+    Flag { name: "owner", kind: .Value },
+    Flag { name: "assignee", kind: .Value },
+    Flag { name: "author", kind: .Value },
+    Flag { name: "closed", kind: .Value },
+    Flag { name: "commenter", kind: .Value },
+    Flag { name: "created", kind: .Value },
+    Flag { name: "involves", kind: .Value },
+    Flag { name: "mentions", kind: .Value },
+    Flag { name: "updated", kind: .Value },
+    // These four exist for one of the two commands only, see below.
+    Flag { name: "include-prs", kind: .Switch },
+    Flag { name: "merged", kind: .Switch },
+    Flag { name: "base", short: 'B', kind: .Value },
+    Flag { name: "head", short: 'H', kind: .Value },
+    Flag { name: "merged-at", kind: .Value },
+    Flag { name: "review", kind: .Value },
+    Flag { name: "review-requested", kind: .Value },
+    Flag { name: "reviewed-by", kind: .Value },
+    Flag { name: "checks", kind: .Value },
+]
+const PRS_ONLY: [str; 8] = ["merged", "base", "head", "merged-at", "review", "review-requested", "reviewed-by", "checks"]
+
+/// A word of the query, in quotes when it has to be. Go's `%q` for the characters where that is plain.
+fn search_word(w: str) -> str fails { Original } {
+    let d: [u8] = w
+    let quote = false
+    for c in d { if c == ' ' || c == '"' || c == 9 || c == 10 || c == 13 { quote = true } }
+    if quote { go_quoted(w)? } else { w.clone() }
+}
+
+fn go_quoted(w: str) -> str fails { Original } {
+    let out = std.bytes.Bytes.new()
+    out.push_byte('"')
+    for c in w.chars() {
+        if c == 9 || c == 10 || c == 13 {
+            out.push_str(if c == 9 { "\\t" } else if c == 10 { "\\n" } else { "\\r" })
+            continue
+        }
+        if !shown_as_is(c) { fail Original {} }
+        if c == 0x22 || c == 0x5C { out.push_byte(0x5C) }
+        push_scalar(mut out, c)
+    }
+    out.push_byte('"')
+    out.to_str() ?? fail Original {}
+}
+
+const SHOWN: [(u32, u32); 14] = [(0x20, 0x7E), (0xA1, 0xAC), (0xAE, 0x17F), (0x391, 0x3A1), (0x3B1, 0x3C9), (0x410, 0x44F), (0x2010, 0x2027), (0x2190, 0x21FF), (0x2600, 0x26FF), (0x3041, 0x3096), (0x30A1, 0x30FA), (0x4E00, 0x9FFF), (0xAC00, 0xD7A3), (0x1F300, 0x1F64F)]
+
+/// Characters that `%q` prints unchanged for certain: Latin, Greek, Cyrillic, Chinese, Japanese, Korean, and
+/// common signs. The original looks after the others.
+fn shown_as_is(c: u32) -> bool {
+    for (from, to) in SHOWN { if c >= from && c <= to { return true } }
+    false
+}
+
+/// The values of a flag that takes several, split at commas as pflag does when nothing is in quotes.
+fn several(a: Args, name: str) -> Vec<str> fails { Original } {
+    let out: Vec<str> = []
+    for v in a.all(name) {
+        if v.contains("\"") || v.contains("\n") || v.contains("\r") { fail Original {} }
+        for p in v.split(",") { if p != "" { out.push(p.clone()) } }
+    }
+    out
+}
+
+/// Several repositories or owners mean any of them.
+fn any_of(name: str, values: [str]) -> str fails { Original } {
+    let all: Vec<str> = []
+    for v in values { all.push("$name:${search_word(v)?}") }
+    if all.len() < 2 { return if all.len() == 1 { all[0].clone() } else { "" } }
+    all.sort()
+    "(${std.text.join(all, " OR ")})"
+}
+
+fn search_query(a: Args, prs: bool) -> str fails { Original } {
+    let parts: Vec<str> = []
+    // In the order of the qualifiers' names.
+    for (name, flag) in [("assignee", "assignee"), ("author", "author"), ("base", "base"), ("closed", "closed"), ("commenter", "commenter"), ("created", "created"), ("head", "head"), ("involves", "involves"), ("is", ""), ("label", ""), ("mentions", "mentions"), ("merged", "merged-at"), ("repo", ""), ("review", "review"), ("review-requested", ""), ("reviewed-by", "reviewed-by"), ("state", "state"), ("status", "checks"), ("team-review-requested", ""), ("type", ""), ("updated", "updated"), ("user", "")] {
+        if flag != "" {
+            let v = a.last(flag) ?? ""
+            if v != "" { parts.push("$name:${search_word(v)?}") }
+        } else if name == "is" { if a.has("merged") { parts.push("is:merged") } } else if name == "type" {
+            if prs { parts.push("type:pr") } else if !a.has("include-prs") { parts.push("type:issue") }
+        } else if name == "label" {
+            let all: Vec<str> = []
+            for v in several(a, "label")? { all.push("label:${search_word(v)?}") }
+            all.sort()
+            for v in all { parts.push(v.clone()) }
+        } else if name == "repo" || name == "user" {
+            let v = any_of(name, several(a, if name == "repo" { "repo" } else { "owner" })?)?
+            if v != "" { parts.push(v) }
+        } else {
+            let v = a.last("review-requested") ?? ""
+            if v != "" && v.contains("/") == (name == "team-review-requested") { parts.push("$name:${search_word(v)?}") }
+        }
+    }
+    let said: Vec<str> = []
+    for w in a.rest {
+        said.push(match (try w.find(":")) {
+            .Ok(i) => "${w[0..i]}:${search_word(w[i + 1..w.len()].clone())?}"
+            .Err(_) => search_word(w)?
+        })
+    }
+    let words = std.text.join(said, " ")
+    let rest = std.text.join(parts, " ")
+    if words != "" && rest != "" { "( $words ) $rest" } else { "$words$rest" }
+}
+
+fn run_search(words: [str], s: Setup, prs: bool) -> Done needs { Wire, Exec } fails { Original, Broken } {
+    let a = read_args(words, SEARCH_FLAGS)?
+    if a.rest.len() == 0 && a.flags.len() == 0 { fail Original {} }
+    if prs { if a.has("include-prs") { fail Original {} } } else { for f in PRS_ONLY { if a.has(f) { fail Original {} } } }
+    let export = a.has("json")
+    if !export && a.has("jq") { fail Original {} }
+    let fields: Vec<str> = if export { json_fields(a, FOUND_FIELDS)? } else { [] }
+    if !prs && fields.contains("isDraft") { fail Original {} }
+    check_filter(a, s)?
+    for (flag, known) in [("state", "open closed"), ("order", "asc desc"), ("review", "none required approved changes_requested"), ("checks", "pending success failure")] {
+        if a.last(flag) is .Some(v) { if v == "" || v.contains(" ") || !" $known ".contains(" $v ") { fail Original {} } }
+    }
+    if a.last("sort") is .Some(v) { if !listed(ORDERS, v) { fail Original {} } }
+    let left = read_number(a.last("limit") ?? "30")?
+    if left > 1000 { fail Original {} }
+    let query = search_query(a, prs)?
+    let size = if left < 100 { left } else { 100 }
+    let line = open_line(s, API)?
+    defer close_line(move line)
+    let found: Vec<J> = []
+    let page: i64 = 1
+    loop {
+        // gh first asks GraphQL whether this kind of search has to be switched on. It does on github.com, and
+        // where it no longer does, GitHub passes over the word.
+        let q = "?advanced_search=true"
+        also(mut q, "order", a.last("order") ?? "")
+        also(mut q, "page", "$page")
+        also(mut q, "per_page", "$size")
+        q.push("&q=${query_part(query)}")
+        also(mut q, "sort", a.last("sort") ?? "")
+        let r = ask_rest(s, mut line, "/search/issues$q", "application/vnd.github.v3+json")?
+        if r.status < 200 || r.status > 299 { fail Original { said: search_trouble(r, query)? } }
+        let next = page_number(r)?
+        for x in list_at(rest_value(s, mut r, "")?, "items")? {
+            if left == 0 { break }
+            found.push(x.clone())
+            left -= 1
+        }
+        if left == 0 || next == 0 { break }
+        page = next
+        next_line(s, mut line)?
+    }
+    if export {
+        let out: Vec<J> = []
+        for x in found { out.push(export_found(x, fields)?) }
+        return print_export(.Arr(out), a, s)?
+    }
+    let d = Done { out: std.bytes.Bytes.new() }
+    for x in found {
+        if a.has("include-prs") { d.out.push_str(if text_at(at(x, "pull_request"), "html_url")? != "" { "pr\t" } else { "issue\t" }) }
+        let names: Vec<str> = []
+        for l in list_at(x, "labels")? { names.push(text_at(l, "name")?) }
+        d.out.push_str("${repo_of(x)?.1}\t${whole_at(x, "number")?}\t${state_of(x)?}\t${one_space(text_at(x, "title")?)}\t${std.text.join(names, ", ")}\t${time_text(x, "updated_at")?}\n")
+    }
+    d
+}
+
+/// The number of the next page as gh finds it in the reply's links, or 0.
+fn page_number(r: Reply) -> i64 fails { Original } {
+    let .Some(url) = next_page(r) else { return 0 }
+    for w in ["?page=", "&page="] {
+        if (try url.find(w)) is .Ok(i) {
+            let d: [u8] = url
+            let to = i + 6
+            while digit(d, to) { to += 1 }
+            if to == i + 6 { return 0 }
+            return read_number(url[i + 6..to].clone())?
+        }
+    }
+    0
+}
+
+/// A search has words of its own for what GitHub refuses, without gh's advice below.
+fn search_trouble(r: Reply, query: str) -> str fails { Original } {
+    let message: str = r.line.clone()
+    if r.is_json() {
+        let clean = sanitize(copy_of(r.body.view_of()))
+        if clean.cut { fail Original {} }
+        if (try parse_json(clean.text, false)) is .Ok(v) {
+            if r.status == 422 { if member(v, "errors") is .Arr(es) { if es.len() > 0 {
+                let .Obj(_) = es[0] else { fail Original {} }
+                return "Invalid search query ${quoted(query.trim().clone())?}.\n${text_in(es[0], "message")?}\n${sso_note(r)}"
+            } } }
+            let own = reply_messages(v)?
+            if own != "" { message = own }
+        }
+    }
+    "HTTP ${r.status}: $message (https://$API${r.at})\n${sso_note(r)}"
+}
+
+fn quoted(t: str) -> str fails { Original } {
+    let q = search_word("$t ")?
+    "${q[0..q.len() - 2]}\""
+}
+
+/// The repository's own name, and the one with its owner.
+fn repo_of(x: J) -> (str, str) fails { Original } {
+    let parts = text_at(x, "repository_url")?.split("/")
+    if parts.len() < 2 { fail Original {} }
+    (parts[parts.len() - 1].clone(), "${parts[parts.len() - 2]}/${parts[parts.len() - 1]}")
+}
+
+fn state_of(x: J) -> str fails { Original } {
+    if time_text(at(x, "pull_request"), "merged_at")? != ZERO_TIME { return "merged" }
+    text_at(x, "state")?
+}
+
+/// Nothing of white space at the ends, and one space for each run of it in between. As in Go, more
+/// characters count as white space at the ends.
+fn one_space(t: str) -> str {
+    let out: str = ""
+    let gap = false
+    let whole = trim_text(t, true, true)
+    let d: [u8] = whole
+    let from: u64 = 0
+    for i in 0..d.len() {
+        let c = d[i]
+        if c == 32 || c == 9 || c == 10 || c == 12 || c == 13 {
+            if !gap { out.push("${whole[from..i]} ") }
+            gap = true
+            from = i + 1
+        } else { gap = false }
+    }
+    "$out${whole[from..whole.len()]}"
+}
+
+fn user_of(u: J) -> J fails { Original } {
+    let id = text_at(u, "node_id")?
+    let login = text_at(u, "login")?
+    let bot = id == ""
+    .Obj([pair("id", .Str(id)), pair("is_bot", .Bool(bot)), pair("login", .Str(if bot { "app/$login" } else { login })), pair("type", str_of(u, "type")?), pair("url", str_of(u, "html_url")?)])
+}
+
+fn export_found(x: J, fields: [str]) -> J fails { Original } {
+    let out: Vec<Pair> = []
+    for f in fields {
+        let v: J = match f {
+            "assignees" => {
+                let all: Vec<J> = []
+                for u in list_at(x, "assignees")? { all.push(user_of(u)?) }
+                .Arr(all)
+            }
+            "author" => user_of(at(x, "user"))?
+            "authorAssociation" => str_of(x, "author_association")?
+            "closedAt" => time_of(x, "closed_at")?
+            "commentsCount" => int_of(x, "comments")?
+            "createdAt" => time_of(x, "created_at")?
+            "id" => str_of(x, "node_id")?
+            "isDraft" => if at(x, "draft") is .Null { .Null } else { bool_of(x, "draft")? }
+            "isLocked" => bool_of(x, "locked")?
+            "isPullRequest" => .Bool(text_at(at(x, "pull_request"), "html_url")? != "")
+            "labels" => {
+                let all: Vec<J> = []
+                for l in list_at(x, "labels")? { all.push(.Obj([pair("color", str_of(l, "color")?), pair("description", str_of(l, "description")?), pair("id", str_of(l, "node_id")?), pair("name", str_of(l, "name")?)])) }
+                .Arr(all)
+            }
+            "number" => int_of(x, "number")?
+            "repository" => {
+                let (name, whole) = repo_of(x)?
+                .Obj([pair("name", .Str(name)), pair("nameWithOwner", .Str(whole))])
+            }
+            "state" => .Str(state_of(x)?)
+            "updatedAt" => time_of(x, "updated_at")?
+            "url" => str_of(x, "html_url")?
+            _ => str_of(x, f)?
+        }
+        out.push(Pair { key: f.clone(), val: v })
+    }
+    .Obj(sort_pairs(move out))
+}
