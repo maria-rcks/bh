@@ -351,6 +351,9 @@ class Handler(BaseHTTPRequestHandler):
             return self.send(200, out.encode(), "application/vnd.github.v3.diff; charset=utf-8")
         if p == "/event-subscriptions":
             n = int(os.environ.get("EVENTS", "200")); return self.send(n, b'{"subscriptions":[]}' if n == 200 else b'{"message":"no"}')
+        if p.startswith("/fake/dots/"): return self.send(303, b"{}", headers=[("Location", "https://api.github.com" + ["/a/../fake/any/1", "/fake/./any/2?x=/../y", "/fake/any/3/..", "/../fake/any/4", "/fake/any/x/../../any/.", "/fake//../any/5", "/fake/any/..."][int(p.rsplit("/", 1)[1]) % 7])])
+        if p == "/fake/twice": return self.send(200, b'{"a":1}', headers=[("Content-Length", "3")])
+        if p == "/fake/nul": return self.send(200, b'{"a":1}', headers=[("X-Odd", "a\0b")])
         if p == "/fake/204": return self.send(204, b"")
         if p == "/fake/text": return self.send(200, text(r, 40).replace("\x1b", "").encode(), "text/plain; charset=utf-8")
         if p == "/fake/esc": return self.send(200, b"x \x1b[31m y", "text/plain")

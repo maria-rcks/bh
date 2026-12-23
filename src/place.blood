@@ -18,6 +18,27 @@ fn read_place(url: str) -> Place fails { Broken } {
     Place { host: url[scheme.len()..end].clone(), target }
 }
 
+/// Takes `.` and `..` out of a path as Go does for a redirect.
+fn without_dots(target: str) -> str {
+    let end = target.find("?") ?? target.len()
+    let path = target[0..end].clone()
+    if !path.contains("/.") { return target.clone() }
+    let kept: Vec<str> = []
+    let last: str = ""
+    let inner = path[1..path.len()].clone()
+    for p in inner.split("/") {
+        last = p.clone()
+        if p == "." { continue }
+        if p == ".." {
+            let _ = kept.pop() ?? ""
+            continue
+        }
+        kept.push(p.clone())
+    }
+    if last == "." || last == ".." { kept.push("") }
+    "/${std.text.join(kept, "/")}${target[end..target.len()]}"
+}
+
 /// The first `<address>; rel="next"` of the Link header, found as gh's pattern
 /// `<([^>]+)>;\s*rel="([^"]+)"` finds it.
 fn next_page(r: Reply) -> Option<str> {

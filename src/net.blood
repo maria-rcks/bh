@@ -193,7 +193,11 @@ fn read_head(d: [u8]) -> (u64, str, Vec<Header>) fails { Broken } {
         while from < to && (d[from] == ' ' || d[from] == 9) { from += 1 }
         let last = to
         while last > from && (d[last - 1] == ' ' || d[last - 1] == 9) { last -= 1 }
-        headers.push(Header { name: name.to_str() ?? fail Broken { step: 12 }, value: std.text.from_utf8_lossy(d[from..last]) })
+        for c in d[from..last] { if c < 0x20 && c != 9 || c == 0x7F { fail Broken { step: 12 } } }
+        let h = Header { name: name.to_str() ?? fail Broken { step: 12 }, value: std.text.from_utf8_lossy(d[from..last]) }
+        // Two lengths that differ leave open where the reply ends.
+        if h.name == "content-length" { for o in headers { if o.name == h.name && o.value != h.value { fail Broken { step: 12 } } } }
+        headers.push(h)
         at = to + 2
     }
     (status, std.text.from_utf8_lossy(d[9..end]), headers)

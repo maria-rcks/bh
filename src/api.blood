@@ -64,7 +64,7 @@ fn get(s: Setup, mut l: Line, path: str, extra: [Header]) -> Reply needs { Wire,
         if to != API { away = true }
         reuse = to == API && s.socket == ""
         host = to
-        at = target
+        at = without_dots(target)
     }
     fail Broken { step: 20 }
 }

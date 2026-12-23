@@ -248,7 +248,7 @@ fn DocReader.document(mut x: DocReader, src: str) fails { NotQuery } {
             x.next(d)?
             if x.tok is .Name { x.next(d)? }
             if x.is(d, '(') { x.variables(d)? }
-            x.directives(d)?
+            x.directives(d, true)?
             x.fields(d)?
             queries += 1
         } else if x.word(d, "fragment") {
@@ -258,7 +258,7 @@ fn DocReader.document(mut x: DocReader, src: str) fails { NotQuery } {
             if !x.word(d, "on") { fail NotQuery {} }
             x.next(d)?
             x.name(d)?
-            x.directives(d)?
+            x.directives(d, true)?
             x.fields(d)?
         } else { fail NotQuery {} }
     }
@@ -276,7 +276,7 @@ fn DocReader.variables(mut x: DocReader, d: [u8]) fails { NotQuery } {
             x.next(d)?
             x.value(d, false)?
         }
-        x.directives(d)?
+        x.directives(d, false)?
         if x.is(d, ')') { break }
     }
     x.next(d)?
@@ -298,20 +298,21 @@ fn DocReader.kind(mut x: DocReader, d: [u8]) fails { NotQuery } {
     x.depth -= 1
 }
 
-fn DocReader.directives(mut x: DocReader, d: [u8]) fails { NotQuery } {
+/// Where a variable is defined, none can stand in the directives.
+fn DocReader.directives(mut x: DocReader, d: [u8], variables: bool) fails { NotQuery } {
     while x.is(d, '@') {
         x.next(d)?
         x.name(d)?
-        if x.is(d, '(') { x.arguments(d)? }
+        if x.is(d, '(') { x.arguments(d, variables)? }
     }
 }
 
-fn DocReader.arguments(mut x: DocReader, d: [u8]) fails { NotQuery } {
+fn DocReader.arguments(mut x: DocReader, d: [u8], variables: bool) fails { NotQuery } {
     x.want(d, '(')?
     loop {
         x.name(d)?
         x.want(d, ':')?
-        x.value(d, true)?
+        x.value(d, variables)?
         if x.is(d, ')') { break }
     }
     x.next(d)?
@@ -348,13 +349,13 @@ fn DocReader.fields(mut x: DocReader, d: [u8]) fails { NotQuery } {
             if x.word(d, "on") {
                 x.next(d)?
                 x.name(d)?
-                x.directives(d)?
+                x.directives(d, true)?
                 x.fields(d)?
             } else if x.tok is .Name {
                 x.next(d)?
-                x.directives(d)?
+                x.directives(d, true)?
             } else {
-                x.directives(d)?
+                x.directives(d, true)?
                 x.fields(d)?
             }
         } else {
@@ -363,8 +364,8 @@ fn DocReader.fields(mut x: DocReader, d: [u8]) fails { NotQuery } {
                 x.next(d)?
                 x.name(d)?
             }
-            if x.is(d, '(') { x.arguments(d)? }
-            x.directives(d)?
+            if x.is(d, '(') { x.arguments(d, true)? }
+            x.directives(d, true)?
             if x.is(d, '{') { x.fields(d)? }
         }
         if x.is(d, '}') { break }

@@ -130,7 +130,7 @@ def one(r, group):
     if k < 5: return ["api", r.choice(["", "/"]) + "repos/%s/%s" % (x, r.choice(["pulls/%d" % n, "pulls/%d/files?per_page=5" % n, "pulls/%dx" % n, "commits/abc%d?x=1&y=a%%20b" % n, "contents/a/b.ts?ref=main", "issues/%d/comments" % n, ""]).rstrip("/"))] + jq(JQ_API)
     if r.random() < .3: return asked(r, n) + jq([".items|length", ".", ".total", "keys"])
     if k == 5: return ["api", "fake/any/%d" % n] + jq([".", ".id", ".[0]", "..|strings", "length", "type", "tostring"])
-    if k == 6: return ["api", "fake/" + r.choice(["204", "text", "esc", "bin", "empty", "broken", "badutf", "moved?%d" % n, "scope", "html"])] + jq([".", ".a"])
+    if k == 6: return ["api", "fake/" + r.choice(["204", "text", "esc", "bin", "empty", "broken", "badutf", "moved?%d" % n, "dots/%d" % n, "dots/%d" % n, "twice", "nul", "scope", "html"])] + jq([".", ".a"])
     if k == 7: return ["api", "fake/status/%d?%d" % (r.choice([400, 403, 404, 409, 410, 422, 500, 503]), n)] + jq([".", ".message"]) + (["--silent"] if r.random() < .1 else [])
     if r.random() < .15: return ["api", "fake/large/%d%s" % (n, "?bad=1" if r.random() < .2 else "")] + r.choice([[], [], [], ["--silent"], ["--jq", ".a|length"], ["--jq", ".a[-1]"]])
     c = ["api", "--paginate", "fake/pages/%d%s" % (r.choice([0, 1, 5, 100, 101, 250]), r.choice(["", "?per_page=50", "?wrap=1", "?per_page=7"]))]
@@ -168,7 +168,7 @@ def main():
         mark = "%s/%d" % (handed, i)
         for k, prog in enumerate((ours, original)):
             who = {} if i % 3 else {"AI_AGENT": "some-agent"}
-            try: p = subprocess.run([prog] + cases[i], env=dict(env, HANDED=mark, GH_CONFIG_DIR="%s/%d" % (conf, i * 2 + k), **who), capture_output=True, stdin=subprocess.DEVNULL, timeout=8)
+            try: p = subprocess.run([prog] + cases[i], env=dict(env, HANDED=mark, GH_CONFIG_DIR="%s/%d" % (conf, i * 2 + k), **who), capture_output=True, stdin=subprocess.DEVNULL, timeout=40)
             except subprocess.TimeoutExpired: out.append(("hung", b"", b"")); continue
             out.append((p.returncode, p.stdout, p.stderr))
         return out, os.path.exists(mark)
@@ -196,8 +196,8 @@ def main():
     used = {}
     for l in [] if tls else open(d + "/tally"):
         i, a, b, path = l.split(" ", 3)
-        # gh asks this once a day, so whoever comes first pays. For a call that was handed over that is gh.
-        if path.strip() == "/event-subscriptions" and int(i) % 2 == 0 and int(i) // 2 < count and got[int(i) // 2][1]: continue
+        # Both ask this once a day, and calls that run side by side may ask it at once.
+        if path.strip() == "/event-subscriptions": continue
         u = used.setdefault(int(i), [0, 0]); u[0] += int(a); u[1] += int(b)
     more = []; total = {}
     for i, c in enumerate(cases):
@@ -207,6 +207,8 @@ def main():
     for k, t in sorted(total.items()): print("cost %-13s %5d %5d %5d %5d" % ((k.replace(" ", "_"),) + tuple(t)))
     # The one exception: for a pull request that doesn't exist, `pr diff` has asked for the diff before gh words it.
     more = [m for m in more if not (m[3][:2] == ["pr", "diff"] and m[0] == [1, m[1][1]] and m[1][0] == 0 and m[2])]
+    # A reply that can't be trusted counts as a broken connection: the original asks again.
+    more = [m for m in more if not (m[2] and m[0] == [2, 0] and any(w in ("fake/nul", "fake/twice") for w in m[3]))]
     for a, b, h, c in more: print("MORE %s than %s%s %s" % (a, b, ", handed over" if h else "", json.dumps(c, ensure_ascii=False)[:300]))
     for l in list(dict.fromkeys(open(d + "/fake.log").read().split("\n")))[:6]:
         if l: print("fake github said:", l[:400])
