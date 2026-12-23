@@ -1,6 +1,6 @@
 # Numbers
 
-Measured with `bench/run.sh --rivals` and `bench/run.sh --rivals --second`; `bench/publish.py` writes them here and into the README. bench/results has the files, also those of the comparison between versions of bh.
+Measured with `bench/run.sh --rivals` and `bench/run.sh --rivals --second`, which fetch and build the other clients first (`bench/rivals.sh` says what that needs); `bench/publish.py` writes them here and into the README. bench/results has the files, also those of the comparison between versions of bh.
 
 <!-- numbers -->
 Fastest of all in 28 of 44 rows, level in 12, behind in 4. Least memory in 22 of 44 rows, level in 16, behind in 6.
