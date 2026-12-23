@@ -1,0 +1,555 @@
+/// `gh pr view`, `gh issue view` and `gh pr list` with `--json`.
+namespace bh
+
+const SHARED_FIELDS: [str; 16] = ["assignees", "author", "body", "closed", "comments", "createdAt", "closedAt", "id", "labels", "milestone", "number", "reactionGroups", "state", "title", "updatedAt", "url"]
+const PULL_FIELDS: [str; 28] = ["additions", "autoMergeRequest", "baseRefName", "baseRefOid", "changedFiles", "closingIssuesReferences", "commits", "deletions", "files", "fullDatabaseId", "headRefName", "headRefOid", "headRepository", "headRepositoryOwner", "isCrossRepository", "isDraft", "latestReviews", "maintainerCanModify", "mergeable", "mergeCommit", "mergedAt", "mergedBy", "mergeStateStatus", "potentialMergeCommit", "reviewDecision", "reviewRequests", "reviews", "statusCheckRollup"]
+const ISSUE_FIELDS: [str; 9] = ["isPinned", "stateReason", "closedByPullRequestsReferences", "issueType", "parent", "subIssues", "subIssuesSummary", "blockedBy", "blocking"]
+
+const COMMENT: str = "nodes{id author{login} authorAssociation body createdAt includesCreatedEdit isMinimized minimizedReason reactionGroups{content users{totalCount}} url viewerDidAuthor}pageInfo{hasNextPage endCursor}"
+const REVIEW: str = "nodes{id author{login} authorAssociation submittedAt body state commit{oid}reactionGroups{content users{totalCount}}}pageInfo{hasNextPage endCursor}"
+/// Later pages of reviews ask for two fields the first one leaves out, so they print differently.
+const REVIEW_MORE: str = "nodes{id author{login} authorAssociation submittedAt body state commit{oid}reactionGroups{content users{totalCount}}includesCreatedEdit url}pageInfo{hasNextPage endCursor}"
+const CONTEXTS: str = "nodes{__typename ...on StatusContext{context state targetUrl createdAt description}...on CheckRun{name checkSuite{workflowRun{workflow{name}}}status conclusion startedAt completedAt detailsUrl}}pageInfo{hasNextPage endCursor}"
+const LINKED: str = "nodes{id number url repository{id name owner{id login}}}pageInfo{hasNextPage endCursor}"
+const RELATED: str = "nodes{id number title url state repository{nameWithOwner}}totalCount"
+
+const QUERIES: [(str, str); 27] = [
+    ("author", "author{login ...on User{id name}}"),
+    ("mergedBy", "mergedBy{login ...on User{id name}}"),
+    ("headRepositoryOwner", "headRepositoryOwner{id login ...on User{name}}"),
+    ("headRepository", "headRepository{id name nameWithOwner}"),
+    ("assignees", "assignees(first:100){nodes{id login name databaseId}}"),
+    ("labels", "labels(first:100){nodes{id name description color}}"),
+    ("milestone", "milestone{number title description dueOn}"),
+    ("reactionGroups", "reactionGroups{content users{totalCount}}"),
+    ("mergeCommit", "mergeCommit{oid}"),
+    ("potentialMergeCommit", "potentialMergeCommit{oid}"),
+    ("autoMergeRequest", "autoMergeRequest{authorEmail commitBody commitHeadline mergeMethod enabledAt enabledBy{login ...on User{id name}}}"),
+    ("comments", "comments(first:100){$COMMENT}"),
+    ("reviewRequests", "reviewRequests(first:100){nodes{requestedReviewer{__typename ...on User{login}...on Team{organization{login}name slug}}}}"),
+    ("reviews", "reviews(first:100){$REVIEW}"),
+    ("latestReviews", "latestReviews(first:100){nodes{author{login} authorAssociation submittedAt body state}}"),
+    ("files", "files(first:100){nodes{additions deletions path changeType}}"),
+    ("commits", "commits(first:100){nodes{commit{authors(first:100){nodes{name email user{id login}}}messageHeadline messageBody oid committedDate authoredDate}}}"),
+    ("statusCheckRollup", "statusCheckRollup:commits(last:1){nodes{commit{statusCheckRollup{contexts(first:100){$CONTEXTS}}}}}"),
+    ("closingIssuesReferences", "closingIssuesReferences(first:100){$LINKED}"),
+    ("closedByPullRequestsReferences", "closedByPullRequestsReferences(first:100){$LINKED}"),
+    ("issueType", "issueType{id name description color}"),
+    ("parent", "parent{id number title url state repository{nameWithOwner}}"),
+    ("subIssues", "subIssues(first:100){$RELATED}"),
+    ("subIssuesSummary", "subIssuesSummary{total completed percentCompleted}"),
+    ("blockedBy", "blockedBy(first:50){$RELATED}"),
+    ("blocking", "blocking(first:50){$RELATED}"),
+    ("stateReason", "stateReason"),
+]
+
+/// The selection for `fields`, asking for nothing else.
+fn selection(fields: [str], pull: bool) -> str {
+    let out: str = ""
+    for f in fields {
+        if pull && listed(ISSUE_FIELDS, f) { continue }
+        out.push(" ")
+        let q: str = f.clone()
+        for e in QUERIES { if e.0 == f { q = e.1.clone() } }
+        out.push(q)
+    }
+    out
+}
+
+fn author_of(v: J) -> J fails { Original } {
+    let id = text_at(v, "id")?
+    let login = text_at(v, "login")?
+    if id == "" { return .Obj([pair("is_bot", .Bool(true)), pair("login", .Str("app/$login"))]) }
+    let name = text_at(v, "name")?
+    // Go escapes HTML here though nowhere else in this output.
+    if name.contains("<") || name.contains(">") || name.contains("&") { fail Original {} }
+    .Obj([pair("id", .Str(id)), pair("is_bot", .Bool(false)), pair("login", .Str(login)), pair("name", .Str(name))])
+}
+
+fn login_only(v: J, key: str) -> J fails { Original } { .Obj([pair("login", str_of(at(v, key), "login")?)]) }
+
+fn reactions(v: J) -> J fails { Original } {
+    let out: Vec<J> = []
+    match at(v, "reactionGroups") {
+        .Null => {}
+        .Arr(xs) => {
+            for x in xs {
+                let n = int_of(at(x, "users"), "totalCount")?
+                if n is .Int(0) { continue }
+                out.push(.Obj([pair("content", str_of(x, "content")?), pair("users", .Obj([pair("totalCount", n)]))]))
+            }
+        }
+        _ => fail Original {}
+    }
+    .Arr(out)
+}
+
+fn comment_of(c: J) -> J fails { Original } {
+    let ps = [pair("id", str_of(c, "id")?), pair("author", login_only(c, "author")?), pair("authorAssociation", str_of(c, "authorAssociation")?), pair("body", str_of(c, "body")?), pair("createdAt", time_of(c, "createdAt")?), pair("includesCreatedEdit", bool_of(c, "includesCreatedEdit")?), pair("isMinimized", bool_of(c, "isMinimized")?), pair("minimizedReason", str_of(c, "minimizedReason")?), pair("reactionGroups", reactions(c)?)].to_vec()
+    if text_at(c, "url")? != "" { ps.push(pair("url", str_of(c, "url")?)) }
+    ps.push(pair("viewerDidAuthor", bool_of(c, "viewerDidAuthor")?))
+    .Obj(ps)
+}
+
+fn review_of(c: J) -> J fails { Original } {
+    let ps = [pair("id", str_of(c, "id")?), pair("author", login_only(c, "author")?), pair("authorAssociation", str_of(c, "authorAssociation")?), pair("body", str_of(c, "body")?), pair("submittedAt", maybe_time(c, "submittedAt")?), pair("includesCreatedEdit", bool_of(c, "includesCreatedEdit")?), pair("reactionGroups", reactions(c)?), pair("state", str_of(c, "state")?)].to_vec()
+    if text_at(c, "url")? != "" { ps.push(pair("url", str_of(c, "url")?)) }
+    ps.push(pair("commit", .Obj([pair("oid", str_of(at(c, "commit"), "oid")?)])))
+    .Obj(ps)
+}
+
+fn linked_of(n: J) -> J fails { Original } {
+    let r = at(n, "repository")
+    let o = at(r, "owner")
+    let owner: J = .Obj([pair("id", str_of(o, "id")?), pair("login", str_of(o, "login")?)])
+    .Obj([pair("id", str_of(n, "id")?), pair("number", int_of(n, "number")?), pair("repository", .Obj([pair("id", str_of(r, "id")?), pair("name", str_of(r, "name")?), pair("owner", owner)])), pair("url", str_of(n, "url")?)])
+}
+
+fn related_of(n: J) -> J fails { Original } {
+    .Obj([pair("id", str_of(n, "id")?), pair("number", int_of(n, "number")?), pair("state", str_of(n, "state")?), pair("title", str_of(n, "title")?), pair("url", str_of(n, "url")?)])
+}
+
+fn check_context(c: J) -> J fails { Original } {
+    let kind = text_at(c, "__typename")?
+    if kind == "CheckRun" {
+        let flow = at(at(at(c, "checkSuite"), "workflowRun"), "workflow")
+        return .Obj([pair("__typename", .Str(kind)), pair("completedAt", time_of(c, "completedAt")?), pair("conclusion", str_of(c, "conclusion")?), pair("detailsUrl", str_of(c, "detailsUrl")?), pair("name", str_of(c, "name")?), pair("startedAt", time_of(c, "startedAt")?), pair("status", str_of(c, "status")?), pair("workflowName", str_of(flow, "name")?)])
+    }
+    .Obj([pair("__typename", .Str(kind)), pair("context", str_of(c, "context")?), pair("startedAt", time_of(c, "createdAt")?), pair("state", str_of(c, "state")?), pair("targetUrl", str_of(c, "targetUrl")?)])
+}
+
+/// Whether the rollup's list has the head commit. It is empty for a pull request without commits.
+fn has_head(pr: J) -> bool fails { Original } {
+    let .Arr(ns) = at(at(pr, "statusCheckRollup"), "nodes") else { fail Original {} }
+    ns.len() > 0
+}
+
+/// The rollup's contexts, or null.
+fn rollup(pr: J) -> view J from { pr } {
+    let commits = at(pr, "statusCheckRollup")
+    let ns = at(commits, "nodes")
+    let head = first_of_list(ns)
+    let commit = at(head, "commit")
+    let state = at(commit, "statusCheckRollup")
+    at(state, "contexts")
+}
+
+/// The first element, or the unnamed null of its place when there is none.
+fn first_of_list(v: J) -> view J from { v } {
+    if v is .Arr(xs) { if xs.len() > 0 { return xs[0] } }
+    v
+}
+
+/// One field of a pull request or issue, as Go prints it.
+fn export_field(v: J, f: str, issue: bool) -> J fails { Original } {
+    if listed(["additions", "deletions", "changedFiles", "number"], f) { return int_of(v, f)? }
+    if listed(["closed", "isCrossRepository", "isDraft", "maintainerCanModify", "isPinned"], f) { return bool_of(v, f)? }
+    if f == "createdAt" || f == "updatedAt" { return time_of(v, f)? }
+    if f == "closedAt" || f == "mergedAt" { return maybe_time(v, f)? }
+    if f == "fullDatabaseId" {
+        // Sent as text or as a number, depending on its size.
+        return str_of(v, f)?
+    }
+    if f == "author" { return author_of(at(v, f))? }
+    if f == "mergedBy" { return if at(v, f) is .Null { J.Null } else { author_of(at(v, f))? } }
+    if f == "mergeCommit" || f == "potentialMergeCommit" {
+        if at(v, f) is .Null { return .Null }
+        return .Obj([pair("oid", str_of(at(v, f), "oid")?)])
+    }
+    if f == "milestone" {
+        let m = at(v, f)
+        if m is .Null { return .Null }
+        return .Obj([pair("number", int_of(m, "number")?), pair("title", str_of(m, "title")?), pair("description", str_of(m, "description")?), pair("dueOn", maybe_time(m, "dueOn")?)])
+    }
+    if f == "autoMergeRequest" {
+        let m = at(v, f)
+        if m is .Null { return .Null }
+        let ps: Vec<Pair> = []
+        for k in ["authorEmail", "commitBody", "commitHeadline"] { ps.push(pair(k, if at(m, k) is .Null { J.Null } else { str_of(m, k)? })) }
+        ps.push(pair("mergeMethod", str_of(m, "mergeMethod")?))
+        ps.push(pair("enabledAt", time_of(m, "enabledAt")?))
+        ps.push(pair("enabledBy", author_of(at(m, "enabledBy"))?))
+        return .Obj(ps)
+    }
+    if f == "headRepositoryOwner" {
+        let o = at(v, f)
+        let ps: Vec<Pair> = []
+        for k in ["id", "name"] { if text_at(o, k)? != "" { ps.push(pair(k, str_of(o, k)?)) } }
+        ps.push(pair("login", str_of(o, "login")?))
+        return .Obj(ps)
+    }
+    if f == "headRepository" {
+        let r = at(v, f)
+        if r is .Null { return .Null }
+        return .Obj([pair("id", str_of(r, "id")?), pair("name", str_of(r, "name")?), pair("nameWithOwner", str_of(r, "nameWithOwner")?)])
+    }
+    if f == "assignees" {
+        let out: Vec<J> = []
+        for n in nodes(v, f)? { out.push(.Obj([pair("id", str_of(n, "id")?), pair("login", str_of(n, "login")?), pair("name", str_of(n, "name")?), pair("databaseId", int_of(n, "databaseId")?)])) }
+        return .Arr(out)
+    }
+    if f == "labels" {
+        let out: Vec<J> = []
+        for n in nodes(v, f)? { out.push(.Obj([pair("id", str_of(n, "id")?), pair("name", str_of(n, "name")?), pair("description", str_of(n, "description")?), pair("color", str_of(n, "color")?)])) }
+        return .Arr(out)
+    }
+    if f == "reactionGroups" { return reactions(v)? }
+    if f == "comments" {
+        let out: Vec<J> = []
+        for n in nodes(v, f)? { out.push(comment_of(n)?) }
+        return .Arr(out)
+    }
+    if f == "reviews" || f == "latestReviews" {
+        let out: Vec<J> = []
+        for n in nodes(v, f)? { out.push(review_of(n)?) }
+        return .Arr(out)
+    }
+    if f == "files" {
+        let out: Vec<J> = []
+        // Null while GitHub is still computing them.
+        for n in nodes(v, f)? { out.push(.Obj([pair("path", str_of(n, "path")?), pair("additions", int_of(n, "additions")?), pair("deletions", int_of(n, "deletions")?), pair("changeType", str_of(n, "changeType")?)])) }
+        return .Arr(out)
+    }
+    if f == "commits" {
+        let out: Vec<J> = []
+        for n in nodes(v, f)? {
+            let c = at(n, "commit")
+            let who: Vec<J> = []
+            for w in nodes(c, "authors")? {
+                let u = at(w, "user")
+                who.push(.Obj([pair("email", str_of(w, "email")?), pair("id", str_of(u, "id")?), pair("login", str_of(u, "login")?), pair("name", str_of(w, "name")?)]))
+            }
+            out.push(.Obj([pair("authoredDate", time_of(c, "authoredDate")?), pair("authors", .Arr(who)), pair("committedDate", time_of(c, "committedDate")?), pair("messageBody", str_of(c, "messageBody")?), pair("messageHeadline", str_of(c, "messageHeadline")?), pair("oid", str_of(c, "oid")?)]))
+        }
+        return .Arr(out)
+    }
+    if f == "reviewRequests" {
+        let out: Vec<J> = []
+        for n in nodes(v, f)? {
+            let r = at(n, "requestedReviewer")
+            let kind = text_at(r, "__typename")?
+            if kind == "User" { out.push(.Obj([pair("__typename", .Str(kind)), pair("login", str_of(r, "login")?)])) } else if kind == "Team" {
+                let slug = "${text_at(at(r, "organization"), "login")?}/${text_at(r, "slug")?}"
+                out.push(.Obj([pair("__typename", .Str(kind)), pair("name", str_of(r, "name")?), pair("slug", .Str(slug))]))
+            }
+        }
+        return .Arr(out)
+    }
+    if f == "statusCheckRollup" {
+        if !has_head(v)? { return .Null }
+        let c = rollup(v)
+        let out: Vec<J> = []
+        if c is .Null { return .Arr(out) }
+        let .Arr(ns) = at(c, "nodes") else { fail Original {} }
+        for n in ns { out.push(check_context(n)?) }
+        return .Arr(out)
+    }
+    if f == "closingIssuesReferences" || f == "closedByPullRequestsReferences" {
+        let out: Vec<J> = []
+        if at(v, f) is .Null && issue { return .Arr(out) }
+        for n in nodes(v, f)? { out.push(linked_of(n)?) }
+        return .Arr(out)
+    }
+    if f == "issueType" {
+        let t = at(v, f)
+        if t is .Null { return .Null }
+        return .Obj([pair("id", str_of(t, "id")?), pair("name", str_of(t, "name")?), pair("description", str_of(t, "description")?), pair("color", str_of(t, "color")?)])
+    }
+    if f == "parent" { return if at(v, f) is .Null { J.Null } else { related_of(at(v, f))? } }
+    if f == "subIssues" || f == "blockedBy" || f == "blocking" {
+        let out: Vec<J> = []
+        if !(at(v, f) is .Null) { for n in nodes(v, f)? { out.push(related_of(n)?) } }
+        return .Obj([pair("nodes", .Arr(out)), pair("totalCount", int_of(at(v, f), "totalCount")?)])
+    }
+    if f == "subIssuesSummary" {
+        let t = at(v, f)
+        let share: J = match at(t, "percentCompleted") {
+            .Null => J.Int(0)
+            .Num(x) => J.Num(x)
+            _ => fail Original {}
+        }
+        return .Obj([pair("completed", int_of(t, "completed")?), pair("percentCompleted", share), pair("total", int_of(t, "total")?)])
+    }
+    str_of(v, f)?
+}
+
+fn export_item(v: J, fields: [str], issue: bool) -> J fails { Original } {
+    let ps: Vec<Pair> = []
+    for f in fields { ps.push(Pair { key: f.clone(), val: export_field(v, f, issue)? }) }
+    .Obj(sort_pairs(move ps))
+}
+
+const VIEW_FLAGS: [Flag; 3] = [
+    Flag { name: "repo", short: 'R', kind: .Value },
+    Flag { name: "json", kind: .Value },
+    Flag { name: "jq", short: 'q', kind: .Value },
+]
+
+/// Which pull request or issue: `N`, `#N` with `-R`, or a github.com URL.
+fn read_target(a: Args, issue: bool) -> (Repo, i64) fails { Original } {
+    if a.rest.len() != 1 { fail Original {} }
+    let t: view str = a.rest[0]
+    if t.starts_with("https://github.com/") {
+        let tail = t[19..t.len()].clone()
+        let parts = tail.split("/")
+        if parts.len() < 4 || !(parts[2] == "pull" || (issue && parts[2] == "issues")) { fail Original {} }
+        let n = read_number(parts[3])?
+        // What may follow the number doesn't change it, but keep to the plain forms.
+        if parts.len() > 5 || (parts.len() == 5 && !listed(["", "files", "commits", "checks", "changes"], parts[4])) { fail Original {} }
+        if !repo_part(parts[0]) || !repo_part(parts[1]) { fail Original {} }
+        return (Repo { owner: parts[0].clone(), name: parts[1].clone() }, n)
+    }
+    let n = read_number(t[(if t.starts_with("#") { 1 } else { 0 })..t.len()])?
+    (repo_flag(a)?, n)
+}
+
+fn read_number(t: str) -> i64 fails { Original } {
+    let d: [u8] = t
+    if d.len() == 0 || d.len() > 9 || d[0] == '0' { fail Original {} }
+    for i in 0..d.len() { if !digit(d, i) { fail Original {} } }
+    std.num.parse_i64(t) ?? fail Original {}
+}
+
+fn run_view(words: [str], s: Setup, issue: bool) -> Done needs { Wire, Exec, std.sys.Env } fails { Original, Broken } {
+    let a = read_args(words, VIEW_FLAGS)?
+    let known: Vec<str> = [f.clone() for f in SHARED_FIELDS]
+    if issue { for f in ISSUE_FIELDS { known.push(f.clone()) } } else { for f in PULL_FIELDS { known.push(f.clone()) } }
+    let fields = json_fields(a, known)?
+    check_filter(a)?
+    let (repo, number) = read_target(a, issue)?
+    let paged = false
+    for f in fields { if listed(["comments", "reviews", "statusCheckRollup", "closingIssuesReferences", "closedByPullRequestsReferences"], f) { paged = true } }
+    let id: str = if paged && !fields.contains("id") { " id" } else { "" }
+    let hints = !issue && s.agent != "" && s.newer()
+    if hints && !fields.contains("state") { id.push(" state") }
+    let query: str = if issue {
+        "query($$o:String!,$$r:String!,$$n:Int!){repository(owner:$$o,name:$$r){it:issueOrPullRequest(number:$$n){__typename ...on Issue{${selection(fields, false)}$id}...on PullRequest{${selection(fields, true)}$id}}}}"
+    } else { "query($$o:String!,$$r:String!,$$n:Int!){repository(owner:$$o,name:$$r){it:pullRequest(number:$$n){${selection(fields, true)}$id}}}" }
+    let line = open_line(s, API)?
+    defer close_line(move line)
+    let data = graphql(s, mut line, query, [pair("o", .Str(repo.owner.clone())), pair("r", .Str(repo.name.clone())), pair("n", .Int(number))])?
+    let it = at(at(data, "repository"), "it").to_owned()
+    if !(it is .Obj(_)) { fail Original {} }
+    if paged { load_pages(s, mut line, mut it, fields)? }
+    let done = print_export(export_item(it, fields, issue)?, a, s)?
+    if hints && !listed(["MERGED", "CLOSED"], text_at(it, "state")?) {
+        let url: str = if fields.contains("url") { text_at(it, "url")? } else { "" }
+        if url == "" { url = "https://github.com/${repo.owner}/${repo.name}/pull/$number" }
+        next_line(s, mut line)?
+        done.before = listen_hint(s, mut line, url)
+    }
+    done
+}
+
+/// A connection with more pages: where its nodes go and how to ask for the rest.
+struct More { field: str, ask: str, cursor: str }
+
+fn page_after(c: J) -> Option<str> fails { Original } {
+    let p = at(c, "pageInfo")
+    if !flag_at(p, "hasNextPage") { return .None }
+    .Some(text_at(p, "endCursor")?)
+}
+
+fn connection(it: J, f: str) -> view J from { it } {
+    if f == "statusCheckRollup" { rollup(it) } else { at(it, f) }
+}
+
+/// Fetches what is left of every long list, all of them in one request per round.
+fn load_pages(s: Setup, mut l: Line, mut it: J, fields: [str]) needs { Wire, Exec } fails { Original, Broken } {
+    let id = text_at(it, "id")?
+    let kind = text_at(it, "__typename")?
+    let todo: Vec<More> = []
+    for f in fields {
+        let body: str = if f == "comments" { COMMENT } else if f == "reviews" { REVIEW_MORE } else if f == "statusCheckRollup" { CONTEXTS } else if f == "closingIssuesReferences" || f == "closedByPullRequestsReferences" { LINKED } else { continue }
+        if page_after(connection(it, f))? is .Some(c) { todo.push(More { field: f.clone(), ask: body, cursor: c.clone() }) }
+    }
+    while todo.len() > 0 {
+        next_line(s, mut l)?
+        let q = "query($$id:ID!){node(id:$$id){...on ${if kind == "Issue" { "Issue" } else { "PullRequest" }}{"
+        for m in todo {
+            let c = std.bytes.Bytes.new()
+            write_text(m.cursor, .Plain, mut c)
+            let after = c.to_str() ?? fail Original {}
+            if m.field == "statusCheckRollup" { q.push("statusCheckRollup:commits(last:1){nodes{commit{statusCheckRollup{contexts(first:100,after:$after){${m.ask}}}}}}") } else { q.push(" ${m.field}(first:100,after:$after){${m.ask}}") }
+        }
+        q.push("}}}")
+        let data = graphql(s, mut l, q, [pair("id", .Str(id.clone()))])?
+        let node = at(data, "node")
+        let left: Vec<More> = []
+        for m in todo {
+            let c = connection(node, m.field)
+            let .Arr(more) = at(c, "nodes") else { fail Original {} }
+            append_nodes(mut it, m.field, more)?
+            if page_after(c)? is .Some(next) { left.push(More { field: m.field.clone(), ask: m.ask.clone(), cursor: next.clone() }) }
+        }
+        todo = left
+    }
+}
+
+/// Adds `more` to the nodes under `path`'s connection.
+fn append_nodes(mut v: J, field: str, more: [J]) fails { Original } {
+    let path: Vec<str> = if field == "statusCheckRollup" { ["statusCheckRollup", "nodes", "0", "commit", "statusCheckRollup", "contexts", "nodes"] } else { [field.clone(), "nodes"] }
+    v = append_at(std.mem.replace(mut v, J.Null), path, 0, more)?
+}
+
+fn append_at(move v: J, path: [str], i: u64, more: [J]) -> J fails { Original } {
+    match move v {
+        .Arr(xs) => {
+            if i == path.len() {
+                for m in more { xs.push(m.clone()) }
+                return .Arr(xs)
+            }
+            if xs.len() == 0 { fail Original {} }
+            xs[0] = append_at(std.mem.replace(mut xs[0], J.Null), path, i + 1, more)?
+            .Arr(xs)
+        }
+        .Obj(ps) => {
+            for k in 0..ps.len() {
+                if ps[k].key == path[i] {
+                    ps[k].val = append_at(std.mem.replace(mut ps[k].val, J.Null), path, i + 1, more)?
+                    return .Obj(ps)
+                }
+            }
+            fail Original {}
+        }
+        _ => fail Original {}
+    }
+}
+
+const LIST_FLAGS: [Flag; 12] = [
+    Flag { name: "repo", short: 'R', kind: .Value },
+    Flag { name: "json", kind: .Value },
+    Flag { name: "jq", short: 'q', kind: .Value },
+    Flag { name: "limit", short: 'L', kind: .Value },
+    Flag { name: "state", short: 's', kind: .Value },
+    Flag { name: "base", short: 'B', kind: .Value },
+    Flag { name: "head", short: 'H', kind: .Value },
+    Flag { name: "label", short: 'l', kind: .Value },
+    Flag { name: "author", short: 'A', kind: .Value },
+    Flag { name: "assignee", short: 'a', kind: .Value },
+    Flag { name: "search", short: 'S', kind: .Value },
+    Flag { name: "draft", short: 'd', kind: .Switch },
+]
+
+/// Whether the search words name a state themselves, which lifts the default of open ones.
+fn names_state(q: str) -> bool fails { Original } {
+    let any = false
+    for w in ["is:closed", "is:merged", "state:closed", "state:merged", "merged:", "closed:"] { if q.contains(w) { any = true } }
+    if !any { return false }
+    let d: [u8] = q
+    for c in d { if c == '"' || c == '\'' || c == '\\' || c == '#' || c >= 0x80 || (c < 0x20 && c != 9 && c != 10) { fail Original {} } }
+    for w in q.replace("\n", " ").replace("\t", " ").split(" ") {
+        if listed(["is:closed", "is:merged", "state:closed", "state:merged"], w) || w.starts_with("merged:") || w.starts_with("closed:") { return true }
+    }
+    false
+}
+
+fn qualifier(mut q: str, name: str, value: str) fails { Original } {
+    if value == "" { return }
+    let d: [u8] = value
+    let quote = false
+    for c in d {
+        if c == ' ' { quote = true }
+        if c < 0x20 || c == '"' || (c >= 0x7F && quote) || (c == '\\' && value.contains(" ")) || (c >= 0x7F && value.contains(" ")) { fail Original {} }
+    }
+    q.push(if quote { " $name:\"$value\"" } else { " $name:$value" })
+}
+
+fn run_pr_list(words: [str], s: Setup) -> Done needs { Wire, Exec } fails { Original, Broken } {
+    let a = read_args(words, LIST_FLAGS)?
+    if a.rest.len() != 0 { fail Original {} }
+    let known: Vec<str> = [f.clone() for f in SHARED_FIELDS]
+    for f in PULL_FIELDS { known.push(f.clone()) }
+    let fields = json_fields(a, known)?
+    check_filter(a)?
+    let repo = repo_flag(a)?
+    let limit = read_number(a.last("limit") ?? "30")?
+    let state = std.text.ascii_lower_str(a.last("state") ?? "open")
+    if !listed(["open", "closed", "merged", "all"], state) { fail Original {} }
+    let search = a.last("search") ?? ""
+    let labels: Vec<str> = []
+    for v in a.all("label") {
+        if v.contains("\"") { fail Original {} }
+        for p in v.split(",") { labels.push(p.clone()) }
+    }
+    let author = a.last("author") ?? ""
+    let assignee = a.last("assignee") ?? ""
+    let base = a.last("base") ?? ""
+    let head = a.last("head") ?? ""
+    let wanted = selection(fields, true)
+    let vars: Vec<Pair> = []
+    let query: str = ""
+    let by_search = a.has("draft") || author != "" || assignee != "" || search != "" || labels.len() > 0
+    if by_search {
+        let st = if state == "open" && names_state(search)? { "" } else { state }
+        let q: str = ""
+        qualifier(mut q, "assignee", assignee)?
+        qualifier(mut q, "author", author)?
+        qualifier(mut q, "base", base)?
+        if a.has("draft") { q.push(" draft:true") }
+        qualifier(mut q, "head", head)?
+        if st == "merged" { q.push(" is:merged") }
+        let tags: Vec<str> = []
+        for l in labels {
+            let t: str = ""
+            qualifier(mut t, "label", l)?
+            if t != "" { tags.push(t) }
+        }
+        tags.sort()
+        for t in tags { q.push(t) }
+        q.push(" repo:${repo.owner}/${repo.name}")
+        if st == "open" || st == "closed" { q.push(" state:$st") }
+        q.push(" type:pr")
+        let whole = if search == "" { q[1..q.len()].clone() } else { "( $search )$q" }
+        vars.push(pair("q", .Str(whole)))
+        // gh first asks which search types exist. If GitHub drops this one, the query fails and gh runs.
+        query = "query($$q:String!,$$limit:Int!,$$after:String){search(query:$$q,type:ISSUE_ADVANCED,first:$$limit,after:$$after){nodes{...on PullRequest{$wanted}}pageInfo{hasNextPage endCursor}}}"
+    } else {
+        let states: str = if state == "open" { "OPEN" } else if state == "closed" { "CLOSED,MERGED" } else if state == "merged" { "MERGED" } else { "OPEN,CLOSED,MERGED" }
+        vars.push(pair("o", .Str(repo.owner)))
+        vars.push(pair("r", .Str(repo.name)))
+        let more: str = ""
+        let decl: str = ""
+        if base != "" {
+            vars.push(pair("base", .Str(base)))
+            decl.push(",$$base:String")
+            more.push(",baseRefName:$$base")
+        }
+        if head != "" {
+            vars.push(pair("head", .Str(head)))
+            decl.push(",$$head:String")
+            more.push(",headRefName:$$head")
+        }
+        query = "query($$o:String!,$$r:String!,$$limit:Int!,$$after:String$decl){repository(owner:$$o,name:$$r){pullRequests(states:[$states],first:$$limit,after:$$after,orderBy:{field:CREATED_AT,direction:DESC}$more){nodes{$wanted}pageInfo{hasNextPage endCursor}}}}"
+    }
+    let line = open_line(s, API)?
+    defer close_line(move line)
+    let out: Vec<J> = []
+    let seen: Set<i64> = Set.new()
+    let cursor: Option<str> = .None
+    let page: i64 = if limit < 100 { limit } else { 100 }
+    loop {
+        let now = vars.clone()
+        now.push(pair("limit", .Int(page)))
+        if cursor is .Some(c) { now.push(pair("after", .Str(c))) }
+        let data = graphql(s, mut line, query, now)?
+        let list = if by_search { at(data, "search") } else { at(at(data, "repository"), "pullRequests") }
+        let .Arr(ns) = at(list, "nodes") else { fail Original {} }
+        for n in ns {
+            // Repeats across pages are dropped by number, but only if the number was asked for.
+            if fields.contains("number") {
+                let .Int(k) = int_of(n, "number")? else { fail Original {} }
+                if k > 0 && !seen.insert(k) { continue }
+            }
+            out.push(export_item(n, fields, false)?)
+            if out.len().to_i64() == limit { break }
+        }
+        if out.len().to_i64() == limit { break }
+        let .Some(next) = page_after(list)? else { break }
+        cursor = .Some(next.clone())
+        let left = limit - out.len().to_i64()
+        if left < page { page = left }
+        next_line(s, mut line)?
+    }
+    print_export(.Arr(out), a, s)?
+}

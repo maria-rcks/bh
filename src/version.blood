@@ -1,0 +1,85 @@
+/// Which version the original on this machine is. Only versions that were compared are imitated.
+namespace bh
+
+/// Compared byte for byte with these.
+const COMPARED: [str; 3] = ["2.102.0", "2.103.3", "2.108.0"]
+
+/// Whether the original is a gh with gojq 0.12.20, the wider look for escape sequences and the hint
+/// for agents. What the versions between these print wasn't looked at, so they aren't in the list.
+fn Setup.newer(s: Setup) -> bool { s.version == "2.108.0" }
+
+/// The original's version when it is one of `COMPARED`.
+///
+/// It is asked once and remembered together with the file's size, times and inode, so an update is
+/// noticed and every other call costs one `stat` and one small read. Where the answer can't be kept,
+/// the original runs, rather than being started twice for each call.
+fn compared_version() -> str needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { Original } {
+    let path = original_path() ?? fail Original {}
+    let mark = file_mark(path)?
+    let dir = cache_folder() ?? fail Original {}
+    let note = "$dir/original"
+    let known = std.sys.Fs.read_text(note) ?? ""
+    let version: str = if known.starts_with(mark) { known[mark.len()..known.len()].trim().clone() } else { ask_version(path, mark, dir, note)? }
+    if !listed(COMPARED, version) { fail Original {} }
+    version
+}
+
+/// Where notes are kept from one call to the next.
+fn cache_folder() -> Option<str> needs { std.sys.Env } {
+    let base = env_text("XDG_CACHE_HOME")
+    if !base.starts_with("/") {
+        base = env_text("HOME")
+        if !base.starts_with("/") { return .None }
+        base = "$base/.cache"
+    }
+    .Some("$base/blood-gh")
+}
+
+/// One line that changes whenever the file does.
+fn file_mark(path: str) -> str needs { std.sys.Fs } fails { Original } {
+    let st = std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(path)) ?? fail Original {}
+    "$path ${st.len} ${st.modified.ns} ${st.changed.ns} ${st.inode} ${st.dev}\n"
+}
+
+fn ask_version(path: str, mark: str, dir: str, note: str) -> str needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { Original } {
+    // A script's own file doesn't change when what it starts does.
+    let head = std.bytes.Bytes.new()
+    let fd = std.sys.Fs.open(path, .Read) ?? fail Original {}
+    let got = try std.sys.Fs.read_at(fd, 0, 2, mut head)
+    std.sys.Fs.close_quiet(move fd)
+    if got is .Err(_) || head.len() < 2 || head.view_of().starts_with("#!") { fail Original {} }
+    // Make sure the answer can be kept before asking.
+    if !(std.sys.Fs.exists(dir) ?? fail Original {}) {
+        let parent = std.path.parent(dir) ?? fail Original {}
+        std.sys.Fs.make_dir_all(parent) ?? fail Original {}
+        std.sys.Fs.create_dir_mode(dir, 448) ?? ()
+    }
+    let draft = "$note.${std.sys.Process.pid()}"
+    std.sys.write_text(draft, "") ?? fail Original {}
+    let cmd = std.sys.command(path)
+    std.sys.arg(mut cmd, "--version")
+    cmd.env = .Some(["HOME=${env_text("HOME")}", "PATH=/usr/bin:/bin"])
+    cmd.stderr = .Null
+    let said = try std.sys.Process.run_status(cmd)
+    let version: str = ""
+    if said is .Ok(o) {
+        // `gh version 2.102.0 (2026-09-30)`
+        let words = o.stdout.split(" ")
+        if words.len() > 2 && words[0] == "gh" && words[1] == "version" { version = words[2].trim().clone() }
+    }
+    // An ask that failed says nothing about gh. Kept, it would send every later call away.
+    if version == "" {
+        std.sys.Fs.remove(draft) ?? ()
+        fail Original {}
+    }
+    let kept = try {
+        std.sys.write_text(draft, "$mark$version\n")?
+        std.sys.Fs.rename(draft, note)?
+        true
+    } catch { std.sys.IoError { .. } => false }
+    if !kept {
+        std.sys.Fs.remove(draft) ?? ()
+        fail Original {}
+    }
+    version
+}

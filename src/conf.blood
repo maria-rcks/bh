@@ -1,0 +1,162 @@
+/// What gh would read before its first request: the environment, `config.yml` and `hosts.yml`.
+namespace bh
+
+pub struct Setup {
+    token: str
+    /// gh's own `http_unix_socket` setting, or empty.
+    socket: str
+    agent: str
+    /// The original's version, which is also ours.
+    version: str
+}
+
+bundle Outside = { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Process }
+
+/// Set to anything, these change where gh connects, what it prints or how.
+const UNUSUAL: [str; 21] = ["GH_FORCE_TTY", "GH_DEBUG", "DEBUG", "GH_COBRA", "GH_REPO", "GH_ENTERPRISE_TOKEN", "GITHUB_ENTERPRISE_TOKEN", "GH_TELEMETRY", "HTTP_PROXY", "http_proxy", "HTTPS_PROXY", "https_proxy", "ALL_PROXY", "all_proxy", "SSL_CERT_FILE", "SSL_CERT_DIR", "GODEBUG", "CODESPACES", "CLICOLOR_FORCE", "GH_WANT_HELPER_PROCESS", "GH_ACCESSIBLE_COLORS"]
+
+fn env_text(name: str) -> str needs { std.sys.Env } { std.sys.Env.var(name) ?? "" }
+
+/// Everything about this call that isn't in its arguments, or the original when any of it is unusual.
+fn read_setup() -> Setup needs { Outside, Exec } fails { Original } {
+    if std.sys.Stdio.is_tty(1) { fail Original {} }
+    // With a closed stream the next file opened takes its place; what gh does then is its own.
+    if Exec.fcntl(1, 1) < 0 || Exec.fcntl(2, 1) < 0 { fail Original {} }
+    if env_text("BLOOD_TOOLS_OFF") == "1" { fail Original {} }
+    for n in UNUSUAL { if std.sys.Env.var_bytes(n) is .Some(v) { if v.len() > 0 { fail Original {} } } }
+    let host = env_text("GH_HOST")
+    if host != "" && host != "github.com" { fail Original {} }
+    let home = env_text("HOME")
+    let dir = env_text("GH_CONFIG_DIR")
+    if dir == "" {
+        let xdg = env_text("XDG_CONFIG_HOME")
+        if xdg != "" { dir = "$xdg/gh" } else if home != "" { dir = "$home/.config/gh" } else { fail Original {} }
+    }
+    let general = read_yaml("$dir/config.yml")?
+    // Without this line gh first migrates the file.
+    if yaml_get(general, "version") != "1" { fail Original {} }
+    let telemetry = yaml_get(general, "telemetry")
+    if telemetry != "" && telemetry != "enabled" && telemetry != "disabled" { fail Original {} }
+    let hosts = read_yaml("$dir/hosts.yml")?
+    // One known host is gh's default host; with several it is github.com.
+    let count: u64 = 0
+    let github = false
+    for h in hosts {
+        if h.path.contains("\n") { continue }
+        count += 1
+        if h.path == "github.com" { github = true }
+    }
+    if count == 1 && !github && host == "" { fail Original {} }
+    // A token that expires is gh's to renew.
+    for h in hosts { if h.path.ends_with("\nrefreshable_oauth_token") { fail Original {} } }
+    if yaml_get(hosts, "github.com\napi_host") != "" { fail Original {} }
+    let token = env_text("GH_TOKEN")
+    if token == "" { token = env_text("GITHUB_TOKEN") }
+    if token == "" { token = yaml_get(hosts, "github.com\noauth_token") }
+    // Then it is in the system's keyring, or nowhere.
+    if token == "" { fail Original {} }
+    Setup { token, socket: yaml_get(general, "http_unix_socket"), agent: agent_name(), version: compared_version()? }
+}
+
+struct Setting { path: str, value: str }
+
+fn yaml_get(ls: [Setting], path: str) -> str {
+    for l in ls { if l.path == path { return l.value.clone() } }
+    ""
+}
+
+/// Nested `key: value` lines, each with its keys joined by newlines. The files gh writes hold
+/// nothing else; any other YAML goes to the original.
+fn read_yaml(file: str) -> Vec<Setting> needs { std.sys.Fs } fails { Original } {
+    let text = std.sys.Fs.read_text(file) ?? fail Original {}
+    parse_yaml(text)?
+}
+
+fn parse_yaml(text: str) -> Vec<Setting> fails { Original } {
+    let out: Vec<Setting> = []
+    let indents: Vec<u64> = []
+    let keys: Vec<str> = []
+    let open = true
+    for line in text.lines() {
+        let d: [u8] = line
+        let at: u64 = 0
+        while at < d.len() && d[at] == ' ' { at += 1 }
+        if at == d.len() || d[at] == '#' { continue }
+        let colon = at
+        while colon < d.len() && (word_part(d[colon]) || d[colon] == '-' || d[colon] == '.') { colon += 1 }
+        if colon == at || colon >= d.len() || d[colon] != ':' || d[at] == '-' { fail Original {} }
+        if colon + 1 < d.len() && d[colon + 1] != ' ' { fail Original {} }
+        let closed = false
+        while indents.len() > 0 && indents[indents.len() - 1] > at {
+            closed = true
+            let _ = indents.pop() ?? 0
+            let _ = keys.pop() ?? ""
+        }
+        if indents.len() > 0 && indents[indents.len() - 1] == at {
+            let _ = keys.pop() ?? ""
+        } else {
+            // Deeper is only right below a key that had no value of its own.
+            // Coming back out of a block has to land on a level that is there.
+            if !open || closed || (indents.len() == 0 && at != 0) { fail Original {} }
+            indents.push(at)
+        }
+        keys.push(line[at..colon].clone())
+        let raw = line[colon + 1..line.len()].trim().clone()
+        let quoted = quoted_plain(raw)
+        let value: str = if quoted is .Some(q) { q.clone() } else { raw.clone() }
+        if quoted is .None {
+            let v: [u8] = value
+            for i in 0..v.len() {
+                let c = v[i]
+                let quiet = word_part(c) || c == '-' || c == '.' || c == '/' || c == '+' || c == '=' || c == ' ' || c == ':' || c == '@' || c == ','
+                if !quiet || (i == 0 && !(word_part(c) || c == '/')) { fail Original {} }
+                if c == ':' && (i + 1 == v.len() || v[i + 1] == ' ') { fail Original {} }
+            }
+            if listed(["null", "Null", "NULL", "true", "false", "yes", "no", "on", "off"], value) { fail Original {} }
+        }
+        // Only a key with nothing after it can have lines of its own below.
+        open = raw.len() == 0
+        let path = std.text.join(keys, "\n")
+        // Of a key that is there twice, gh takes the first and this would mix the two.
+        for o in out { if o.path == path { fail Original {} } }
+        out.push(Setting { path, value })
+    }
+    out
+}
+
+/// What stands between the quotes when `v` is one quoted value that needs no reading: printable ASCII
+/// without that quote and, between double ones, without a backslash.
+fn quoted_plain(v: str) -> Option<str> {
+    let d: [u8] = v
+    if d.len() < 2 { return .None }
+    let q = d[0]
+    if (q != '"' && q != '\'') || d[d.len() - 1] != q { return .None }
+    // gh drops a space at the edge of a token, so its place matters.
+    if d.len() > 2 && (d[1] == ' ' || d[d.len() - 2] == ' ') { return .None }
+    for i in 1..d.len() - 1 {
+        let c = d[i]
+        if c < 0x20 || c >= 0x7F || c == q || (c == '\\' && q == '"') { return .None }
+    }
+    .Some(v[1..v.len() - 1].clone())
+}
+
+/// The agent gh names in its User-Agent.
+fn agent_name() -> str needs { std.sys.Env } {
+    let own = env_text("AI_AGENT")
+    if own != "" {
+        let d: [u8] = own
+        let ok = true
+        for c in d { if !(word_part(c) || c == '-') { ok = false } }
+        if ok { return own }
+    }
+    if env_text("AGENT") == "amp" { return "amp" }
+    if env_text("CODEX_SANDBOX") != "" || env_text("CODEX_CI") != "" || env_text("CODEX_THREAD_ID") != "" { return "codex" }
+    for p in AGENTS { if env_text(p.0) != "" { return p.1.clone() } }
+    if env_text("CURSOR_EXTENSION_HOST_ROLE") == "agent-exec" { return "cursor-cli" }
+    if env_text("TERM_PROGRAM") == "kiro" { return "kiro" }
+    if env_text("PATH").contains("/.pi/agent") { return "pi" }
+    if env_text("GOOSE_PROVIDER") != "" { return "goose" }
+    ""
+}
+
+const AGENTS: [(str, str); 11] = [("GEMINI_CLI", "gemini-cli"), ("COPILOT_CLI", "copilot-cli"), ("OPENCODE", "opencode"), ("ANTIGRAVITY_AGENT", "antigravity"), ("AUGMENT_AGENT", "augment-cli"), ("REPL_ID", "replit"), ("CLAUDE_CODE_IS_COWORK", "cowork"), ("CLAUDECODE", "claude-code"), ("CLAUDE_CODE", "claude-code"), ("CURSOR_TRACE_ID", "cursor"), ("CURSOR_AGENT", "cursor-cli")]

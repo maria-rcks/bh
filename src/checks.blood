@@ -1,0 +1,456 @@
+/// `gh pr checks` and `gh pr diff`.
+namespace bh
+
+struct Check { name: str, state: str, started: str, completed: str, link: str, bucket: str, event: str, workflow: str, about: str, context: str, required: bool }
+
+const CHECK_FIELDS: [str; 9] = ["name", "state", "startedAt", "completedAt", "link", "bucket", "event", "workflow", "description"]
+
+const CHECK_FLAGS: [Flag; 4] = [
+    Flag { name: "repo", short: 'R', kind: .Value },
+    Flag { name: "json", kind: .Value },
+    Flag { name: "jq", short: 'q', kind: .Value },
+    Flag { name: "required", kind: .Switch },
+]
+
+fn bucket_of(state: str) -> str {
+    if state == "SUCCESS" { return "pass" }
+    if state == "SKIPPED" || state == "NEUTRAL" { return "skipping" }
+    if listed(["ERROR", "FAILURE", "TIMED_OUT", "ACTION_REQUIRED"], state) { return "fail" }
+    if state == "CANCELLED" { return "cancel" }
+    "pending"
+}
+
+fn read_check(c: J) -> Check fails { Original } {
+    let run = at(at(c, "checkSuite"), "workflowRun")
+    let state = text_at(c, "state")?
+    if state == "" { state = if text_at(c, "status")? == "COMPLETED" { text_at(c, "conclusion")? } else { text_at(c, "status")? } }
+    let link = text_at(c, "detailsUrl")?
+    if link == "" { link = text_at(c, "targetUrl")? }
+    let context = text_at(c, "context")?
+    let name = text_at(c, "name")?
+    if name == "" { name = context.clone() }
+    Check { name, bucket: bucket_of(state), state, started: time_text(c, "startedAt")?, completed: time_text(c, "completedAt")?, link, event: text_at(run, "event")?, workflow: text_at(at(run, "workflow"), "name")?, about: text_at(c, "description")?, context, required: flag_at(c, "isRequired") }
+}
+
+fn run_checks(words: [str], s: Setup) -> Done needs { Wire, Exec } fails { Original, Broken } {
+    let a = read_args(words, CHECK_FLAGS)?
+    let export = a.has("json")
+    if !export && a.has("jq") { fail Original {} }
+    let fields: Vec<str> = if export { json_fields(a, CHECK_FIELDS)? } else { [] }
+    check_filter(a)?
+    let (repo, number) = read_target(a, false)?
+    let required = a.has("required")
+    // gh finds the pull request, detects features and then asks for its checks. One query does it.
+    let line = open_line(s, API)?
+    defer close_line(move line)
+    let ps: Vec<Pair> = [pair("o", .Str(repo.owner)), pair("r", .Str(repo.name)), pair("n", .Int(number))]
+    let extra = if required { " isRequired(pullRequestNumber:$$n)" } else { "" }
+    let shape = "nodes{__typename ...on StatusContext{context state targetUrl createdAt description$extra}...on CheckRun{name checkSuite{workflowRun{event workflow{name}}}status conclusion startedAt completedAt detailsUrl$extra}}pageInfo{hasNextPage endCursor}"
+    let query = "query($$o:String!,$$r:String!,$$n:Int!,$$after:String){repository(owner:$$o,name:$$r){it:pullRequest(number:$$n){headRefName statusCheckRollup:commits(last:1){nodes{commit{statusCheckRollup{contexts(first:100,after:$$after){$shape}}}}}}}}"
+    let all: Vec<Check> = []
+    let branch: str = ""
+    let cursor: Option<str> = .None
+    loop {
+        let now = ps.clone()
+        if cursor is .Some(c) { now.push(pair("after", .Str(c))) }
+        let data = graphql(s, mut line, query, now)?
+        let it = at(at(data, "repository"), "it")
+        if !(it is .Obj(_)) { fail Original {} }
+        branch = text_at(it, "headRefName")?
+        if !has_head(it)? { fail Original {} }
+        let c = rollup(it)
+        if c is .Null { break }
+        let .Arr(ns) = at(c, "nodes") else { fail Original {} }
+        for n in ns { all.push(read_check(n)?) }
+        let .Some(next) = page_after(c)? else { break }
+        cursor = .Some(next.clone())
+        next_line(s, mut line)?
+    }
+    if all.len() == 0 { return Done { out: std.bytes.Bytes.new(), err: "no checks reported on the '$branch' branch\n", code: 1 } }
+    let checks = newest_only(all, required)
+    if checks.len() == 0 && required { return Done { out: std.bytes.Bytes.new(), err: "no required checks reported on the '$branch' branch\n", code: 1 } }
+    if export {
+        let out: Vec<J> = []
+        for c in checks {
+            let row: Vec<Pair> = []
+            for f in fields {
+                let v = if f == "name" { c.name.clone() } else if f == "state" { c.state.clone() } else if f == "startedAt" { c.started.clone() } else if f == "completedAt" { c.completed.clone() } else if f == "link" { c.link.clone() } else if f == "bucket" { c.bucket.clone() } else if f == "event" { c.event.clone() } else if f == "workflow" { c.workflow.clone() } else { c.about.clone() }
+                row.push(Pair { key: f.clone(), val: .Str(v) })
+            }
+            out.push(.Obj(sort_pairs(move row)))
+        }
+        return print_export(.Arr(out), a, s)?
+    }
+    let d = Done { out: std.bytes.Bytes.new() }
+    let order = go_sort(checks, .Table)
+    for i in order {
+        let c = checks[i]
+        d.out.push_str(c.name)
+        d.out.push_byte(9)
+        d.out.push_str(if c.bucket == "cancel" { "fail" } else { c.bucket })
+        d.out.push_byte(9)
+        d.out.push_str(elapsed(c.started, c.completed))
+        d.out.push_byte(9)
+        d.out.push_str(c.link)
+        d.out.push_byte(9)
+        d.out.push_str(c.about)
+        d.out.push_byte(10)
+        if c.bucket == "fail" { d.code = 1 } else if c.bucket == "pending" && d.code == 0 { d.code = 8 }
+    }
+    d
+}
+
+/// Newest first by Go's sort, then the first of each check.
+fn newest_only(all: Vec<Check>, required: bool) -> Vec<Check> {
+    let seen: Set<str> = Set.new()
+    let out: Vec<Check> = []
+    for i in go_sort(all, .Newest) {
+        let c = all[i]
+        let key = if c.context != "" { "c ${c.context}" } else { "r ${c.name}/${c.workflow}/${c.event}" }
+        if !seen.insert(key) { continue }
+        if required && !c.required { continue }
+        out.push(c.clone())
+    }
+    out
+}
+
+/// Go's `Duration.String` for whole seconds, or `0` when there is nothing to measure.
+fn elapsed(from: str, to: str) -> str {
+    if from == ZERO_TIME || to == ZERO_TIME { return "0" }
+    let n = clock_seconds(to) - clock_seconds(from)
+    if n <= 0 { return "0" }
+    let h = n / 3600
+    let m = n / 60 % 60
+    let sec = n % 60
+    if h > 0 { return "${h}h${m}m${sec}s" }
+    if m > 0 { return "${m}m${sec}s" }
+    "${sec}s"
+}
+
+fn part(t: str, a: u64, b: u64) -> i64 { std.num.parse_i64(t[a..b]) ?? 0 }
+
+/// Seconds since an arbitrary day, for a time `plain_time` accepted.
+fn clock_seconds(t: str) -> i64 {
+    let month = part(t, 5, 7)
+    let y = part(t, 0, 4) - (if month <= 2 { 1 } else { 0 })
+    let shifted = if month > 2 { month - 3 } else { month + 9 }
+    let days = 365 * y + y / 4 - y / 100 + y / 400 + (153 * shifted + 2) / 5 + part(t, 8, 10)
+    days * 86400 + part(t, 11, 13) * 3600 + part(t, 14, 16) * 60 + part(t, 17, 19)
+}
+
+@derive(Copy) enum By { Newest, Table }
+
+/// gh's comparisons. `Table` isn't a consistent order, so the result depends on the algorithm.
+fn check_less(by: By, a: Check, b: Check) -> bool {
+    match by {
+        .Newest => a.started > b.started
+        .Table => {
+            if a.bucket == b.bucket {
+                if a.name == b.name { return a.link < b.link }
+                return a.name < b.name
+            }
+            a.bucket == "fail"
+        }
+    }
+}
+
+/// Go's `sort.Slice` (pdqsort) over positions, step for step.
+struct Sorter { ix: Vec<u64>, by: By }
+
+fn go_sort(xs: [Check], by: By) -> Vec<u64> {
+    let s = Sorter { ix: [i for i in 0..xs.len()], by }
+    s.pdq(xs, 0, xs.len(), bit_len(xs.len()))
+    s.ix
+}
+
+fn bit_len(n: u64) -> u64 {
+    let b: u64 = 0
+    while n >> b > 0 { b += 1 }
+    b
+}
+
+fn Sorter.less(s: Sorter, xs: [Check], i: u64, j: u64) -> bool { check_less(s.by, xs[s.ix[i]], xs[s.ix[j]]) }
+
+fn Sorter.swap(mut s: Sorter, i: u64, j: u64) {
+    let t = s.ix[i]
+    s.ix[i] = s.ix[j]
+    s.ix[j] = t
+}
+
+fn Sorter.insertion(mut s: Sorter, xs: [Check], a: u64, b: u64) {
+    for i in a + 1..b {
+        let j = i
+        while j > a && s.less(xs, j, j - 1) {
+            s.swap(j, j - 1)
+            j -= 1
+        }
+    }
+}
+
+fn Sorter.sift(mut s: Sorter, xs: [Check], lo: u64, hi: u64, first: u64) {
+    let root = lo
+    loop {
+        let child = 2 * root + 1
+        if child >= hi { return }
+        if child + 1 < hi && s.less(xs, first + child, first + child + 1) { child += 1 }
+        if !s.less(xs, first + root, first + child) { return }
+        s.swap(first + root, first + child)
+        root = child
+    }
+}
+
+fn Sorter.heap(mut s: Sorter, xs: [Check], a: u64, b: u64) {
+    let hi = b - a
+    let i = (hi - 1) / 2 + 1
+    while i > 0 {
+        i -= 1
+        s.sift(xs, i, hi, a)
+    }
+    i = hi
+    while i > 0 {
+        i -= 1
+        s.swap(a, a + i)
+        s.sift(xs, 0, i, a)
+    }
+}
+
+fn Sorter.pdq(mut s: Sorter, xs: [Check], from: u64, to: u64, bad: u64) {
+    let a = from
+    let b = to
+    let limit = bad
+    let balanced = true
+    let partitioned = true
+    loop {
+        let length = b - a
+        if length <= 12 {
+            s.insertion(xs, a, b)
+            return
+        }
+        if limit == 0 {
+            s.heap(xs, a, b)
+            return
+        }
+        if !balanced {
+            s.scatter(a, b)
+            limit -= 1
+        }
+        let swaps: u64 = 0
+        let pivot = s.choose(xs, a, b, mut swaps)
+        let rising = swaps == 0
+        if swaps == 12 {
+            let i = a
+            let j = b - 1
+            while i < j {
+                s.swap(i, j)
+                i += 1
+                j -= 1
+            }
+            pivot = (b - 1) - (pivot - a)
+            rising = true
+        }
+        if balanced && partitioned && rising { if s.nearly(xs, a, b) { return } }
+        if a > 0 && !s.less(xs, a - 1, pivot) {
+            a = s.split_equal(xs, a, b, pivot)
+            continue
+        }
+        let (mid, already) = s.split(xs, a, b, pivot)
+        partitioned = already
+        let left = mid - a
+        let right = b - mid
+        if left < right {
+            balanced = left >= length / 8
+            s.pdq(xs, a, mid, limit)
+            a = mid + 1
+        } else {
+            balanced = right >= length / 8
+            s.pdq(xs, mid + 1, b, limit)
+            b = mid
+        }
+    }
+}
+
+fn Sorter.split(mut s: Sorter, xs: [Check], a: u64, b: u64, pivot: u64) -> (u64, bool) {
+    s.swap(a, pivot)
+    let i = a + 1
+    let j = b - 1
+    while i <= j && s.less(xs, i, a) { i += 1 }
+    while i <= j && !s.less(xs, j, a) { j -= 1 }
+    if i > j {
+        s.swap(j, a)
+        return (j, true)
+    }
+    s.swap(i, j)
+    i += 1
+    j -= 1
+    loop {
+        while i <= j && s.less(xs, i, a) { i += 1 }
+        while i <= j && !s.less(xs, j, a) { j -= 1 }
+        if i > j { break }
+        s.swap(i, j)
+        i += 1
+        j -= 1
+    }
+    s.swap(j, a)
+    (j, false)
+}
+
+fn Sorter.split_equal(mut s: Sorter, xs: [Check], a: u64, b: u64, pivot: u64) -> u64 {
+    s.swap(a, pivot)
+    let i = a + 1
+    let j = b - 1
+    loop {
+        while i <= j && !s.less(xs, a, i) { i += 1 }
+        while i <= j && s.less(xs, a, j) { j -= 1 }
+        if i > j { return i }
+        s.swap(i, j)
+        i += 1
+        j -= 1
+    }
+}
+
+fn Sorter.nearly(mut s: Sorter, xs: [Check], a: u64, b: u64) -> bool {
+    let i = a + 1
+    for _ in 0..5 {
+        while i < b && !s.less(xs, i, i - 1) { i += 1 }
+        if i == b { return true }
+        if b - a < 50 { return false }
+        s.swap(i, i - 1)
+        if i - a >= 2 {
+            let j = i - 1
+            while j >= 1 && s.less(xs, j, j - 1) {
+                s.swap(j, j - 1)
+                j -= 1
+            }
+        }
+        if b - i >= 2 {
+            let j = i + 1
+            while j < b && s.less(xs, j, j - 1) {
+                s.swap(j, j - 1)
+                j += 1
+            }
+        }
+    }
+    false
+}
+
+@overflow(wrap)
+fn next_random(r: u64) -> u64 {
+    let x = r ^ (r << 13)
+    x = x ^ (x >> 7)
+    x ^ (x << 17)
+}
+
+fn Sorter.scatter(mut s: Sorter, a: u64, b: u64) {
+    let length = b - a
+    if length < 8 { return }
+    let random = length
+    let mask = (1u64 << bit_len(length)) - 1
+    let mid = a + length / 4 * 2
+    for idx in mid - 1..mid + 2 {
+        random = next_random(random)
+        let other = random & mask
+        if other >= length { other -= length }
+        s.swap(idx, a + other)
+    }
+}
+
+fn Sorter.choose(s: Sorter, xs: [Check], a: u64, b: u64, mut swaps: u64) -> u64 {
+    let l = b - a
+    let i = a + l / 4
+    let j = a + l / 4 * 2
+    let k = a + l / 4 * 3
+    if l >= 50 {
+        i = s.median(xs, i - 1, i, i + 1, mut swaps)
+        j = s.median(xs, j - 1, j, j + 1, mut swaps)
+        k = s.median(xs, k - 1, k, k + 1, mut swaps)
+    }
+    s.median(xs, i, j, k, mut swaps)
+}
+
+fn Sorter.median(s: Sorter, xs: [Check], x: u64, y: u64, z: u64, mut swaps: u64) -> u64 {
+    let a = x
+    let b = y
+    let c = z
+    if s.less(xs, b, a) {
+        swaps += 1
+        let t = a
+        a = b
+        b = t
+    }
+    if s.less(xs, c, b) {
+        swaps += 1
+        let t = b
+        b = c
+        c = t
+    }
+    if s.less(xs, b, a) {
+        swaps += 1
+        b = a
+    }
+    b
+}
+
+const DIFF_FLAGS: [Flag; 5] = [
+    Flag { name: "repo", short: 'R', kind: .Value },
+    Flag { name: "name-only", kind: .Switch },
+    Flag { name: "patch", kind: .Switch },
+    Flag { name: "allow-escape-sequences", kind: .Switch },
+    Flag { name: "color", kind: .Value },
+]
+
+/// gh looks the number up first and then fetches the diff. The diff alone answers both.
+fn run_diff(words: [str], s: Setup) -> Done needs { Wire, Exec } fails { Original, Broken } {
+    let a = read_args(words, DIFF_FLAGS)?
+    if a.last("color") is .Some(c) { if c != "never" && c != "auto" { fail Original {} } }
+    let (repo, number) = read_target(a, false)?
+    let names = a.has("name-only")
+    let kind = if a.has("patch") && !names { "patch" } else { "diff" }
+    let line = open_line(s, API)?
+    defer close_line(move line)
+    let r = get(s, mut line, "/repos/${repo.owner}/${repo.name}/pulls/$number", [Header { name: "Accept", value: "application/vnd.github.v3.$kind" }])?
+    if r.status != 200 || r.is_json() { fail Original {} }
+    let d = r.body.view_of()
+    let done = Done { out: std.bytes.Bytes.new() }
+    if names {
+        name_files(d, mut done.out)?
+        // Names go through a writer that rewrites control characters.
+        let o = done.out.view_of()
+        for i in 0..o.len() { if (o[i] < 0x20 && o[i] != 10 && o[i] != 9) || o[i] == 0x7F || o[i] == 0xC2 { fail Original {} } }
+        return done
+    }
+    if !a.has("allow-escape-sequences") && has_escape(d, s.newer()) { fail Original {} }
+    done.out = std.mem.take(mut r.body)
+    done
+}
+
+/// `(?:^|\n)diff\s--git.*\s("?)b/(.*)`: the new name on each header line.
+fn name_files(d: [u8], mut out: std.bytes.Bytes) fails { Original } {
+    let at: u64 = 0
+    while at < d.len() {
+        let end = d.find_byte(at, d.len(), 10)
+        let line = d[at..end]
+        at = end + 1
+        if !line.starts_with("diff --git") { continue }
+        if at < d.len() && (d[at] == 'b' || d[at] == '"') { fail Original {} }
+        // The last blank that `b/` or `"b/` follows.
+        let i = line.len()
+        let cut: u64 = 0
+        while i > 11 {
+            i -= 1
+            if line[i - 1] != ' ' && line[i - 1] != 9 && line[i - 1] != 13 { continue }
+            let q: u64 = if line[i] == '"' { 1 } else { 0 }
+            if i + q + 1 < line.len() && line[i + q] == 'b' && line[i + q + 1] == '/' {
+                cut = i
+                break
+            }
+        }
+        if cut == 0 { continue }
+        let quoted = line[cut] == '"'
+        let name = std.bytes.Bytes.new()
+        if quoted { name.push_byte('"') }
+        name.push_bytes(line[(if quoted { cut + 3 } else { cut + 2 })..line.len()])
+        let text = name.to_str() ?? fail Original {}
+        out.push_str(trim_text(text, true, true))
+        out.push_byte(10)
+    }
+}

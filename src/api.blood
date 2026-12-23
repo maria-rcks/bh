@@ -1,0 +1,277 @@
+/// `gh api` for GET requests.
+namespace bh
+
+const API: str = "api.github.com"
+
+/// What a command printed and how it ended.
+/// `before` goes to standard error ahead of the output, `err` after it.
+struct Done { out: std.bytes.Bytes, before: str = "", err: str = "", code: u8 = 0 }
+
+fn base_headers(s: Setup) -> Vec<Header> {
+    let ua = if s.agent == "" { "GitHub CLI ${s.version}" } else { "GitHub CLI ${s.version} Agent/${s.agent}" }
+    [Header { name: "User-Agent", value: ua }, Header { name: "X-GitHub-Api-Version", value: "2022-11-28" }]
+}
+
+fn open_line(s: Setup, host: str) -> Line needs { Wire } fails { Broken } {
+    let pipe = if s.socket != "" { Pipe.plain(s.socket)? } else { Pipe.secure(host)? }
+    Line { pipe, until: std.sys.Clock.now() + 300 * SECOND }
+}
+
+/// gh's socket setting closes after each reply, so the next request needs a new connection.
+fn next_line(s: Setup, mut l: Line) needs { Wire } fails { Broken } {
+    if s.socket == "" { return }
+    let fresh = open_line(s, API)?
+    close_line(std.mem.replace(mut l, move fresh))
+}
+
+/// One request on a connection of its own.
+fn ask_away(s: Setup, a: Ask) -> Reply needs { Wire, Exec } fails { Broken } {
+    let l = open_line(s, a.host)?
+    let got = try l.ask(a)
+    close_line(move l)
+    match move got {
+        .Ok(r) => r
+        .Err(e) => fail e
+    }
+}
+
+/// A GET, following redirects. The token goes to GitHub's API host only, and once a redirect has
+/// left that host it isn't attached again, wherever a later one leads.
+fn get(s: Setup, mut l: Line, path: str, extra: [Header]) -> Reply needs { Wire, Exec } fails { Broken } {
+    let host: str = API
+    let at = path.clone()
+    let away = false
+    // The line is good for the API host; gh's socket takes one request each.
+    let reuse = true
+    for _ in 0..10 {
+        let headers = base_headers(s)
+        for h in extra { headers.push(Header { name: h.name.clone(), value: h.value.clone() }) }
+        let a = Ask { host: host.clone(), path: at.clone(), headers, token: if away { "" } else { s.token.clone() } }
+        let r = if reuse { l.ask(a)? } else { ask_away(s, a)? }
+        if !(r.status == 301 || r.status == 302 || r.status == 303 || r.status == 307 || r.status == 308) {
+            r.away = away
+            return r
+        }
+        let Place { host: to, target } = read_place(r.header("location") ?? fail Broken { step: 20 })?
+        if to != API { away = true }
+        reuse = to == API && s.socket == ""
+        host = to
+        at = target
+    }
+    fail Broken { step: 20 }
+}
+
+/// A path and query that Go would send exactly as written.
+fn plain_path(p: str) -> bool {
+    let d: [u8] = p
+    let i: u64 = 0
+    while i < d.len() {
+        let c = d[i]
+        if c == '%' {
+            if !hex_byte(d, i + 1) || !hex_byte(d, i + 2) { return false }
+            i += 3
+            continue
+        }
+        if !(word_part(c) || c == '-' || c == '.' || c == '~' || c == '/' || c == ':' || c == '@' || c == '!' || c == '$' || c == '&' || c == '\'' || c == '(' || c == ')' || c == '*' || c == '+' || c == ',' || c == ';' || c == '=' || c == '?') { return false }
+        i += 1
+    }
+    true
+}
+
+fn hex_byte(d: [u8], i: u64) -> bool { i < d.len() && (digit(d, i) || (d[i] >= 'a' && d[i] <= 'f') || (d[i] >= 'A' && d[i] <= 'F')) }
+
+/// `:owner`, `:repo` and `:branch` stand for the checkout's repository.
+fn has_placeholder(p: str) -> bool {
+    for w in [":owner", ":repo", ":branch"] {
+        let at: u64 = 0
+        let d: [u8] = p
+        loop {
+            let hit = std.bytes.find(d, at, d.len(), w)
+            if hit >= d.len() { break }
+            let end = hit + w.len()
+            if end == d.len() || !word_part(d[end]) { return true }
+            at = end
+        }
+    }
+    false
+}
+
+const API_FLAGS: [Flag; 8] = [
+    Flag { name: "raw-field", short: 'f', kind: .Value },
+    Flag { name: "field", short: 'F', kind: .Value },
+    Flag { name: "jq", short: 'q', kind: .Value },
+    Flag { name: "header", short: 'H', kind: .Value },
+    Flag { name: "paginate", kind: .Switch },
+    Flag { name: "slurp", kind: .Switch },
+    Flag { name: "silent", kind: .Switch },
+    Flag { name: "hostname", kind: .Value },
+]
+
+fn run_api(words: [str], s: Setup) -> Done needs { Wire, Exec, std.sys.Env } fails { Original, Broken } {
+    let a = read_args(words, API_FLAGS)?
+    if a.rest.len() != 1 { fail Original {} }
+    let path = a.rest[0].clone()
+    let graph = path == "graphql"
+    let fields = a.has("raw-field") || a.has("field")
+    // Fields make any other endpoint a POST. For GraphQL they are the only way to ask.
+    if graph != fields { fail Original {} }
+    let ask: str = if graph { query_body(a)? } else { "" }
+    if path.contains("://") || path.len() == 0 || !plain_path(path) || has_placeholder(path) { fail Original {} }
+    if a.last("hostname") is .Some(h) { if h != "github.com" { fail Original {} } }
+    let pages = a.has("paginate")
+    let slurp = a.has("slurp")
+    let silent = a.has("silent")
+    let filter = a.last("jq") ?? ""
+    if graph && pages { fail Original {} }
+    if slurp && (!pages || filter != "") || silent && filter != "" { fail Original {} }
+    let program: E = .Id
+    if filter != "" { program = parse_jq(filter) ?? fail Original {} }
+    let extra: Vec<Header> = [Header { name: "Content-Type", value: "application/json; charset=utf-8" }]
+    let accept = false
+    for h in a.all("header") {
+        let cut = h.find(":") ?? fail Original {}
+        let name = std.text.ascii_lower_str(h[0..cut].clone())
+        // Headers that ask for another shape of the same answer. Others may do more.
+        if name != "accept" { fail Original {} }
+        if accept { fail Original {} }
+        accept = true
+        extra.push(Header { name: "Accept", value: h[cut + 1..h.len()].trim().clone() })
+    }
+    if !accept { extra.push(Header { name: "Accept", value: "*/*" }) }
+    let at = if path.starts_with("/") { path.clone() } else { "/$path" }
+    if pages { at = with_page_size(at)? }
+    let done = Done { out: std.bytes.Bytes.new() }
+    let line = open_line(s, API)?
+    defer close_line(move line)
+    let first = true
+    if slurp && !silent { done.out.push_byte('[') }
+    loop {
+        let r = if graph { post_query(s, mut line, ask, extra)? } else { get(s, mut line, at, extra)? }
+        let away = r.away
+        let next: Option<str> = if pages { next_page(r) } else { .None }
+        if slurp && !first && !silent { done.out.push_byte(',') }
+        let failed = show_reply(move r, graph, program, s.newer(), filter != "", silent, pages && !slurp, first, next is .None, mut done)?
+        if failed {
+            done.code = 1
+            break
+        }
+        first = false
+        let .Some(url) = next else { break }
+        // Another host doesn't choose what is asked with the token next.
+        if away { fail Original {} }
+        let Place { host, target } = read_place(url)?
+        if host != API { fail Original {} }
+        at = target
+        next_line(s, mut line)?
+    }
+    if slurp && !silent { done.out.push_byte(']') }
+    if done.code == 0 && s.agent != "" && s.newer() {
+        if pull_of(path) is .Some(url) {
+            next_line(s, mut line)?
+            done.err = listen_hint(s, mut line, url)
+        }
+    }
+    done
+}
+
+fn with_page_size(p: str) -> str fails { Original } {
+    let .Some(q) = (try p.find("?")).ok() else { return "$p?per_page=100" }
+    let query = p[q + 1..p.len()].clone()
+    // Go reads escapes and semicolons in a query by rules of its own.
+    if query.contains(";") || query.contains("per%") { fail Original {} }
+    for kv in query.split("&") {
+        if kv.starts_with("per_page=") && kv.len() > 9 { return p.clone() }
+    }
+    "$p&per_page=100"
+}
+
+/// Prints one reply. Answers whether it was an error.
+fn show_reply(move r: Reply, graph: bool, program: E, newer: bool, filtered: bool, silent: bool, joined: bool, first: bool, last: bool, mut done: Done) -> bool fails { Original } {
+    if r.status == 204 { return false }
+    if r.header("x-github-sso") is .Some(_) { fail Original {} }
+    let json = r.is_json()
+    let bad = r.status > 299
+    let message: str = ""
+    if bad {
+        // gh words scope hints from these; only the plain case is worth copying.
+        if r.status == 401 || needs_scope(r) { fail Original {} }
+    }
+    let status = r.status
+    let body: std.bytes.Bytes = std.mem.take(mut r.body)
+    if json { body = sanitize(move body) ?? fail Original {} }
+    if json && (graph || status >= 400) { message = error_text(body, status)? }
+    if message == "" && filtered {
+        let v = parse_json(body, true) ?? fail Original {}
+        let outs = run_jq(program, v, newer) ?? fail Original {}
+        print_outputs(outs, mut done.out)
+    } else if !silent {
+        if !json {
+            // gh refuses text with escape sequences; whether bytes are text is its call.
+            let d = body.view_of()
+            if has_escape(d, newer) { fail Original {} }
+        }
+        let from: u64 = 0
+        let to = body.len()
+        if json && joined {
+            let d = body.view_of()
+            if !first && to > 0 && d[0] == '[' {
+                done.out.push_byte(if to > 1 && d[1] == ']' { ' ' } else { ',' })
+                from = 1
+            }
+            if !last && to > from && d[to - 1] == ']' { to -= 1 }
+        }
+        done.out.push_bytes(body.view_range(from, to))
+    }
+    if message == "" && bad { message = "HTTP $status" }
+    if message == "" { return false }
+    done.err.push("gh: $message\n")
+    true
+}
+
+fn needs_scope(r: Reply) -> bool {
+    if r.status < 400 || r.status > 499 || r.status == 422 { return false }
+    let have = r.header("x-oauth-scopes") ?? ""
+    let want = r.header("x-accepted-oauth-scopes") ?? ""
+    if have == "" { return false }
+    let got: Vec<str> = [s.trim().clone() for s in have.split(",")]
+    for w in want.split(",") {
+        let s = w.trim().clone()
+        if s == "" || got.contains(s) { continue }
+        if got.contains("repo") && listed(["repo:status", "repo_deployment", "public_repo", "repo:invite", "security_events"], s) { continue }
+        return true
+    }
+    false
+}
+
+/// What gh takes from an error reply, or "" when it finds nothing to say.
+fn error_text(body: std.bytes.Bytes, status: u64) -> str fails { Original } {
+    let v = parse_json(body, false) ?? fail Original {}
+    let .Obj(ps) = v else { fail Original {} }
+    let message: str = ""
+    let errors: J = .Null
+    for p in ps {
+        if p.key == "message" {
+            match p.val {
+                .Str(s) => { message = s.clone() }
+                .Null => {}
+                _ => fail Original {}
+            }
+        } else if p.key == "errors" { errors = p.val.clone() } else if p.key.eq_ignore_ascii_case("message") || p.key.eq_ignore_ascii_case("errors") { fail Original {} }
+    }
+    if errors is .Str(e) { if e != "" { return if message != "" { "$e ($message)" } else { e.clone() } } }
+    if message != "" { return "$message (HTTP $status)" }
+    let .Arr(xs) = errors else { return "" }
+    let lines: Vec<str> = []
+    for x in xs {
+        match x {
+            .Str(e) => lines.push(e.clone())
+            .Obj(qs) => {
+                let own: Option<str> = .None
+                for q in qs { if q.key.eq_ignore_ascii_case("message") { if q.val is .Str(m) { if q.key == "message" && own is .None { own = .Some(m.clone()) } else { fail Original {} } } else { fail Original {} } } }
+                lines.push(own ?? fail Original {})
+            }
+            _ => {}
+        }
+    }
+    std.text.join(lines, "\n")
+}

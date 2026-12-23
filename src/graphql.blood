@@ -1,0 +1,147 @@
+/// One GraphQL query, and reading its answer into the shapes gh's own Go types give.
+namespace bh
+
+/// Runs a query and returns `data`. Any error in it goes to the original, which words it.
+fn graphql(s: Setup, mut l: Line, query: str, vars: Vec<Pair>) -> J needs { Wire, Exec } fails { Original, Broken } {
+    let b = std.bytes.Bytes.new()
+    b.push_str("{\"query\":")
+    write_text(query, .Plain, mut b)
+    b.push_str(",\"variables\":")
+    write_json(.Obj(vars.clone()), .Plain, mut b)
+    b.push_byte('}')
+    let headers = base_headers(s)
+    headers.push(Header { name: "Content-Type", value: "application/json; charset=utf-8" })
+    headers.push(Header { name: "Accept", value: "application/vnd.github.merge-info-preview+json, application/vnd.github.nebula-preview" })
+    headers.push(Header { name: "GraphQL-Features", value: "merge_queue" })
+    let r = l.ask(Ask { host: API, path: "/graphql", body: b.to_str() ?? fail Original {}, headers, token: s.token.clone() })?
+    if r.status != 200 || !r.is_json() { fail Original {} }
+    let body = sanitize(std.mem.take(mut r.body)) ?? fail Original {}
+    let v = parse_reply(body) ?? fail Original {}
+    if v.get("errors") is .Some(_) { fail Original {} }
+    let .Some(data) = v.get("data") else { fail Original {} }
+    data.to_owned()
+}
+
+/// The member `key`, or null. Replies are read with a null at the end of every object, which is
+/// what a missing member borrows. The schema fixes every type, so only objects and nulls get here.
+fn at(v: J, key: str) -> view J from { v } {
+    if v is .Obj(ps) {
+        let last = ps.len() - 1
+        for i in 0..last { if ps[i].key == key { return ps[i].val } }
+        return ps[last].val
+    }
+    v
+}
+
+fn str_of(v: J, key: str) -> J fails { Original } {
+    match at(v, key) {
+        .Null => J.Str("")
+        .Str(s) => J.Str(s.clone())
+        _ => fail Original {}
+    }
+}
+
+fn text_at(v: J, key: str) -> str fails { Original } {
+    match at(v, key) {
+        .Null => ""
+        .Str(s) => s.clone()
+        _ => fail Original {}
+    }
+}
+
+fn int_of(v: J, key: str) -> J fails { Original } {
+    match at(v, key) {
+        .Null => J.Int(0)
+        .Num(x) => {
+            if x != x.trunc() || x > 9007199254740991.0 || x < -9007199254740991.0 { fail Original {} }
+            J.Int(x.to_i64())
+        }
+        _ => fail Original {}
+    }
+}
+
+fn bool_of(v: J, key: str) -> J fails { Original } {
+    match at(v, key) {
+        .Null => J.Bool(false)
+        .Bool(b) => J.Bool(b)
+        _ => fail Original {}
+    }
+}
+
+fn flag_at(v: J, key: str) -> bool { at(v, key) is .Bool(true) }
+
+/// `2006-01-02T15:04:05Z`, the only spelling that Go prints back unchanged for sure.
+fn plain_time(s: str) -> bool {
+    let d: [u8] = s
+    if d.len() != 20 { return false }
+    let shape = "dddd-dd-ddTdd:dd:ddZ"
+    for i in 0..20 {
+        let c = shape.byte(i)
+        if c == 'd' { if !digit(d, i) { return false } } else if d[i] != c { return false }
+    }
+    let month = std.num.parse_u64(s[5..7]) ?? 0
+    let day = std.num.parse_u64(s[8..10]) ?? 0
+    let year = std.num.parse_u64(s[0..4]) ?? 0
+    if month < 1 || month > 12 || day < 1 || s[11..13] > "23" || s[14..16] > "59" || s[17..19] > "59" { return false }
+    let leap = year % 4 == 0 && (year % 100 != 0 || year % 400 == 0)
+    let last: u64 = if month == 2 { if leap { 29 } else { 28 } } else if month == 4 || month == 6 || month == 9 || month == 11 { 30 } else { 31 }
+    day <= last
+}
+
+const ZERO_TIME: str = "0001-01-01T00:00:00Z"
+
+fn time_text(v: J, key: str) -> str fails { Original } {
+    match at(v, key) {
+        .Null => ZERO_TIME
+        .Str(s) => {
+            if !plain_time(s) { fail Original {} }
+            s.clone()
+        }
+        _ => fail Original {}
+    }
+}
+
+fn time_of(v: J, key: str) -> J fails { Original } { .Str(time_text(v, key)?) }
+
+fn maybe_time(v: J, key: str) -> J fails { Original } {
+    if at(v, key) is .Null { return .Null }
+    time_of(v, key)?
+}
+
+/// The nodes of a connection. A missing list prints as null in Go, which GitHub never sends.
+fn nodes(v: J, key: str) -> Vec<J> fails { Original } {
+    let .Arr(xs) = at(at(v, key), "nodes") else { fail Original {} }
+    xs.clone()
+}
+
+fn pair(key: str, val: J) -> Pair { Pair { key: key.clone(), val: val.clone() } }
+
+/// What `--jq` sees: the printed JSON read back, so keys are ordered and every number is a float.
+fn reread(v: J) -> J {
+    match v {
+        .Int(n) => .Num(n.to_f64())
+        .Arr(xs) => .Arr([reread(x) for x in xs])
+        .Obj(ps) => .Obj(sort_pairs([Pair { key: p.key.clone(), val: reread(p.val) } for p in ps]))
+        other => other.clone()
+    }
+}
+
+/// Prints a `--json` result, through `--jq` if it was given.
+fn print_export(v: J, a: Args, s: Setup) -> Done fails { Original } {
+    let d = Done { out: std.bytes.Bytes.new() }
+    let filter = a.last("jq") ?? ""
+    if filter == "" {
+        write_json(v, .Plain, mut d.out)
+        d.out.push_byte(10)
+        return d
+    }
+    let program = parse_jq(filter) ?? fail Original {}
+    let outs = run_jq(program, reread(v), s.newer()) ?? fail Original {}
+    print_outputs(outs, mut d.out)
+    d
+}
+
+/// Stops before any request when the filter isn't one we run.
+fn check_filter(a: Args) fails { Original } {
+    if a.last("jq") is .Some(f) { let _ = parse_jq(f) ?? fail Original {} }
+}

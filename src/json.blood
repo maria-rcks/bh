@@ -1,0 +1,420 @@
+/// JSON the way Go's `encoding/json` reads and writes it, because that is what `gh` prints with.
+namespace bh
+
+/// `Num` is a Go `float64`, which is what every number read from a reply is. `Int` is a Go `int`:
+/// a count, a length, or a field that is an integer in gh's own types.
+pub enum J {
+    Null
+    Bool(bool)
+    Num(f64)
+    Int(i64)
+    Str(str)
+    Arr(Vec<J>)
+    Obj(Vec<Pair>)
+}
+
+pub struct Pair { key: str, val: J }
+
+/// The text isn't JSON that Go would read, or nests deeper than we follow.
+@derive(Copy, Show) pub struct BadJson { at: u64 }
+
+const MAX_DEPTH: u64 = 400
+
+struct Reader { at: u64 = 0, sorted: bool, ended: bool = false }
+
+/// Reads one JSON text. `sorted` orders object keys and keeps the last of equal ones, as a Go map does.
+pub fn parse_json(d: [u8], sorted: bool) -> J fails { BadJson } {
+    let r = Reader { sorted }
+    let v = r.value(d, 0)?
+    r.space(d)
+    if r.at != d.len() { fail BadJson { at: r.at } }
+    v
+}
+
+/// Reads a GraphQL reply for `at`: every object ends with an unnamed null.
+fn parse_reply(d: [u8]) -> J fails { BadJson } {
+    let r = Reader { sorted: false, ended: true }
+    let v = r.value(d, 0)?
+    r.space(d)
+    if r.at != d.len() { fail BadJson { at: r.at } }
+    v
+}
+
+fn Reader.space(mut r: Reader, d: [u8]) {
+    while r.at < d.len() {
+        let c = d[r.at]
+        if c != ' ' && c != '\n' && c != '\r' && c != '\t' { return }
+        r.at += 1
+    }
+}
+
+fn Reader.word(mut r: Reader, d: [u8], w: str) fails { BadJson } {
+    if d.len() - r.at < w.len() { fail BadJson { at: r.at } }
+    for i in 0..w.len() {
+        if d[r.at + i] != w.byte(i) { fail BadJson { at: r.at + i } }
+    }
+    r.at += w.len()
+}
+
+fn Reader.value(mut r: Reader, d: [u8], depth: u64) -> J fails { BadJson } {
+    if depth > MAX_DEPTH { fail BadJson { at: r.at } }
+    r.space(d)
+    if r.at >= d.len() { fail BadJson { at: r.at } }
+    let c = d[r.at]
+    if c == '"' { return .Str(r.text(d)?) }
+    if c == '{' {
+        r.at += 1
+        let out: Vec<Pair> = []
+        r.space(d)
+        if r.at < d.len() && d[r.at] == '}' {
+            r.at += 1
+            if r.ended { out.push(Pair { key: "", val: .Null }) }
+            return .Obj(out)
+        }
+        loop {
+            r.space(d)
+            if r.at >= d.len() || d[r.at] != '"' { fail BadJson { at: r.at } }
+            let key = r.text(d)?
+            r.space(d)
+            if r.at >= d.len() || d[r.at] != ':' { fail BadJson { at: r.at } }
+            r.at += 1
+            let val = r.value(d, depth + 1)?
+            out.push(Pair { key, val })
+            r.space(d)
+            if r.at >= d.len() { fail BadJson { at: r.at } }
+            let e = d[r.at]
+            r.at += 1
+            if e == '}' { break }
+            if e != ',' { fail BadJson { at: r.at - 1 } }
+        }
+        if r.ended { out.push(Pair { key: "", val: .Null }) }
+        if r.sorted { return .Obj(sort_pairs(move out)) }
+        return .Obj(out)
+    }
+    if c == '[' {
+        r.at += 1
+        let out: Vec<J> = []
+        r.space(d)
+        if r.at < d.len() && d[r.at] == ']' {
+            r.at += 1
+            return .Arr(out)
+        }
+        loop {
+            let v = r.value(d, depth + 1)?
+            out.push(v)
+            r.space(d)
+            if r.at >= d.len() { fail BadJson { at: r.at } }
+            let e = d[r.at]
+            r.at += 1
+            if e == ']' { break }
+            if e != ',' { fail BadJson { at: r.at - 1 } }
+        }
+        return .Arr(out)
+    }
+    if c == 't' {
+        r.word(d, "true")?
+        return .Bool(true)
+    }
+    if c == 'f' {
+        r.word(d, "false")?
+        return .Bool(false)
+    }
+    if c == 'n' {
+        r.word(d, "null")?
+        return .Null
+    }
+    .Num(r.number(d)?)
+}
+
+fn digit(d: [u8], at: u64) -> bool { at < d.len() && d[at] >= '0' && d[at] <= '9' }
+
+fn Reader.number(mut r: Reader, d: [u8]) -> f64 fails { BadJson } {
+    let from = r.at
+    if d[r.at] == '-' { r.at += 1 }
+    if !digit(d, r.at) { fail BadJson { at: r.at } }
+    if d[r.at] == '0' { r.at += 1 } else {
+        while digit(d, r.at) { r.at += 1 }
+    }
+    if r.at < d.len() && d[r.at] == '.' {
+        r.at += 1
+        if !digit(d, r.at) { fail BadJson { at: r.at } }
+        while digit(d, r.at) { r.at += 1 }
+    }
+    if r.at < d.len() && (d[r.at] == 'e' || d[r.at] == 'E') {
+        r.at += 1
+        if r.at < d.len() && (d[r.at] == '+' || d[r.at] == '-') { r.at += 1 }
+        if !digit(d, r.at) { fail BadJson { at: r.at } }
+        while digit(d, r.at) { r.at += 1 }
+    }
+    let t = std.text.from_utf8_slice(d[from..r.at]) ?? fail BadJson { at: from }
+    let x = std.num.parse_f64(t) ?? fail BadJson { at: from }
+    if x - x != 0.0 { fail BadJson { at: from } }
+    x
+}
+
+fn hex4(d: [u8], at: u64) -> Option<u32> {
+    if at + 4 > d.len() { return .None }
+    let n: u32 = 0
+    for i in 0..4 {
+        let c = d[at + i]
+        let v: u8 = if c >= '0' && c <= '9' { c - '0' } else if c >= 'a' && c <= 'f' { c - 'a' + 10 } else if c >= 'A' && c <= 'F' { c - 'A' + 10 } else { return .None }
+        n = n * 16 + v.to_u32()
+    }
+    .Some(n)
+}
+
+/// Appends one scalar as UTF-8. The caller never passes a surrogate.
+pub fn push_scalar(mut b: std.bytes.Bytes, c: u32) {
+    if c < 0x80 { b.push_byte(c.to_u8()) } else if c < 0x800 {
+        b.push_byte((0xC0 | (c >> 6)).to_u8())
+        b.push_byte((0x80 | (c & 0x3F)).to_u8())
+    } else if c < 0x10000 {
+        b.push_byte((0xE0 | (c >> 12)).to_u8())
+        b.push_byte((0x80 | ((c >> 6) & 0x3F)).to_u8())
+        b.push_byte((0x80 | (c & 0x3F)).to_u8())
+    } else {
+        b.push_byte((0xF0 | (c >> 18)).to_u8())
+        b.push_byte((0x80 | ((c >> 12) & 0x3F)).to_u8())
+        b.push_byte((0x80 | ((c >> 6) & 0x3F)).to_u8())
+        b.push_byte((0x80 | (c & 0x3F)).to_u8())
+    }
+}
+
+fn Reader.text(mut r: Reader, d: [u8]) -> str fails { BadJson } {
+    r.at += 1
+    let from = r.at
+    while r.at < d.len() && d[r.at] != '"' && d[r.at] != '\\' && d[r.at] >= 0x20 { r.at += 1 }
+    if r.at >= d.len() { fail BadJson { at: r.at } }
+    if d[r.at] == '"' {
+        let s = std.text.from_utf8_slice(d[from..r.at]) ?? fail BadJson { at: from }
+        r.at += 1
+        return s
+    }
+    let b = std.bytes.Bytes.new()
+    b.push_bytes(d[from..r.at])
+    loop {
+        if r.at >= d.len() { fail BadJson { at: r.at } }
+        let c = d[r.at]
+        if c == '"' {
+            r.at += 1
+            break
+        }
+        if c < 0x20 { fail BadJson { at: r.at } }
+        if c != '\\' {
+            let s = r.at
+            while r.at < d.len() && d[r.at] != '"' && d[r.at] != '\\' && d[r.at] >= 0x20 { r.at += 1 }
+            b.push_bytes(d[s..r.at])
+            continue
+        }
+        r.at += 1
+        if r.at >= d.len() { fail BadJson { at: r.at } }
+        let e = d[r.at]
+        r.at += 1
+        if e == 'n' { b.push_byte(10) } else if e == 't' { b.push_byte(9) } else if e == 'r' { b.push_byte(13) } else if e == 'b' { b.push_byte(8) } else if e == 'f' { b.push_byte(12) } else if e == '"' || e == '\\' || e == '/' { b.push_byte(e) } else if e == 'u' {
+            let .Some(hi) = hex4(d, r.at) else { fail BadJson { at: r.at } }
+            r.at += 4
+            if hi < 0xD800 || hi > 0xDFFF {
+                push_scalar(mut b, hi)
+                continue
+            }
+            // A pair makes one scalar; half a pair becomes U+FFFD, and what follows is read again.
+            if hi < 0xDC00 && r.at + 6 <= d.len() && d[r.at] == '\\' && d[r.at + 1] == 'u' {
+                if hex4(d, r.at + 2) is .Some(lo) {
+                    if lo >= 0xDC00 && lo <= 0xDFFF {
+                        r.at += 6
+                        push_scalar(mut b, 0x10000 + ((hi - 0xD800) << 10) + (lo - 0xDC00))
+                        continue
+                    }
+                }
+            }
+            push_scalar(mut b, 0xFFFD)
+        } else { fail BadJson { at: r.at - 1 } }
+    }
+    b.to_str() ?? fail BadJson { at: from }
+}
+
+/// Orders by key and keeps the last of equal keys.
+pub fn sort_pairs(move v: Vec<Pair>) -> Vec<Pair> {
+    let tidy = true
+    for i in 1..v.len() {
+        if !(std.bytes.cmp(v[i - 1].key, v[i].key) is .Less) {
+            tidy = false
+            break
+        }
+    }
+    if tidy { return v }
+    v.sort_by({ (a: Pair, b: Pair) -> std.Ordering => std.bytes.cmp(a.key, b.key) })
+    let out: Vec<Pair> = Vec.with_capacity<Pair>(v.len())
+    for p in move v {
+        let n = out.len()
+        if n > 0 && out[n - 1].key == p.key {
+            out[n - 1].val = p.val
+        } else { out.push(p) }
+    }
+    out
+}
+
+/// The same value with every object's keys ordered.
+pub fn sorted_json(v: J) -> J {
+    match v {
+        .Arr(xs) => .Arr([sorted_json(x) for x in xs])
+        .Obj(ps) => {
+            let out: Vec<Pair> = Vec.with_capacity<Pair>(ps.len())
+            for p in ps { out.push(Pair { key: p.key.clone(), val: sorted_json(p.val) }) }
+            .Obj(sort_pairs(move out))
+        }
+        other => other.clone()
+    }
+}
+
+/// The member `key`, if `v` is an object that has it.
+pub fn J.get(v: J, key: str) -> Option<view J> {
+    if v is .Obj(ps) {
+        // The last of equal keys wins, as in Go.
+        let i = ps.len()
+        while i > 0 {
+            i -= 1
+            if ps[i].key == key { return .Some(ps[i].val) }
+        }
+    }
+    .None
+}
+
+/// `Plain` is an encoder told not to escape HTML, `Html` is `json.Marshal`, `Jq` is gojq's own.
+@derive(Copy, Eq) pub enum Style { Plain, Html, Jq }
+
+/// Writes `v` as Go does.
+pub fn write_json(v: J, html: Style, mut b: std.bytes.Bytes) {
+    match v {
+        .Null => b.push_str("null")
+        .Bool(x) => b.push_str(if x { "true" } else { "false" })
+        .Int(n) => b.push_i64(n)
+        .Num(x) => write_float(x, mut b)
+        .Str(s) => write_text(s, html, mut b)
+        .Arr(xs) => {
+            b.push_byte('[')
+            for i in 0..xs.len() {
+                if i > 0 { b.push_byte(',') }
+                write_json(xs[i], html, mut b)
+            }
+            b.push_byte(']')
+        }
+        .Obj(ps) => {
+            b.push_byte('{')
+            for i in 0..ps.len() {
+                if i > 0 { b.push_byte(',') }
+                write_text(ps[i].key, html, mut b)
+                b.push_byte(':')
+                write_json(ps[i].val, html, mut b)
+            }
+            b.push_byte('}')
+        }
+    }
+}
+
+const HEX: str = "0123456789abcdef"
+
+pub fn write_text(s: str, style: Style, mut b: std.bytes.Bytes) {
+    let d: [u8] = s
+    let html = style is .Html
+    let jq = style is .Jq
+    b.push_byte('"')
+    let from: u64 = 0
+    let i: u64 = 0
+    while i < d.len() {
+        let c = d[i]
+        // `encoding/json` always escapes U+2028 and U+2029; gojq escapes DEL instead.
+        if !jq && c == 0xE2 && i + 2 < d.len() && d[i + 1] == 0x80 && (d[i + 2] == 0xA8 || d[i + 2] == 0xA9) {
+            b.push_bytes(d[from..i])
+            b.push_str(if d[i + 2] == 0xA8 { "\\u2028" } else { "\\u2029" })
+            i += 3
+            from = i
+            continue
+        }
+        if c >= 0x20 && c != '"' && c != '\\' && !(html && (c == '<' || c == '>' || c == '&')) && !(jq && c == 0x7F) {
+            i += 1
+            continue
+        }
+        b.push_bytes(d[from..i])
+        if c == '"' || c == '\\' {
+            b.push_byte('\\')
+            b.push_byte(c)
+        } else if c == 10 { b.push_str("\\n") } else if c == 13 { b.push_str("\\r") } else if c == 9 { b.push_str("\\t") } else if c == 8 { b.push_str("\\b") } else if c == 12 { b.push_str("\\f") } else {
+            b.push_str("\\u00")
+            b.push_byte(HEX.byte((c >> 4).to_u64()))
+            b.push_byte(HEX.byte((c & 15).to_u64()))
+        }
+        i += 1
+        from = i
+    }
+    b.push_bytes(d[from..d.len()])
+    b.push_byte('"')
+}
+
+/// The shortest digits that read back as `x`, and the power of ten of the first one.
+fn shortest_digits(x: f64) -> (str, i64) {
+    let s: str = ""
+    std.text.push_f64_shortest(mut s, x)
+    let digits: str = ""
+    let exp: i64 = 0
+    let point: i64 = -1
+    let e_at: u64 = s.len()
+    let d: [u8] = s
+    for i in 0..d.len() {
+        let c = d[i]
+        if c == 'e' || c == 'E' {
+            e_at = i
+            break
+        }
+        if c == '.' { point = digits.len().to_i64() } else if c >= '0' && c <= '9' { digits.push(s[i..i + 1]) }
+    }
+    if point < 0 { point = digits.len().to_i64() }
+    if e_at < s.len() {
+        let t: view str = s[e_at + 1..s.len()]
+        let from: u64 = if t.starts_with("+") { 1 } else { 0 }
+        exp = std.num.parse_i64(t[from..t.len()]) ?? 0
+    }
+    let lead: u64 = 0
+    while lead + 1 < digits.len() && digits.byte(lead) == '0' { lead += 1 }
+    let end = digits.len()
+    while end > lead + 1 && digits.byte(end - 1) == '0' { end -= 1 }
+    (digits[lead..end].clone(), exp + point - lead.to_i64() - 1)
+}
+
+/// `encoding/json`'s number: plain digits, or an exponent below 1e-6 and from 1e21.
+pub fn write_float(x: f64, mut b: std.bytes.Bytes) {
+    if x == 0.0 {
+        b.push_str(if 1.0 / x < 0.0 { "-0" } else { "0" })
+        return
+    }
+    let neg = x < 0.0
+    let a = if neg { 0.0 - x } else { x }
+    if neg { b.push_byte('-') }
+    let (digits, e) = shortest_digits(a)
+    let n = digits.len().to_i64()
+    if a < 0.000001 || a >= 1000000000000000000000.0 {
+        b.push_str(digits[0..1])
+        if n > 1 {
+            b.push_byte('.')
+            b.push_str(digits[1..digits.len()])
+        }
+        b.push_byte('e')
+        b.push_byte(if e < 0 { '-' } else { '+' })
+        b.push_i64(if e < 0 { 0 - e } else { e })
+        return
+    }
+    if e < 0 {
+        b.push_str("0.")
+        for _ in 0..(0 - e - 1) { b.push_byte('0') }
+        b.push_str(digits)
+        return
+    }
+    if n <= e + 1 {
+        b.push_str(digits)
+        for _ in 0..(e + 1 - n) { b.push_byte('0') }
+        return
+    }
+    b.push_str(digits[0..(e + 1).to_u64()])
+    b.push_byte('.')
+    b.push_str(digits[(e + 1).to_u64()..digits.len()])
+}

@@ -1,0 +1,101 @@
+"""Compares our jq with the one gh uses: `jq_diff.py OURS ORACLE [seed] [count]`. Exit 1 on a difference."""
+import json, random, subprocess, sys
+from concurrent.futures import ThreadPoolExecutor
+
+HAND = open(__file__.replace("jq_diff.py", "jq_cases.txt"), encoding="utf-8").read().split("\n")
+STR = ["", "a", "b", "ab", "main", "feat: x", "a\tb\n\"q\" \\", "é☃", "😀x", "<b>&", "\u2028", "\x7f", "2024-01-02T03:04:05Z", "3", "-4", " pad ", "a,b,c", "OPEN", "null", "it's"]
+KEYS = ["a", "b", "name", "id", "state", "user", "labels", "é", "a b", "n"]
+
+
+def value(r, d=0):
+    k = r.randrange(9 if d < 4 else 6)
+    if k == 0: return None
+    if k == 1: return r.random() < 0.5
+    if k == 2: return r.choice([0, 1, -1, 2, 3, 10, 1234567890123, 0.5, -2.25, 1e-7, 1e21, 123456.789, 100])
+    if k < 6: return r.choice(STR)
+    if k == 6: return [value(r, d + 1) for _ in range(r.randrange(5))]
+    if k == 7:
+        shape = r.sample(KEYS, 3)
+        return [{x: value(r, d + 2) for x in shape} for _ in range(r.randrange(4))]
+    return {x: value(r, d + 1) for x in r.sample(KEYS, r.randrange(6))}
+
+
+def lit(r): return json.dumps(r.choice(STR), ensure_ascii=r.random() < 0.3).replace("\\u2028", "x")
+
+
+def path(r):
+    s = r.choice([".", ".[]", ".[0]", ".[-1]", ".a", ".b", ".name", ".user", '."a b"', '.["id"]', ".[1:]", ".[:2]", ".[:-1]", ".[]?", ".[0.5:]", ".[:1.5]", ".[:-0.5]", ".[-1.5:]"])
+    for _ in range(r.randrange(3)): s += r.choice([".a", ".id", "[]", "[0]", "?", ".user", "[]?", ".labels", "[-2:]"])
+    return s.replace("..", ".")
+
+
+ZERO = "abs length keys add any all type tostring tonumber tojson to_entries from_entries sort unique min max first last reverse flatten ascii_downcase ascii_upcase not values nulls strings numbers arrays objects scalars iterables booleans trim ltrim rtrim floor ceil recurse empty utf8bytelength error fromjson".split()
+ONE_F = "map select sort_by group_by unique_by min_by max_by with_entries any all add first last isempty map_values".split()
+ONE_V = "has contains inside startswith endswith ltrimstr rtrimstr split join index rindex indices nth flatten range test scan splits match capture".split()
+RE = ["a", "^a", "b$", "[a-c]+", "(a)(b)?", "\\\\d+", "(?<x>[a-z]+)", "x|ab|a", ".", "\\\\s", "^$", "(?<y>\\\\d+)-(?<m>\\\\d+)", "[^a]", "A", "\\\\bma", "a*"]
+
+
+def expr(r, d=0):
+    k = r.randrange(24 if d < 4 else 5)
+    e = lambda: expr(r, d + 1)
+    if k < 4: return path(r)
+    if k == 4: return r.choice(["1", "0", "2", "1.5", "null", "true", "false", lit(r), "[]", "{}", "$v"]) if d else path(r)
+    if k < 8: return f"{e()} | {e()}" if d == 0 else f"({e()} | {e()})"
+    if k == 8: return r.choice(ZERO)
+    if k == 9: return f"{path(r)} | {r.choice(ZERO)}" if d == 0 else f"({path(r)} | {r.choice(ZERO)})"
+    if k < 12: return f"{r.choice(ONE_F)}({e()})"
+    if k == 12:
+        f = r.choice(ONE_V)
+        a = f'"{r.choice(RE)}"' if f in ("test", "scan", "splits", "match", "capture") else r.choice([lit(r), "0", "1", ".a", '","'])
+        return f"{f}({a})"
+    if k == 13: return "[" + e() + "]"
+    if k == 14: return "{" + ", ".join(r.choice(["a", "id", f"x: {path(r)}", f'"k": ({e()})', f"n: ({e()})", f"({lit(r)}): {path(r)}"]) for _ in range(r.randrange(1, 4))) + "}"
+    if k == 15: return f"({e()} {r.choice(['==', '!=', '<', '>', '<=', '>=', '+', '-', '*', '/', '%', 'and', 'or', '//'])} {e()})"
+    if k == 16: return f"({e()}, {e()})"
+    if k == 17: return f"if {e()} then {e()} " + (f"else {e()} " if r.random() < 0.7 else "") + "end"
+    if k == 18: return '"' + r.choice(["", "x ", "#"]) + f"\\({e()})" + r.choice(["", " \\(.id)", "!"]) + '"'
+    if k == 19: return f"[{e()}] | " + r.choice(["@tsv", "@csv", "@json", "@sh", "@text", "@html", "@uri", "@base64"]) if d == 0 else r.choice(["@json", "@text", "@html", "@base64"])
+    if k == 20: return f"({e()} as $v | {e()})"
+    if k == 21: return f"try {path(r)} catch {r.choice(['null', '0', 'empty', lit(r)])}" if d == 0 else f"(try {path(r)})"
+    if k == 22: return f"reduce {path(r)} as $v (0; . + ({e()}))" if d == 0 else f"[limit({r.randrange(4)}; {e()})]"
+    a, b = r.choice(RE), r.choice(["", "-", "<\\\\(.x)>".replace("\\\\", "\\")])
+    return f'{r.choice(["sub", "gsub"])}("{a}"; "{b}")'
+
+
+def ask(prog, cases):
+    blob = b"".join(f.encode() + b"\0" + j.encode() + b"\0" for f, j in cases)
+    p = subprocess.run([prog] + (["new"] if "new" in sys.argv else []), input=blob, capture_output=True)
+    got = p.stdout.split(b"\0")[:-1]
+    if len(got) != len(cases):
+        if len(cases) == 1: return [b"CRASH " + p.stderr[:200]]
+        m = len(cases) // 2
+        return ask(prog, cases[:m]) + ask(prog, cases[m:])
+    return got
+
+
+def main():
+    ours, oracle = sys.argv[1:3]
+    r = random.Random(int(sys.argv[3]) if len(sys.argv) > 3 else 1)
+    count = int(sys.argv[4]) if len(sys.argv) > 4 else 20000
+    doc = json.dumps({"a": [1, 2, None], "b": {"id": 7}, "name": "main", "id": 12, "state": "OPEN", "user": {"login": "ada", "id": 1e21}, "n": -2.5,
+                      "labels": [{"name": "bug", "id": 2, "a": "x"}, {"name": "a11y", "id": 1, "a": None}], "body": "l1\r\nl2 <b> 😀", "statuses": ["SUCCESS", "FAILURE", "SUCCESS"]})
+    hand = [(h, doc) for h in HAND if h and not h.startswith("##")]
+    cases = hand + [(expr(r), json.dumps(value(r), ensure_ascii=r.random() < 0.5)) for _ in range(count)]
+    lots = [cases[i:i + 500] for i in range(0, len(cases), 500)]
+    with ThreadPoolExecutor(12) as ex:
+        mine = [x for l in ex.map(lambda c: ask(ours, c), lots) for x in l]
+        want = [x for l in ex.map(lambda c: ask(oracle, c), lots) for x in l]
+    bad = left = same = 0
+    for i, ((f, j), m, w) in enumerate(zip(cases, mine, want)):
+        if m == b"?":
+            left += 1
+            if i < len(hand): print("left to the original:", f)
+            continue
+        if m == w: same += 1; continue
+        bad += 1
+        if bad <= 25: print("DIFF", f, "\n  on  ", j[:300], "\n  ours", m[:200], "\n  gh  ", w[:200])
+    print(f"{same} equal, {bad} different, {left} left to the original, of {len(cases)}")
+    sys.exit(bad > 0)
+
+
+main()

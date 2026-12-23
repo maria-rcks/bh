@@ -1,0 +1,80 @@
+## Filters shaped like the ones agents write, answered against the document in jq_diff.py.
+.name
+.id
+.n
+.user.id
+.a
+.labels[].name
+[.labels[].name] | join(", ")
+.labels | map(.name) | join(",")
+[.labels[] | {name, id}]
+.labels[] | "\(.id)\t\(.name)"
+.labels[] | [.id, .name, .a] | @tsv
+.labels[] | [.id, .name, .a] | @csv
+[.labels[] | select(.id > 1)] | length
+.labels | length
+[.statuses[]] | group_by(.) | map({s: .[0], n: length})
+[.statuses[] | select(. != "SUCCESS")] | length
+.statuses | unique
+.missing // "none"
+.missing.deep.er
+.body
+.body | split("\n") | length
+.body | split("\n")[0]
+.body[0:5]
+.body[:3] + "..."
+{number: .id, title: .name, labels: [.labels[].name]}
+{id, "x": .name, (.state): 1}
+.labels | sort_by(.name) | .[0].id
+.labels | sort_by(.id) | reverse | .[].name
+.user | keys
+.user | to_entries[] | "\(.key)=\(.value)"
+.user | to_entries | map("\(.key)=\(.value)") | join("&")
+[.labels[] | select(.name | test("^b"))]
+[.labels[] | select(.name | startswith("b") | not) | .name]
+[.labels[] | select(.name == "bug" or .name == "x")] | any
+.labels | any(.name == "bug")
+.labels | all(.id > 0)
+.state == "OPEN" and .id == 12
+if .state == "OPEN" then "open" elif .state == "x" then "y" else "closed" end
+.a[1:]
+.a | map(select(. != null)) | add
+.a | first, last
+.. | .name? // empty
+[.. | numbers]
+.body | gsub("\r"; "")
+.body | gsub("<[^>]+>"; "")
+.name | ascii_upcase
+.user.login as $u | .labels[] | "\($u) \(.name)"
+reduce .a[] as $x (0; . + ($x // 0))
+[.labels[].id] | add / length
+[.labels[].id] | max
+.labels | map(.id) | tostring
+.labels[0] | tojson
+.id | tostring | length
+"\(.id) \(.name) \(.a)"
+.labels | map({(.name): .id}) | add
+[.labels[] | .name | capture("(?<l>[a-z]+)(?<d>[0-9]*)")]
+[.name | scan("[a-z]")] | length
+.body | test("L1"; "i")
+.a | contains([1])
+.labels | map(has("a"))
+.labels | INDEX(.name)
+def f: .id; f
+.id |= . + 1
+.missing[]?
+.name[]?
+try error catch .
+.name | @base64
+.name | @base64 | @base64d
+.labels | .[0:1] | .[].name
+.labels | first(.[] | select(.id == 1)) | .name
+[limit(1; .labels[])] | length
+.labels[]|select(.id==1)|.name
+-(.id)
+.id - 1
+.id * 2
+.id / 5
+.id % 5
+[.id, .n]
+now

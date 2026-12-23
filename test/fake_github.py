@@ -1,0 +1,311 @@
+"""A made-up GitHub on a Unix socket, for asking two `gh` programs the same thing.
+
+Answers depend only on the request, so both get the same. GraphQL queries are really executed, which
+lets the programs ask differently. Every value is invented here.
+"""
+import functools, gzip, hashlib, json, os, random, re, socketserver, sys
+from http.server import BaseHTTPRequestHandler
+from urllib.parse import parse_qs, urlsplit
+
+WORDS = ["fix", "add", "tests", "the <b>", "a & b", "naïve", "日本", "😀", "\"quoted\"", "back\\slash", "tab\there", "line\nbreak", "\r\n", "\u2028", "\x7f", "", " ", "\x1b[31mred", "\u0085", "it's", "v1.2.3", "$(x)", "`code`", "# head", "null"]
+
+
+def rng(*key): return random.Random(hashlib.sha256(repr(key).encode()).hexdigest())
+
+
+def text(r, n=4, plain=False):
+    ws = WORDS[:2] + ["main", "cli", "docs", "ci"] if plain else WORDS
+    return " ".join(r.choice(ws) for _ in range(r.randrange(1, n + 1)))
+
+
+def when(r): return "20%02d-%02d-%02dT%02d:%02d:%02dZ" % (r.randrange(15, 27), r.randrange(1, 13), r.randrange(1, 29), r.randrange(24), r.randrange(60), r.randrange(60))
+def maybe(r, v, p=0.3): return None if r.random() < p else v
+def oid(r): return "%040x" % r.getrandbits(160)
+
+
+def actor(r, null=0.1):
+    if r.random() < null: return None
+    login = r.choice(["ada", "grace-h", "linus", "x1", "Ümit"])
+    if null and r.random() < 0.2: return {"__typename": "Bot", "id": "BOT_" + login, "login": login + "-bot"}
+    return {"__typename": "User", "id": "U_" + login, "login": login, "name": maybe(r, r.choice(["Ada L", "Grace", "名前", "O'Neil", ""])), "databaseId": r.randrange(1, 10**9)}
+
+
+def reactions(r): return [{"content": c, "users": {"totalCount": r.choice([0, 0, 1, 12])}} for c in ("THUMBS_UP", "THUMBS_DOWN", "HEART")]
+def size(r): return r.choice([0, 0, 1, 2, 3, 5, 12, 13, 14, 30, 60, 100, 101, 205, 230])
+def small(r): return r.choice([0, 1, 2, 3])
+
+
+def comment(r):
+    return {"id": "IC_%d" % r.randrange(10**6), "author": actor(r), "authorAssociation": r.choice(["MEMBER", "NONE"]), "body": text(r, 12), "createdAt": when(r), "includesCreatedEdit": r.random() < .5,
+            "isMinimized": r.random() < .2, "minimizedReason": maybe(r, "spam"), "reactionGroups": maybe(r, reactions(r), .1), "url": "https://github.com/o/r/pull/1#c%d" % r.randrange(999), "viewerDidAuthor": r.random() < .3}
+
+
+def review(r):
+    return {"id": "PRR_%d" % r.randrange(10**6), "author": actor(r), "authorAssociation": "MEMBER", "body": text(r, 6), "submittedAt": maybe(r, when(r)), "includesCreatedEdit": r.random() < .5,
+            "reactionGroups": reactions(r), "state": r.choice(["APPROVED", "COMMENTED", "PENDING"]), "url": "https://github.com/o/r/pull/1#r%d" % r.randrange(999), "commit": maybe(r, {"oid": oid(r)}, .1)}
+
+
+def context(r):
+    # Few names and times, so that repeats and ties happen.
+    t = lambda: "2026-01-0%dT0%d:%02d:00Z" % (r.randrange(1, 4), r.randrange(3), r.choice([0, 7, 30]))
+    req = r.random() < .4
+    if r.random() < .3:
+        return {"__typename": "StatusContext", "context": r.choice(["ci/a", "ci/b", "deploy", "lint"]), "state": r.choice(["SUCCESS", "FAILURE", "PENDING", "ERROR", "EXPECTED"]), "targetUrl": maybe(r, "https://x.test/%d" % r.randrange(50)), "createdAt": t(), "description": maybe(r, text(r, 3)), "isRequired": req}
+    done = r.random() < .8
+    run = {"event": r.choice(["push", "pull_request"]), "workflow": {"name": r.choice(["CI", "Release", "té"])}}
+    return {"__typename": "CheckRun", "name": r.choice(["test (%d)" % r.randrange(40), "build", "lint", "e2e"]), "checkSuite": {"workflowRun": maybe(r, run, .2)}, "status": "COMPLETED" if done else r.choice(["QUEUED", "IN_PROGRESS"]),
+            "conclusion": r.choice(["SUCCESS"] * 6 + ["FAILURE", "NEUTRAL", "SKIPPED", "CANCELLED", "TIMED_OUT", "STALE"]) if done else None, "startedAt": maybe(r, t(), .1), "completedAt": t() if done else None, "detailsUrl": "https://github.com/o/r/runs/%d" % r.randrange(200), "isRequired": req}
+
+
+def linked(r): return {"id": "I_%d" % r.randrange(999), "number": r.randrange(1, 999), "url": "https://github.com/o/r/issues/1", "title": text(r), "state": r.choice(["OPEN", "CLOSED"]), "repository": {"id": "R_1", "name": "r", "nameWithOwner": "o/r", "owner": {"id": "O_1", "login": "o"}}}
+
+
+@functools.lru_cache(4000)
+def thing(owner, name, number, pull=None, size=size):
+    r = rng("thing", owner, name, number)
+    if pull is None: pull = r.random() < .5
+    base = {"id": "PR_%s_%s_%d_%d" % (owner, name, number, pull), "number": number, "title": text(r, 5), "body": text(r, 30), "state": r.choice(["OPEN", "CLOSED"] + ["MERGED"] * pull), "closed": r.random() < .5, "url": "https://github.com/%s/%s/pull/%d" % (owner, name, number),
+            "createdAt": when(r), "updatedAt": when(r), "closedAt": maybe(r, when(r)), "author": actor(r), "assignees": [dict(actor(r, 0), __typename="User") for _ in range(small(r))],
+            "labels": [{"id": "L%d" % i, "name": text(r, 2, True), "description": maybe(r, text(r)), "color": "d73a4a"} for i in range(small(r))], "milestone": maybe(r, {"number": 3, "title": text(r), "description": maybe(r, text(r)), "dueOn": maybe(r, when(r))}, .6),
+            "reactionGroups": reactions(r), "comments": [comment(r) for _ in range(size(r))]}
+    if not pull:
+        rel = lambda: [linked(r) for _ in range(small(r))]
+        return dict(base, __typename="Issue", isPinned=r.random() < .2, stateReason=maybe(r, "COMPLETED"), closedByPullRequestsReferences=[linked(r) for _ in range(r.choice([0, 1, 130]))], issueType=maybe(r, {"id": "IT", "name": "Bug", "description": maybe(r, "d"), "color": "RED"}, .5),
+                    parent=maybe(r, linked(r), .6), subIssues=rel(), subIssuesSummary={"total": 3, "completed": 1, "percentCompleted": r.choice([0, 33, 100])}, blockedBy=rel(), blocking=rel())
+    person = lambda: r.choice([lambda: actor(r), lambda: {"__typename": "Team", "name": "Core " + text(r, 1), "slug": "core", "organization": {"login": "o"}}])()
+    commits = [{"commit": {"authors": [{"name": text(r, 2, True), "email": "a@b.test", "user": maybe(r, dict(actor(r, 0)))} for _ in range(r.choice([1, 1, 2]))], "messageHeadline": text(r), "messageBody": text(r, 9), "oid": oid(r), "committedDate": when(r), "authoredDate": when(r)}} for _ in range(r.choice([1, 2, 40]))]
+    contexts = [context(r) for _ in range(size(r))]
+    head = {"commit": {"statusCheckRollup": {"contexts": contexts} if contexts else None}}
+    return dict(base, __typename="PullRequest", fullDatabaseId=str(r.randrange(10**10)), additions=r.randrange(5000), deletions=r.randrange(99), changedFiles=r.randrange(60), baseRefName="main", baseRefOid=oid(r), headRefName=r.choice(["fix/a", "b", "dépendance"]), headRefOid=oid(r),
+                headRepository=maybe(r, {"id": "R_1", "name": name, "nameWithOwner": owner + "/" + name}, .15), headRepositoryOwner=actor(r), isCrossRepository=r.random() < .5, isDraft=r.random() < .3, maintainerCanModify=r.random() < .5, mergeable=r.choice(["MERGEABLE", "UNKNOWN", "CONFLICTING"]),
+                mergeStateStatus=r.choice(["CLEAN", "BLOCKED"]), mergeCommit=maybe(r, {"oid": oid(r)}), potentialMergeCommit=maybe(r, {"oid": oid(r)}), mergedAt=maybe(r, when(r)), mergedBy=actor(r, .5), reviewDecision=maybe(r, "APPROVED"),
+                autoMergeRequest=maybe(r, {"authorEmail": maybe(r, "a@b.test"), "commitBody": maybe(r, text(r)), "commitHeadline": maybe(r, text(r)), "mergeMethod": "SQUASH", "enabledAt": when(r), "enabledBy": actor(r, 0)}, .7),
+                reviews=[review(r) for _ in range(size(r))], latestReviews=[review(r) for _ in range(small(r))], files=[{"path": "src/%s.go" % text(r, 1), "additions": r.randrange(99), "deletions": 1, "changeType": r.choice(["ADDED", "MODIFIED"])} for _ in range(small(r))],
+                commits=commits[:-1] + [dict(commits[-1], commit=dict(commits[-1]["commit"], **head["commit"]))], reviewRequests=[{"requestedReviewer": person()} for _ in range(small(r))], closingIssuesReferences=[linked(r) for _ in range(r.choice([0, 1, 2, 120]))])
+
+
+# GraphQL: enough of the language to run what both programs send.
+TOKEN = re.compile(r'\s*(?:,|(\.\.\.)|("(?:\\.|[^"\\])*")|(-?\d+(?:\.\d+)?)|(\$?[A-Za-z_]\w*)|([{}()\[\]:=!|@]))|\s+|#[^\n]*')
+
+
+class Doc:
+    def __init__(self, q):
+        self.t = [m.group(m.lastindex) for m in TOKEN.finditer(q) if m.lastindex]
+        self.i, self.frags, self.op, self.defaults = 0, {}, None, {}
+        while self.i < len(self.t):
+            w = self.next()
+            if w == "fragment":
+                n = self.next(); self.next(); self.next(); self.frags[n] = self.sel()
+            elif w == "{": self.i -= 1; self.op = self.sel()
+            else:
+                assert w == "query", "only reads are allowed here, not " + w
+                while self.peek() not in "({": self.next()
+                if self.peek() == "(":
+                    self.next()
+                    while self.peek() != ")":
+                        name = self.next()[1:]; self.next(); depth = 0
+                        while not (self.peek() == ")" or self.peek().startswith("$") or self.peek() == "="): self.next()
+                        if self.peek() == "=": self.next(); self.defaults[name] = self.value()
+                    self.next()
+                self.op = self.sel()
+
+    def peek(self): return self.t[self.i]
+    def next(self): self.i += 1; return self.t[self.i - 1]
+
+    def value(self):
+        w = self.next()
+        if w == "[":
+            out = []
+            while self.peek() != "]": out.append(self.value())
+            self.next(); return lambda v: [x(v) for x in out]
+        if w == "{":
+            out = {}
+            while self.peek() != "}": k = self.next(); self.next(); out[k] = self.value()
+            self.next(); return lambda v: {k: x(v) for k, x in out.items()}
+        if w[0] == "$": return lambda v: v.get(w[1:], self.defaults[w[1:]](v) if w[1:] in self.defaults else None)
+        if w[0] == '"': return lambda v: json.loads(w)
+        if w in ("true", "false", "null"): return lambda v: json.loads(w)
+        return lambda v: int(w) if re.fullmatch(r"-?\d+", w) else w
+
+    def sel(self):
+        assert self.next() == "{"
+        out = []
+        while self.peek() != "}":
+            w = self.next()
+            if w == "...":
+                if self.peek() == "on": self.next(); t = self.next(); out.append(("on", t, self.sel()))
+                else: out.append(("frag", self.next()))
+                continue
+            alias = name = w
+            if self.peek() == ":": self.next(); name = self.next()
+            args = {}
+            if self.peek() == "(":
+                self.next()
+                while self.peek() != ")": k = self.next(); self.next(); args[k] = self.value()
+                self.next()
+            out.append(("field", alias, name, args, self.sel() if self.peek() == "{" else None))
+        self.next()
+        return out
+
+
+def page(items, args):
+    start = 0
+    if args.get("after"): start = int(args["after"][2:].replace('"', "")) + 1
+    if args.get("last"): part = items[-args["last"]:]; return {"nodes": part, "totalCount": len(items), "pageInfo": {"hasNextPage": False, "endCursor": None}}
+    n = args.get("first") or 0
+    assert 1 <= n <= 100, "first must be 1 to 100"
+    end = min(start + n, len(items))
+    # The cursor needs escaping wherever it is pasted.
+    return {"nodes": items[start:end], "totalCount": len(items), "pageInfo": {"hasNextPage": end < len(items), "endCursor": 'c"%d' % (end - 1) if end > start else None}}
+
+
+class Missing(Exception): pass
+
+
+def field(o, name, args, v):
+    if name == "__typename": return o.get("__typename", "Thing")
+    k = o.get("__kind")
+    if k == "root":
+        if name == "repository": return {"__kind": "repo", "owner": args["owner"], "name": args["name"]}
+        if name == "node":
+            m = re.fullmatch(r"PR_(.*)_(.*)_(\d+)_(\d)", args["id"]); return thing(m[1], m[2], int(m[3]), bool(int(m[4])))
+        if name == "search":
+            assert args["type"] == "ISSUE_ADVANCED"
+            q = args["query"]; r = rng("search", q)
+            items = [dict(thing("o", "r", r.randrange(1, 150), True, small), body="asked: " + q) for _ in range(size(r))]
+            out = page(items, args); out["issueCount"] = len(items); return out
+        if name == "__type":
+            fs = {"PullRequest": ["isInMergeQueue", "isMergeQueueEnabled"], "StatusCheckRollupContextConnection": ["checkRunCount", "checkRunCountsByState", "statusContextCount", "statusContextCountsByState"], "WorkflowRun": ["event"]}.get(args["name"], [])
+            return {"fields": [{"name": f} for f in fs], "enumValues": [{"name": f} for f in ("ISSUE", "ISSUE_ADVANCED", "REPOSITORY")]}
+    if k == "repo":
+        if name in ("hasIssuesEnabled",): return True
+        if name == "defaultBranchRef": return {"name": "main"}
+        if name in ("pullRequest", "issueOrPullRequest"):
+            if args["number"] >= 900000: raise Missing(name, args["number"])
+            return thing(o["owner"], o["name"], args["number"], True if name == "pullRequest" else None)
+        if name == "pullRequests":
+            st = args.get("states") or []; st = [st] if isinstance(st, str) else st
+            r = rng("list", o["owner"], o["name"], sorted(st), args.get("baseRefName"), args.get("headRefName"))
+            return page([dict(thing(o["owner"], o["name"], r.randrange(1, 200), True, small), body="states %s %s %s" % (sorted(st), args.get("baseRefName"), args.get("headRefName"))) for _ in range(size(r))], args)
+    if name not in o: raise KeyError("no field %s on %s" % (name, o.get("__typename", k)))
+    x = o[name]
+    if isinstance(x, list) and name not in ("reactionGroups", "fields", "nodes", "enumValues"): return page(x, args)
+    return x
+
+
+def run(doc, o, sel, v):
+    if o is None: return None
+    if isinstance(o, list): return [run(doc, x, sel, v) for x in o]
+    out = {}
+    for s in sel:
+        if s[0] == "on":
+            if o.get("__typename") == s[1]: out.update(run(doc, o, s[2], v))
+        elif s[0] == "frag": out.update(run(doc, o, doc.frags[s[1]], v))
+        else:
+            x = field(o, s[2], {k: f(v) for k, f in s[3].items()}, v)
+            out[s[1]] = run(doc, x, s[4], v) if s[4] else x
+    return out
+
+
+def anything(r, d=0):
+    k = r.randrange(8 if d < 4 else 5)
+    if k == 0: return r.choice([None, True, False])
+    if k == 1: return r.choice([0, 1, -3, 12345678901, 1.5, 1e-7, 1e21, 0.1])
+    if k < 5: return text(r)
+    if k == 5: return [anything(r, d + 1) for _ in range(small(r))]
+    return {r.choice(["id", "name", "state", "a b", "ключ", "url"]) + str(i or ""): anything(r, d + 1) for i in range(small(r))}
+
+
+class Handler(BaseHTTPRequestHandler):
+    protocol_version = "HTTP/1.1"
+    def log_message(self, *a): pass
+
+    def send(self, status, body, kind="application/json; charset=utf-8", headers=()):
+        r = rng("wire", self.path, body[:200], len(body))
+        self.send_response(status)
+        if kind: self.send_header("Content-Type", kind)
+        for k, x in headers: self.send_header(k, x)
+        # Go asks for gzip by itself too.
+        if "gzip" in self.headers.get("Accept-Encoding", "") and r.random() < .5 and body: body = gzip.compress(body, 1); self.send_header("Content-Encoding", "gzip")
+        if status == 204: self.end_headers(); return
+        if r.random() < .5:
+            self.send_header("Transfer-Encoding", "chunked"); self.end_headers()
+            i = 0
+            while i < len(body): n = r.choice([1, 7, 4096, 70000]); c = body[i:i + n]; self.wfile.write(b"%x\r\n%s\r\n" % (len(c), c)); i += n
+            self.wfile.write(b"0\r\n\r\n")
+        else: self.send_header("Content-Length", str(len(body))); self.end_headers(); self.wfile.write(body)
+
+    def dump(self, x, r): return json.dumps(x, ensure_ascii=r.random() < .5, separators=r.choice([(",", ":"), (", ", ": ")])).encode("utf-8", "surrogatepass")
+
+    def do_POST(self):
+        raw = self.rfile.read(int(self.headers["Content-Length"]))
+        q = json.loads(raw); r = rng(json.dumps(q, sort_keys=True))
+        assert self.path == "/graphql" and self.headers["Authorization"] == "token gho_madeup", "wrong token or path"
+        try: out = {"data": run(d := Doc(q["query"]), {"__kind": "root"}, d.op, q.get("variables") or {})}
+        except Missing as e: out = {"data": {"repository": {"pullRequest": None}}, "errors": [{"type": "NOT_FOUND", "path": ["repository", "pullRequest"], "message": "Could not resolve to a PullRequest with the number of %d." % e.args[1]}]}
+        except Exception as e:
+            if self.headers.get("GraphQL-Features"): print("FAKE", repr(e), q["query"][:300], file=sys.stderr, flush=True)
+            out = {"errors": [{"message": "fake: " + type(e).__name__}] + [{"message": "two <b>"}, "three"][:len(q["query"]) % 3]}
+        if "MUTATION" in os.environ and re.search(r"^\s*mutation", q["query"]): print("MUTATION SENT", file=sys.stderr, flush=True)
+        self.send(200, self.dump(out, r))
+
+    def do_GET(self):
+        u = urlsplit(self.path); q = parse_qs(u.query); r = rng(self.path, self.headers.get("Accept")); p = u.path
+        if self.headers["Authorization"] != "token gho_madeup": return self.send(401, b'{"message":"Bad credentials"}')
+        scopes = [("X-OAuth-Scopes", "repo, workflow"), ("X-Accepted-OAuth-Scopes", r.choice(["", "repo", "public_repo, repo"]))]
+        m = re.fullmatch(r"/repos/([^/]+)/([^/]+)/pulls/(\d+)", p)
+        if m and "diff" in self.headers["Accept"] or m and "patch" in self.headers["Accept"]:
+            if int(m[3]) >= 900000: return self.send(404, b'{"message":"Not Found","documentation_url":"https://docs"}', headers=scopes)
+            names = ["src/a.go", "docs/b b/read me.md", "x b/y.txt", '"b/\\303\\251.txt"', "a.b/c"]
+            out = "".join("diff --git %s %s\nindex 1..2 100644\n--- a/x\n+++ b/x\n@@ -1 +1 @@\n-%s\n+%s\n diff --git a/no b/no\n" % (n if n[0] == '"' else "a/" + n, n if n[0] == '"' else "b/" + n, "old", r.choice(["new", "naïve", "tab\t", "cr\r"] + ["\x1b[1m"] * (int(m[3]) % 7 == 0))) for n in r.sample(names, r.randrange(1, 5)))
+            return self.send(200, out.encode(), "application/vnd.github.v3.diff; charset=utf-8")
+        if p == "/event-subscriptions":
+            n = int(os.environ.get("EVENTS", "200")); return self.send(n, b'{"subscriptions":[]}' if n == 200 else b'{"message":"no"}')
+        if p == "/fake/204": return self.send(204, b"")
+        if p == "/fake/text": return self.send(200, text(r, 40).replace("\x1b", "").encode(), "text/plain; charset=utf-8")
+        if p == "/fake/esc": return self.send(200, b"x \x1b[31m y", "text/plain")
+        if p == "/fake/bin": return self.send(200, r.randbytes(3000).replace(b"\x1b", b"."), "application/octet-stream")
+        if p == "/fake/empty": return self.send(200, b"", "application/json")
+        if p == "/fake/broken": return self.send(200, b'{"a": [1, 2', "application/json")
+        if p == "/fake/badutf": return self.send(200, b'{"a": "\xff\xfe"}')
+        if p == "/fake/moved": return self.send(301, b'{"message":"Moved Permanently"}', headers=[("Location", "https://api.github.com/fake/any/%s" % u.query)])
+        if p.startswith("/fake/status/"):
+            n = int(p.rsplit("/", 1)[1]); body = r.choice([{"message": "Not Found", "documentation_url": "u", "status": str(n)}, {"message": "Validation <Failed>\nx", "errors": [{"resource": "Search", "code": "invalid"}]}, {"message": "No commit found for SHA: x"}, {"errors": ["one", {"message": "two"}]}, {"message": "", "errors": "text"}, {"other": 1}])
+            return self.send(n, self.dump(body, r), headers=scopes)
+        if p.startswith("/fake/scope"): return self.send(404, b'{"message":"Not Found"}', headers=[("X-OAuth-Scopes", "gist"), ("X-Accepted-OAuth-Scopes", "repo")])
+        if p.startswith("/fake/html"): return self.send(502, b"<html>bad gateway</html>", "text/html")
+        if p.startswith("/fake/pages/"):
+            total = int(p.rsplit("/", 1)[1]); per = int(q.get("per_page", ["30"])[0]); n = int(q.get("page", ["1"])[0]); last = max(1, -(-total // per))
+            items = [{"n": i, "t": text(rng("item", i))} for i in range((n - 1) * per, min(total, n * per))]
+            links = [("Link", ", ".join(['<https://api.github.com%s?per_page=%d&page=%d>; rel="%s"' % (p, per, k, w) for k, w in ([(n - 1, "prev")] if n > 1 else []) + ([(n + 1, "next"), (last, "last")] if n < last else []) + ([(1, "first")] if n > 1 else [])]))] if last > 1 else []
+            return self.send(200, self.dump(items if "wrap" not in q else {"total": total, "items": items}, r), headers=links)
+        if p.startswith("/repos/") and r.random() < .03: return self.send(404, b'{"message":"Not Found","documentation_url":"https://docs"}', headers=scopes)
+        doc = anything(r) if p.startswith("/fake/any") else {"id": r.randrange(10**9), "name": text(r), "items": [anything(r) for _ in range(5)], "user": {"login": "ada"}, "body": text(r, 40), "commit": {"message": text(r), "author": {"date": when(r)}}, "content": "aGVsbG8g8J+YgA=="}
+        body = self.dump(doc, r)
+        # Control characters written as escapes, and half pairs, which the sanitizer rewrites.
+        if r.random() < .3: body = body.replace(b"fix", r.choice([b"\\u001b", b"\\\\u001b", b"\\u0000x", b"\\u009b", b"\\ud83d", b"\\u001C", b"\\u2028", b"\\/"]))
+        self.send(200, body)
+
+
+class Server(socketserver.ThreadingMixIn, socketserver.UnixStreamServer):
+    daemon_threads = True; request_queue_size = 256
+    def get_request(self): c, _ = super().get_request(); return c, ("unix", 0)
+    def handle_error(self, *a):
+        if not isinstance(sys.exc_info()[1], (BrokenPipeError, ConnectionResetError)): super().handle_error(*a)
+
+
+class TlsServer(socketserver.ThreadingMixIn, socketserver.TCPServer):
+    """The same over TLS on port 443, for the whole path. Idle connections are dropped quickly."""
+    daemon_threads = True; request_queue_size = 256; allow_reuse_address = True; allow_reuse_port = True
+    def finish_request(self, c, a): Handler.timeout = 1.5; Handler(self.tls.wrap_socket(c, server_side=True), a, self)
+    handle_error = lambda self, *a: None
+
+
+if __name__ == "__main__" and sys.argv[1] == "--tls":
+    import ssl
+    TlsServer.tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER); TlsServer.tls.load_cert_chain(sys.argv[2])
+    TlsServer(("127.0.0.1", 443), Handler).serve_forever()
+elif __name__ == "__main__":
+    path = sys.argv[1]
+    if os.path.exists(path): os.unlink(path)
+    Server(path, Handler).serve_forever()

@@ -1,0 +1,35 @@
+# What bh answers and what it leaves to gh
+
+A call is either answered whole or handed over whole, before anything is printed. Handing over replaces the process, so exit codes, prompts and signals are the original's.
+
+## What runs the original
+
+- Any version of gh that wasn't compared (`src/version.blood`). The original is asked for its version once. The answer is kept in `~/.cache/blood-gh/original` with the file's size, times and inode, so an update is noticed. An original that is a script is never trusted.
+- Anything that can change GitHub, and `gh api` with `-X`, `--input`, or fields on anything but `graphql`.
+- A GraphQL document with a mutation, a subscription or a definition, or one that `src/query.blood` can't read to its end. Fields with `[`, `@file` or `{owner}`, and `--paginate` on GraphQL.
+- A terminal on standard output, `BLOOD_TOOLS_OFF=1`, a proxy, `GH_DEBUG`, `GH_REPO`, a `GH_HOST` other than github.com, a custom certificate file.
+- A token that isn't in the environment or in `hosts.yml`: bh never looks in a keychain. A token that expires, which gh can renew.
+- A `config.yml` or `hosts.yml` with more than plain nested values, bare or in quotes (`src/conf.blood`).
+- No `-R`: gh works out the repository from the checkout.
+- `--template`, the plain text views of `pr view` and `pr list`, and jq features outside `src/jq_parse.blood`.
+- Any GraphQL error, any network or TLS failure, and REST errors whose wording needs more than the reply's message. These ask twice, which is safe because everything here only reads.
+
+Two differences are on purpose. bh doesn't send gh's usage telemetry. And once a redirect has left `api.github.com`, it doesn't attach the token again; gh does when a later one leads back.
+
+## Where the token goes
+
+To `api.github.com` on port 443 and nowhere else. Every address that comes from a reply, in a redirect or a `Link`, is read whole by `src/place.blood`. A port, a user, an escape or capitals in it send the call to the original.
+
+TLS is the system's OpenSSL 3, opened when a connection is made, with the system's trusted roots. The certificate has to name the host as an alternative name; the common name doesn't count. Without OpenSSL 3 the original makes the call. `src/secure.blood` is the only file that knows sockets and TLS, `src/net.blood` speaks HTTP over it.
+
+## Versions
+
+`Setup.newer` in `src/version.blood` turns on what 2.108.0 does differently: gojq 0.12.20's rules, a wider look for escape sequences, and a hint for agents after reading an open pull request. The hint needs to know whether the account has event subscriptions, which is asked once a day.
+
+## Why it is faster
+
+It starts in a few milliseconds, reads a reply without building types for it, and asks less: `pr checks` is one query instead of four requests, `pr diff` one request instead of two, `pr list --search` one instead of two.
+
+## Building
+
+Always use `build.sh`. A plain `blood build` gives a file that needs glibc 2.36, so it wouldn't start on Ubuntu 22.04 and couldn't hand over either. This one needs 2.34.

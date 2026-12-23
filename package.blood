@@ -1,0 +1,11 @@
+/// `gh`: the reading half of the GitHub CLI. Everything it doesn't cover runs the original.
+Package {
+    name: "bh"
+    src: "src"
+    entry: "bh.main"
+    toolchain: "0.0.19"
+    ffi: Ffi { symbols: ["execv", "fcntl", "dlopen", "dlsym", "strnlen", "memcpy", "@indirect"] }
+    deps: [
+        Dep { name: "regex", source: .Blood, caps: [] }
+    ]
+}

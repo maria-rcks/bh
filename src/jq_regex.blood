@@ -1,0 +1,218 @@
+/// The regex functions, on Blood's ordered engine. gojq uses Go's RE2, so only syntax that means
+/// the same in both is run here.
+namespace bh
+
+fn is_regex_call(name: str, n: u64) -> bool {
+    name == "test" || name == "match" || name == "capture" || name == "scan" || name == "sub" || name == "gsub" || name == "splits" || (name == "split" && n == 2)
+}
+
+/// Whether `p` stays within the shared syntax.
+fn plain_regex(p: str) -> bool {
+    let d: [u8] = p
+    if d.len() > 512 { return false }
+    let class = false
+    let i: u64 = 0
+    // After a repeat, only one `?` may follow; at the start nothing can be repeated.
+    let repeatable = false
+    while i < d.len() {
+        let c = d[i]
+        let next: u8 = if i + 1 < d.len() { d[i + 1] } else { 0 }
+        if c >= 0x80 || (c < 0x20 && c != 9 && c != 10 && c != 13) { return false }
+        if c == '\\' {
+            let ok = next == 'd' || next == 'D' || next == 'w' || next == 'W' || next == 's' || next == 'S' || next == 'n' || next == 't' || next == 'r' || (!class && (next == 'b' || next == 'B'))
+            let punct = next > 0x20 && next < 0x7F && !word_part(next)
+            if !ok && !punct { return false }
+            repeatable = !(next == 'b' || next == 'B')
+            i += 2
+            continue
+        }
+        if class {
+            if c == '[' || (c == next && (c == '&' || c == '-' || c == '~')) { return false }
+            if c == ']' {
+                class = false
+                repeatable = true
+            }
+            i += 1
+            continue
+        }
+        if c == '[' {
+            class = true
+            i += if next == '^' { 2 } else { 1 }
+            if i < d.len() && (d[i] == ']' || d[i] == '-') { return false }
+            continue
+        }
+        if c == '(' {
+            repeatable = false
+            if next == '?' {
+                let rest: view str = p[i + 2..p.len()]
+                if rest.starts_with(":") { i += 3 } else if rest.starts_with("i)") { i += 4 } else if rest.starts_with("<") || rest.starts_with("P<") {
+                    let j = i + 2 + (if rest.starts_with("P<") { 2 } else { 1 })
+                    if j >= d.len() || !word_start(d[j]) { return false }
+                    while j < d.len() && word_part(d[j]) { j += 1 }
+                    if j >= d.len() || d[j] != '>' { return false }
+                    i = j + 1
+                } else { return false }
+            } else { i += 1 }
+            continue
+        }
+        if c == '*' || c == '+' || c == '?' || c == '{' {
+            if !repeatable { return false }
+            if c == '{' {
+                let j = i + 1
+                let n: u64 = 0
+                while digit(d, j) {
+                    j += 1
+                    n += 1
+                }
+                if n == 0 || n > 2 { return false }
+                if j < d.len() && d[j] == ',' {
+                    j += 1
+                    n = 0
+                    while digit(d, j) {
+                        j += 1
+                        n += 1
+                    }
+                    if n > 2 { return false }
+                }
+                if j >= d.len() || d[j] != '}' { return false }
+                i = j + 1
+            } else { i += 1 }
+            if i < d.len() && d[i] == '?' { i += 1 }
+            repeatable = false
+            continue
+        }
+        if c == '}' || c == ']' { return false }
+        repeatable = !(c == '^' || c == '$' || c == '|')
+        i += 1
+    }
+    !class
+}
+
+struct Found { hits: Vec<regex.Captures>, names: Vec<str> }
+
+fn find_regex(re: J, flags: J, v: J, all: bool, newer: bool) -> (str, Found) fails { Stop } {
+    if newer && re is .Arr(_) { fail .NotCovered }
+    let s = text_of(v)?
+    let p = text_of(re)?
+    let f: str = match flags {
+        .Null => ""
+        .Str(t) => t.clone()
+        _ => fail .Error
+    }
+    let every = all
+    let fold = false
+    let fb: [u8] = f
+    for c in fb {
+        if c == 'g' { every = true } else if c == 'i' { fold = true } else { fail .NotCovered }
+    }
+    if !plain_regex(p) { fail .NotCovered }
+    let d: [u8] = s
+    if p.contains("(?i)") { fold = true }
+    // Classes and folding reach past ASCII in Blood but not in RE2.
+    let narrow = fold || p.contains("\\")
+    for c in d {
+        if c == 11 || (narrow && c >= 0x80) { fail .NotCovered }
+    }
+    let src = if fold { "(?i)$p" } else { p }
+    let m = regex.Matcher.compile(src, regex.CompileOptions { budget: .Runtime }) ?? fail .NotCovered
+    // 0.12.20 also reports an empty match right after a longer one.
+    if newer && every && (m.captures("") is .Some(_) || p.contains("\\b") || p.contains("\\B")) { fail .NotCovered }
+    let hits: Vec<regex.Captures> = []
+    if every { hits = m.captures_all(s) } else if m.captures(s) is .Some(c) { hits.push(c.clone()) }
+    let names: Vec<str> = [n.clone() for n in m.capture_names()]
+    (s, Found { hits, names })
+}
+
+fn hit_span(c: regex.Captures) -> (u64, u64) { c.group(0) ?? (0, 0) }
+
+fn captured(s: str, c: regex.Captures, i: u64) -> J {
+    if c.group(i) is .Some(g) { .Str(s[g.0..g.1].clone()) } else { .Null }
+}
+
+/// The named groups as an object, which is what `capture` gives and what `sub` hands its replacement.
+fn named_groups(s: str, c: regex.Captures, names: [str]) -> J {
+    let ps: Vec<Pair> = []
+    for i in 1..c.len() {
+        if i <= names.len() && names[i - 1].len() > 0 { put_pair(mut ps, Pair { key: names[i - 1].clone(), val: captured(s, c, i) }) }
+    }
+    .Obj(ps)
+}
+
+fn describe_hit(s: str, c: regex.Captures, names: [str]) -> J {
+    let caps: Vec<J> = []
+    for i in 1..c.len() {
+        let name: J = if i <= names.len() && names[i - 1].len() > 0 { .Str(names[i - 1].clone()) } else { .Null }
+        caps.push(describe_span(s, c, i, .Some(name)))
+    }
+    let whole = describe_span(s, c, 0, .None)
+    if whole is .Obj(ps) {
+        let out = ps.clone()
+        put_pair(mut out, Pair { key: "captures", val: .Arr(caps) })
+        return .Obj(out)
+    }
+    whole
+}
+
+fn describe_span(s: str, c: regex.Captures, i: u64, name: Option<J>) -> J {
+    let ps: Vec<Pair> = []
+    if c.group(i) is .Some(g) {
+        let from = count_scalars(s[0..g.0])
+        ps = [Pair { key: "length", val: .Int(count_scalars(s[g.0..g.1])) }, Pair { key: "offset", val: .Int(from) }, Pair { key: "string", val: .Str(s[g.0..g.1].clone()) }]
+    } else {
+        ps = [Pair { key: "length", val: .Int(0) }, Pair { key: "offset", val: .Int(-1) }, Pair { key: "string", val: .Null }]
+    }
+    if name is .Some(n) { put_pair(mut ps, Pair { key: "name", val: n.clone() }) }
+    .Obj(ps)
+}
+
+fn Run.call_regex(mut r: Run, name: str, args: [E], v: J, mut out: Vec<J>) fails { Stop } {
+    let subst = name == "sub" || name == "gsub"
+    let res = r.one_of(args[0], v)?
+    let flag_at: u64 = if subst { 2 } else { 1 }
+    let flags: Vec<J> = if args.len() > flag_at { r.one_of(args[flag_at], v)? } else { [J.Null] }
+    // One pattern and one set of flags; more would need gojq's order of combining them.
+    if res.len() != 1 || flags.len() != 1 { fail .NotCovered }
+    let all = name == "gsub" || name == "scan" || name == "splits" || name == "split"
+    let (s, found) = find_regex(res[0], flags[0], v, all, r.newer)?
+    if name == "test" {
+        out.push(.Bool(found.hits.len() > 0))
+        return
+    }
+    if name == "match" {
+        for h in found.hits { out.push(describe_hit(s, h, found.names)) }
+        return
+    }
+    if name == "capture" {
+        for h in found.hits { out.push(named_groups(s, h, found.names)) }
+        return
+    }
+    if name == "scan" {
+        for h in found.hits {
+            if h.len() <= 1 { out.push(captured(s, h, 0)) } else { out.push(.Arr([captured(s, h, i) for i in 1..h.len()])) }
+        }
+        return
+    }
+    let at: u64 = 0
+    if subst {
+        let text: str = ""
+        for h in found.hits {
+            let (from, to) = hit_span(h)
+            let with = r.one_of(args[1], named_groups(s, h, found.names))?
+            if with.len() != 1 { fail .NotCovered }
+            text.push(s[at..from])
+            text.push(text_of(with[0])?)
+            at = to
+        }
+        text.push(s[at..s.len()])
+        out.push(.Str(text))
+        return
+    }
+    let parts: Vec<J> = []
+    for h in found.hits {
+        let (from, to) = hit_span(h)
+        parts.push(.Str(s[at..from].clone()))
+        at = to
+    }
+    parts.push(.Str(s[at..s.len()].clone()))
+    if name == "split" { out.push(.Arr(parts)) } else { for p in move parts { out.push(p) } }
+}

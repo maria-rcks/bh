@@ -1,0 +1,100 @@
+/// Flags the way cobra and pflag read them, for the commands covered here.
+namespace bh
+
+@derive(Copy, Eq) enum Kind { Switch, Value }
+
+struct Flag { name: str, short: u8 = 0, kind: Kind }
+
+struct Given { name: str, value: str }
+
+struct Args { flags: Vec<Given> = [], rest: Vec<str> = [] }
+
+/// Reads `words` against `known`. Any other flag, spelling or `--` sends the call to the original.
+fn read_args(words: [str], known: [Flag]) -> Args fails { Original } {
+    let a = Args {}
+    let i: u64 = 0
+    while i < words.len() {
+        let w: view str = words[i]
+        i += 1
+        if w.len() < 2 || w.byte(0) != '-' {
+            a.rest.push(w.to_owned())
+            continue
+        }
+        if w.byte(1) >= 0x80 { fail Original {} }
+        let long = w.byte(1) == '-'
+        let eq = w.find("=") ?? w.len()
+        let name: view str = if long { w[2..eq] } else { w[1..2] }
+        let at: u64 = known.len()
+        for k in 0..known.len() {
+            if long { if known[k].name == name { at = k } } else if known[k].short == w.byte(1) { at = k }
+        }
+        if at == known.len() { fail Original {} }
+        if known[at].kind is .Switch {
+            if long && eq < w.len() || !long && w.len() > 2 { fail Original {} }
+            a.flags.push(Given { name: known[at].name.clone(), value: "true" })
+            continue
+        }
+        let value: str = if long && eq < w.len() { w[eq + 1..w.len()].clone() } else if !long && w.len() > 2 {
+            // `-Rvalue` and `-R=value`
+            let from: u64 = if w.byte(2) == '=' { 3 } else { 2 }
+            w[from..w.len()].clone()
+        } else {
+            if i >= words.len() { fail Original {} }
+            i += 1
+            words[i - 1].clone()
+        }
+        a.flags.push(Given { name: known[at].name.clone(), value })
+    }
+    a
+}
+
+/// The last value given for `name`.
+fn Args.last(a: Args, name: str) -> Option<str> {
+    let i = a.flags.len()
+    while i > 0 {
+        i -= 1
+        if a.flags[i].name == name { return .Some(a.flags[i].value.clone()) }
+    }
+    .None
+}
+
+fn Args.has(a: Args, name: str) -> bool { a.last(name) is .Some(_) }
+
+fn Args.all(a: Args, name: str) -> Vec<str> { [f.value.clone() for f in a.flags if f.name == name] }
+
+/// `OWNER/REPO` in the one spelling that needs no interpretation.
+struct Repo { owner: str, name: str }
+
+fn repo_part(s: str) -> bool {
+    let d: [u8] = s
+    if d.len() == 0 || d.len() > 100 || s == "." || s == ".." { return false }
+    for c in d { if !(word_part(c) || c == '-' || c == '.') { return false } }
+    true
+}
+
+fn read_repo(s: str) -> Repo fails { Original } {
+    let cut = s.find("/") ?? fail Original {}
+    let owner = s[0..cut].clone()
+    let name = s[cut + 1..s.len()].clone()
+    if !repo_part(owner) || !repo_part(name) || name.ends_with(".git") { fail Original {} }
+    Repo { owner, name }
+}
+
+/// The repository from `-R`. Without it gh looks at the checkout's remotes, which is left to it.
+fn repo_flag(a: Args) -> Repo fails { Original } {
+    let .Some(r) = a.last("repo") else { fail Original {} }
+    read_repo(r)?
+}
+
+/// The fields of every `--json`, in order.
+fn json_fields(a: Args, known: [str]) -> Vec<str> fails { Original } {
+    let out: Vec<str> = []
+    for v in a.all("json") {
+        for f in v.split(",") {
+            if !listed(known, f) { fail Original {} }
+            if !out.contains(f) { out.push(f.clone()) }
+        }
+    }
+    if out.len() == 0 { fail Original {} }
+    out
+}

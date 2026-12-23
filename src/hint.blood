@@ -1,0 +1,71 @@
+/// gh 2.108's hint for agents that look at an open pull request: wait with `gh event listen`.
+namespace bh
+
+const DAY: i64 = 86_400
+
+/// The hint for the pull request at `url`, or "" where the account has no event subscriptions.
+fn listen_hint(s: Setup, mut l: Line, url: str) -> str needs { Wire, Exec, std.sys.Env } {
+    if !has_events(s, mut l) { return "" }
+    "hint: if you need to wait for this pull request to be reviewed, merged, or closed before continuing, use this instead of polling:\n    gh event listen --resource $url --event com.github.pull_request.review.submitted.v1,com.github.pull_request.state.changed.v1\n  - It prints the first event as a JSON line on stdout and exits; run it again to wait for the next one.\n  - Add `--timeout` to stop waiting after a while, for example `--timeout 30m`; it then exits with status 8.\n  - Events carry no details; read the pull request to see what changed.\n  - It misses changes made before it starts, so read the pull request once it is running.\n  - See `gh event listen --help` for other event types.\n"
+}
+
+/// Asks GitHub once a day, as gh does. The note names the account by a short hash of its token.
+fn has_events(s: Setup, mut l: Line) -> bool needs { Wire, Exec, std.sys.Env } {
+    let h = std.hash.Blake3.derive_key("blood gh event subscriptions")
+    h.update(s.token)
+    let sum = h.finish()
+    let who = std.bytes.Bytes.new()
+    for i in 0..8 {
+        who.push_byte(HEX.byte((sum[i] >> 4).to_u64()))
+        who.push_byte(HEX.byte((sum[i] & 15).to_u64()))
+    }
+    let name = who.to_str() ?? ""
+    let now = std.sys.Clock.wall().ns / 1_000_000_000
+    let note = cache_folder() ?? ""
+    if note != "" {
+        note.push("/events-$name")
+        let kept = std.sys.Fs.read_text(note) ?? ""
+        let words = kept.trim().split(" ")
+        if words.len() == 2 {
+            let when = std.num.parse_i64(words[1]) ?? 0
+            if when <= now && now - when < DAY && (words[0] == "yes" || words[0] == "no") { return words[0] == "yes" }
+        }
+    }
+    let until = l.until
+    l.until = std.sys.Clock.now() + 3 * SECOND
+    let got = try get(s, mut l, "/event-subscriptions?per_page=1", [Header { name: "Accept", value: "*/*" }, Header { name: "gh-feature-detection", value: "true" }])
+    l.until = until
+    let .Ok(r) = got else { return false }
+    let yes = r.status >= 200 && r.status < 300
+    if note != "" && (yes || r.status == 403 || r.status == 404) { std.sys.write_text(note, "${if yes { "yes" } else { "no" }} $now\n") ?? () }
+    yes
+}
+
+/// The page of the pull request that `api` was asked about: `repos/OWNER/REPO/pulls/N` and below.
+fn pull_of(path: str) -> Option<str> {
+    let end: u64 = path.len()
+    for c in ["?", "#"] { if (try path.find(c)) is .Ok(i) { if i < end { end = i } } }
+    let from: u64 = if path.starts_with("/") { 1 } else { 0 }
+    if from >= end { return .None }
+    let clean = path[from..end].clone()
+    let ps = clean.split("/")
+    if ps.len() < 5 || ps[0] != "repos" || ps[3] != "pulls" || ps[1] == "" || ps[2] == "" || ps[4] == "" { return .None }
+    let d: [u8] = ps[4]
+    for i in 0..d.len() { if !digit(d, i) { return .None } }
+    .Some("https://github.com/${ps[1]}/${ps[2]}/pull/${ps[4]}")
+}
+
+/// Whether text holds an escape sequence that gh refuses to print: ESC, and since 2.108 the control
+/// characters from U+0080 to U+009F, which some terminals obey too.
+fn has_escape(d: [u8], newer: bool) -> bool {
+    if d.find_byte(0, d.len(), 0x1B) < d.len() { return true }
+    if !newer { return false }
+    let at: u64 = 0
+    while at < d.len() {
+        let hit = d.find_byte(at, d.len(), 0xC2)
+        if hit + 1 >= d.len() { return false }
+        if d[hit + 1] >= 0x80 && d[hit + 1] < 0xA0 { return true }
+        at = hit + 1
+    }
+    false
+}

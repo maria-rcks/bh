@@ -1,0 +1,636 @@
+/// jq filters as gojq reads them: the part agents use. Anything else is `NotCovered`, and the
+/// original `gh` runs instead, so a filter is never answered on a guess.
+namespace bh
+
+pub enum E {
+    Id
+    Each
+    Rec
+    Lit(J)
+    Field(str)
+    Var(str)
+    Index { of: E, at: E }
+    Slice { of: E, from: Option<E>, to: Option<E> }
+    Text { how: str, parts: Vec<E> }
+    Format(str)
+    Pipe { l: E, r: E }
+    Comma { l: E, r: E }
+    Neg(E)
+    Op { op: Op, l: E, r: E }
+    And { l: E, r: E }
+    Or { l: E, r: E }
+    Alt { l: E, r: E }
+    List(Option<E>)
+    Object(Vec<Entry>)
+    If { cond: E, yes: E, no: Option<E> }
+    Try { body: E, handler: Option<E> }
+    As { from: E, name: str, body: E }
+    Reduce { from: E, name: str, start: E, step: E }
+    Call { name: str, args: Vec<E> }
+}
+
+pub struct Entry { key: E, val: E }
+
+@derive(Copy, Eq) pub enum Op { Add, Sub, Mul, Div, Mod, Eq, Ne, Lt, Le, Gt, Ge }
+
+/// The filter, or the value it met, is something only the original answers.
+@derive(Copy, Show) pub struct NotCovered {}
+
+@derive(Copy, Eq) enum K { End, Punct, Word, Var, Field, Num, Quote, Format }
+
+struct Lexer { at: u64 = 0, kind: K = .End, text: str = "", depth: u64 = 0, scope: Vec<str> = [] }
+
+const MAX_NEST: u64 = 120
+
+pub fn parse_jq(src: str) -> E fails { NotCovered } {
+    let x = Lexer {}
+    x.next(src)?
+    if x.kind is .End { return .Id }
+    let e = x.pipe(src)?
+    if !(x.kind is .End) { fail NotCovered {} }
+    e
+}
+
+fn word_start(c: u8) -> bool { (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_' }
+fn word_part(c: u8) -> bool { word_start(c) || (c >= '0' && c <= '9') }
+
+fn Lexer.take(mut x: Lexer, src: str, kind: K, from: u64, to: u64) {
+    x.kind = kind
+    x.text = src[from..to].clone()
+    x.at = to
+}
+
+fn Lexer.next(mut x: Lexer, src: str) fails { NotCovered } {
+    let d: [u8] = src
+    while x.at < d.len() && (d[x.at] == ' ' || d[x.at] == '\n' || d[x.at] == '\t' || d[x.at] == '\r') { x.at += 1 }
+    if x.at >= d.len() {
+        x.kind = .End
+        x.text = ""
+        return
+    }
+    let from = x.at
+    let c = d[from]
+    if c == '#' { fail NotCovered {} }
+    if word_start(c) {
+        let i = from
+        while i < d.len() && word_part(d[i]) { i += 1 }
+        if i + 1 < d.len() && d[i] == ':' && d[i + 1] == ':' { fail NotCovered {} }
+        x.take(src, .Word, from, i)
+        return
+    }
+    if (c == '$' || c == '@' || c == '.') && from + 1 < d.len() && word_start(d[from + 1]) {
+        let i = from + 1
+        while i < d.len() && word_part(d[i]) { i += 1 }
+        x.take(src, if c == '$' { K.Var } else if c == '@' { K.Format } else { K.Field }, from + 1, i)
+        return
+    }
+    if (c >= '0' && c <= '9') || (c == '.' && from + 1 < d.len() && d[from + 1] >= '0' && d[from + 1] <= '9') {
+        let i = from
+        while i < d.len() && (d[i] >= '0' && d[i] <= '9' || d[i] == '.') { i += 1 }
+        // Exponents and names glued to a number are rare; leave them.
+        if i < d.len() && word_part(d[i]) { fail NotCovered {} }
+        x.take(src, .Num, from, i)
+        return
+    }
+    if c == '"' {
+        x.kind = .Quote
+        x.text = ""
+        x.at = from + 1
+        return
+    }
+    let two: view str = if from + 2 <= d.len() && src.is_char_boundary(from + 2) { src[from..from + 2] } else { "" }
+    if from + 3 <= d.len() && src.is_char_boundary(from + 3) {
+        let three: view str = src[from..from + 3]
+        if three == "?//" || three == "//=" { fail NotCovered {} }
+    }
+    if two == "//" || two == "==" || two == "!=" || two == "<=" || two == ">=" || two == ".." {
+        x.take(src, .Punct, from, from + 2)
+        return
+    }
+    if two == "|=" || two == "+=" || two == "-=" || two == "*=" || two == "/=" || two == "%=" { fail NotCovered {} }
+    if c == '.' || c == '|' || c == ',' || c == '(' || c == ')' || c == '[' || c == ']' || c == '{' || c == '}' || c == ':' || c == '?' || c == '+' || c == '-' || c == '*' || c == '/' || c == '%' || c == '<' || c == '>' || c == ';' {
+        x.take(src, .Punct, from, from + 1)
+        return
+    }
+    fail NotCovered {}
+}
+
+fn Lexer.is(x: Lexer, p: str) -> bool { x.kind is .Punct && x.text == p }
+fn Lexer.is_word(x: Lexer, w: str) -> bool { x.kind is .Word && x.text == w }
+
+fn Lexer.want(mut x: Lexer, src: str, p: str) fails { NotCovered } {
+    if !x.is(p) { fail NotCovered {} }
+    x.next(src)?
+}
+
+fn Lexer.want_word(mut x: Lexer, src: str, w: str) fails { NotCovered } {
+    if !x.is_word(w) { fail NotCovered {} }
+    x.next(src)?
+}
+
+/// `l | r`, leaning right, so that a path walks its input without copying it.
+fn join_pipe(move l: E, move r: E) -> E {
+    match move l {
+        .Id => r
+        .Pipe { l: a, r: b } => .Pipe { l: a, r: join_pipe(b, move r) }
+        other => .Pipe { l: other, r }
+    }
+}
+
+fn Lexer.pipe(mut x: Lexer, src: str) -> E fails { NotCovered } {
+    x.depth += 1
+    if x.depth > MAX_NEST { fail NotCovered {} }
+    if x.is_word("def") || x.is_word("label") || x.is_word("import") || x.is_word("include") { fail NotCovered {} }
+    let l = x.comma(src)?
+    if x.is_word("as") {
+        // `term as $name | body` binds looser than a comma on its left would allow.
+        fail NotCovered {}
+    }
+    if x.is("|") {
+        x.next(src)?
+        let r = x.pipe(src)?
+        x.depth -= 1
+        return join_pipe(l, r)
+    }
+    x.depth -= 1
+    l
+}
+
+fn Lexer.comma(mut x: Lexer, src: str) -> E fails { NotCovered } {
+    let l = x.alt(src)?
+    while x.is(",") {
+        x.next(src)?
+        let r = x.alt(src)?
+        l = .Comma { l, r }
+    }
+    l
+}
+
+fn Lexer.alt(mut x: Lexer, src: str) -> E fails { NotCovered } {
+    x.depth += 1
+    if x.depth > MAX_NEST { fail NotCovered {} }
+    let l = x.or(src)?
+    if x.is("//") {
+        x.next(src)?
+        let r = x.alt(src)?
+        l = .Alt { l, r }
+    }
+    x.depth -= 1
+    l
+}
+
+fn Lexer.or(mut x: Lexer, src: str) -> E fails { NotCovered } {
+    let l = x.and(src)?
+    while x.is_word("or") {
+        x.next(src)?
+        let r = x.and(src)?
+        l = .Or { l, r }
+    }
+    l
+}
+
+fn Lexer.and(mut x: Lexer, src: str) -> E fails { NotCovered } {
+    let l = x.compare(src)?
+    while x.is_word("and") {
+        x.next(src)?
+        let r = x.compare(src)?
+        l = .And { l, r }
+    }
+    l
+}
+
+fn compare_op(x: Lexer) -> Option<Op> {
+    if !(x.kind is .Punct) { return .None }
+    if x.text == "==" { return .Some(.Eq) }
+    if x.text == "!=" { return .Some(.Ne) }
+    if x.text == "<" { return .Some(.Lt) }
+    if x.text == "<=" { return .Some(.Le) }
+    if x.text == ">" { return .Some(.Gt) }
+    if x.text == ">=" { return .Some(.Ge) }
+    .None
+}
+
+fn Lexer.compare(mut x: Lexer, src: str) -> E fails { NotCovered } {
+    let l = x.sum(src)?
+    if compare_op(x) is .Some(op) {
+        x.next(src)?
+        let r = x.sum(src)?
+        if compare_op(x) is .Some(_) { fail NotCovered {} }
+        return .Op { op, l, r }
+    }
+    l
+}
+
+fn Lexer.sum(mut x: Lexer, src: str) -> E fails { NotCovered } {
+    let l = x.product(src)?
+    while x.is("+") || x.is("-") {
+        let op: Op = if x.is("+") { .Add } else { .Sub }
+        x.next(src)?
+        let r = x.product(src)?
+        l = .Op { op, l, r }
+    }
+    l
+}
+
+fn Lexer.product(mut x: Lexer, src: str) -> E fails { NotCovered } {
+    let l = x.postfix(src)?
+    while x.is("*") || x.is("/") || x.is("%") {
+        let op: Op = if x.is("*") { .Mul } else if x.is("/") { .Div } else { .Mod }
+        x.next(src)?
+        let r = x.postfix(src)?
+        l = .Op { op, l, r }
+    }
+    l
+}
+
+fn Lexer.postfix(mut x: Lexer, src: str) -> E fails { NotCovered } {
+    let e = x.postfix_plain(src)?
+    if x.is_word("as") {
+        x.next(src)?
+        if !(x.kind is .Var) { fail NotCovered {} }
+        let name = x.text.clone()
+        x.next(src)?
+        x.want(src, "|")?
+        x.scope.push(name.clone())
+        let body = x.pipe(src)?
+        let _ = x.scope.pop() ?? fail NotCovered {}
+        return .As { from: e, name, body }
+    }
+    e
+}
+
+/// A term with its suffixes. `?` guards only the step before it, so `.a[]?` still fails where `.a` does.
+fn Lexer.postfix_plain(mut x: Lexer, src: str) -> E fails { NotCovered } {
+    x.depth += 1
+    if x.depth > MAX_NEST { fail NotCovered {} }
+    let base: E = .Id
+    let last = x.term(src)?
+    loop {
+        if x.kind is .Field {
+            let name = x.text.clone()
+            x.next(src)?
+            base = join_pipe(base, last)
+            last = .Field(name)
+            continue
+        }
+        if x.is("?") {
+            x.next(src)?
+            last = .Try { body: last, handler: .None }
+            if x.is("?") { fail NotCovered {} }
+            continue
+        }
+        if x.is(".") {
+            // `.a.[0]` and `.a."b"`
+            x.next(src)?
+            if x.kind is .Quote {
+                let k = x.quoted(src, "")?
+                base = join_pipe(base, last)
+                last = index_of(.Id, k)
+                if last is .Index { .. } { fail NotCovered {} }
+                continue
+            }
+            if !x.is("[") { fail NotCovered {} }
+        }
+        if x.is("[") {
+            let step = x.bracket(src, .Id)?
+            if fixed_step(step) {
+                base = join_pipe(base, last)
+                last = step
+                continue
+            }
+            // The index reads the outer input, so it can't move into the pipe.
+            let of = join_pipe(base, last)
+            base = .Id
+            last = match move step {
+                .Index { of: _, at } => E.Index { of, at }
+                .Slice { of: _, from, to } => E.Slice { of, from, to }
+                _ => fail NotCovered {}
+            }
+            if x.is("?") { fail NotCovered {} }
+            continue
+        }
+        break
+    }
+    x.depth -= 1
+    join_pipe(base, last)
+}
+
+/// A step whose index is written out, so its input doesn't matter.
+fn fixed_step(e: E) -> bool {
+    match e {
+        .Each | .Field(_) => true
+        .Index { of: _, at } => fixed(at)
+        .Slice { of: _, from, to } => {
+            if from is .Some(f) { if !fixed(f) { return false } }
+            if to is .Some(t) { if !fixed(t) { return false } }
+            true
+        }
+        _ => false
+    }
+}
+
+fn fixed(e: E) -> bool {
+    match e {
+        .Lit(_) => true
+        .Neg(n) => n is .Lit(_)
+        _ => false
+    }
+}
+
+fn index_of(move of: E, move at: E) -> E {
+    if at is .Lit(.Str(s)) {
+        let name = s.clone()
+        return join_pipe(of, .Field(name))
+    }
+    .Index { of, at }
+}
+
+fn Lexer.bracket(mut x: Lexer, src: str, move of: E) -> E fails { NotCovered } {
+    x.want(src, "[")?
+    if x.is("]") {
+        x.next(src)?
+        return join_pipe(of, .Each)
+    }
+    if x.is(":") {
+        x.next(src)?
+        let to = x.pipe(src)?
+        x.want(src, "]")?
+        return .Slice { of, from: .None, to: .Some(to) }
+    }
+    let at = x.pipe(src)?
+    if x.is(":") {
+        x.next(src)?
+        if x.is("]") {
+            x.next(src)?
+            return .Slice { of, from: .Some(at), to: .None }
+        }
+        let to = x.pipe(src)?
+        x.want(src, "]")?
+        return .Slice { of, from: .Some(at), to: .Some(to) }
+    }
+    x.want(src, "]")?
+    index_of(of, at)
+}
+
+/// The rest of a string whose opening quote was just read.
+fn Lexer.quoted(mut x: Lexer, src: str, how: str) -> E fails { NotCovered } {
+    let d: [u8] = src
+    let parts: Vec<E> = []
+    let b = std.bytes.Bytes.new()
+    let holes = false
+    loop {
+        if x.at >= d.len() { fail NotCovered {} }
+        let c = d[x.at]
+        x.at += 1
+        if c == '"' { break }
+        if c < 0x20 && c != 10 && c != 9 { fail NotCovered {} }
+        if c != '\\' {
+            b.push_byte(c)
+            continue
+        }
+        if x.at >= d.len() { fail NotCovered {} }
+        let e = d[x.at]
+        x.at += 1
+        if e == 'n' { b.push_byte(10) } else if e == 't' { b.push_byte(9) } else if e == 'r' { b.push_byte(13) } else if e == '"' || e == '\\' || e == '/' { b.push_byte(e) } else if e == 'u' {
+            let .Some(u) = hex4(d, x.at) else { fail NotCovered {} }
+            if u >= 0xD800 && u <= 0xDFFF { fail NotCovered {} }
+            x.at += 4
+            push_scalar(mut b, u)
+        } else if e == '(' {
+            holes = true
+            if b.len() > 0 { parts.push(.Lit(.Str(b.to_str() ?? fail NotCovered {}))) }
+            b.clear()
+            x.next(src)?
+            let hole = x.pipe(src)?
+            // Stay on the `)`: what follows it is text again.
+            if !x.is(")") { fail NotCovered {} }
+            parts.push(.Pipe { l: hole, r: .Format(if how == "" { "text" } else { how.clone() }) })
+        } else { fail NotCovered {} }
+    }
+    x.next(src)?
+    if !holes { return .Lit(.Str(b.to_str() ?? fail NotCovered {})) }
+    if b.len() > 0 { parts.push(.Lit(.Str(b.to_str() ?? fail NotCovered {}))) }
+    .Text { how: how.clone(), parts }
+}
+
+const FORMATS: [str; 9] = ["text", "json", "csv", "tsv", "html", "uri", "sh", "base64", "base64d"]
+
+fn Lexer.term(mut x: Lexer, src: str) -> E fails { NotCovered } {
+    match x.kind {
+        .End => fail NotCovered {}
+        .Num => {
+            let t = x.text.clone()
+            x.next(src)?
+            if t.contains(".") {
+                let n = std.num.parse_f64(t) ?? fail NotCovered {}
+                return .Lit(.Num(n))
+            }
+            let n = std.num.parse_i64(t) ?? fail NotCovered {}
+            return .Lit(.Int(n))
+        }
+        .Quote => { return x.quoted(src, "")? }
+        .Format => {
+            let how = x.text.clone()
+            if !listed(FORMATS, how) { fail NotCovered {} }
+            x.next(src)?
+            if x.kind is .Quote { return x.quoted(src, how)? }
+            return .Format(how)
+        }
+        .Var => {
+            let name = x.text.clone()
+            if !x.scope.contains(name) { fail NotCovered {} }
+            x.next(src)?
+            return .Var(name)
+        }
+        .Field => {
+            let name = x.text.clone()
+            x.next(src)?
+            return .Field(name)
+        }
+        .Word => { return x.word(src)? }
+        .Punct => {}
+    }
+    if x.is("..") {
+        x.next(src)?
+        return .Rec
+    }
+    if x.is(".") {
+        x.next(src)?
+        if x.kind is .Quote {
+            let k = x.quoted(src, "")?
+            return index_of(.Id, k)
+        }
+        if x.is("[") { return x.bracket(src, .Id)? }
+        return .Id
+    }
+    if x.is("-") {
+        x.next(src)?
+        let e = x.postfix(src)?
+        return .Neg(e)
+    }
+    if x.is("(") {
+        x.next(src)?
+        let e = x.pipe(src)?
+        x.want(src, ")")?
+        // Keep the group whole, so that a suffix or a pipe can't reach inside a binding.
+        return e
+    }
+    if x.is("[") {
+        x.next(src)?
+        if x.is("]") {
+            x.next(src)?
+            return .List(.None)
+        }
+        let e = x.pipe(src)?
+        x.want(src, "]")?
+        return .List(.Some(e))
+    }
+    if x.is("{") { return x.object(src)? }
+    fail NotCovered {}
+}
+
+fn Lexer.object(mut x: Lexer, src: str) -> E fails { NotCovered } {
+    x.want(src, "{")?
+    let out: Vec<Entry> = []
+    loop {
+        if x.is("}") { break }
+        if x.kind is .Var {
+            let name = x.text.clone()
+            if !x.scope.contains(name) { fail NotCovered {} }
+            x.next(src)?
+            out.push(Entry { key: .Lit(.Str(name.clone())), val: .Var(name) })
+        } else {
+            let plain: Option<str> = .None
+            let key: E = if x.kind is .Word {
+                let name = x.text.clone()
+                x.next(src)?
+                plain = .Some(name.clone())
+                E.Lit(.Str(name))
+            } else if x.kind is .Quote {
+                let k = x.quoted(src, "")?
+                if k is .Lit(.Str(s)) { plain = .Some(s.clone()) } else if !x.is(":") { fail NotCovered {} }
+                k
+            } else if x.is("(") {
+                x.next(src)?
+                let k = x.pipe(src)?
+                x.want(src, ")")?
+                if !x.is(":") { fail NotCovered {} }
+                k
+            } else { fail NotCovered {} }
+            if x.is(":") {
+                x.next(src)?
+                // A value is terms joined by `|`; commas and operators need parentheses.
+                let val = x.postfix(src)?
+                while x.is("|") {
+                    x.next(src)?
+                    let r = x.postfix(src)?
+                    val = join_pipe(val, r)
+                }
+                out.push(Entry { key, val })
+            } else {
+                let .Some(name) = plain else { fail NotCovered {} }
+                out.push(Entry { key, val: .Field(name) })
+            }
+        }
+        if x.is(",") {
+            x.next(src)?
+            if x.is("}") { fail NotCovered {} }
+            continue
+        }
+        if !x.is("}") { fail NotCovered {} }
+    }
+    x.next(src)?
+    .Object(out)
+}
+
+const KEYWORDS: [str; 12] = ["then", "elif", "else", "end", "as", "and", "or", "catch", "def", "label", "foreach", "break"]
+
+fn Lexer.word(mut x: Lexer, src: str) -> E fails { NotCovered } {
+    let w = x.text.clone()
+    if listed(KEYWORDS, w) { fail NotCovered {} }
+    x.next(src)?
+    if w == "null" { return .Lit(.Null) }
+    if w == "true" { return .Lit(.Bool(true)) }
+    if w == "false" { return .Lit(.Bool(false)) }
+    if w == "if" { return x.if_rest(src)? }
+    if w == "try" {
+        let body = x.postfix_plain(src)?
+        if x.is_word("catch") {
+            x.next(src)?
+            let h = x.postfix_plain(src)?
+            return .Try { body, handler: .Some(h) }
+        }
+        return .Try { body, handler: .None }
+    }
+    if w == "reduce" {
+        let from = x.postfix_plain(src)?
+        x.want_word(src, "as")?
+        if !(x.kind is .Var) { fail NotCovered {} }
+        let name = x.text.clone()
+        x.next(src)?
+        x.want(src, "(")?
+        let start = x.pipe(src)?
+        x.want(src, ";")?
+        x.scope.push(name.clone())
+        let step = x.pipe(src)?
+        let _ = x.scope.pop() ?? fail NotCovered {}
+        x.want(src, ")")?
+        return .Reduce { from, name, start, step }
+    }
+    let args: Vec<E> = []
+    if x.is("(") {
+        x.next(src)?
+        loop {
+            let a = x.pipe(src)?
+            args.push(a)
+            if x.is(";") {
+                x.next(src)?
+                continue
+            }
+            x.want(src, ")")?
+            break
+        }
+    }
+    if !known_call(w, args.len()) { fail NotCovered {} }
+    .Call { name: w, args }
+}
+
+fn Lexer.if_rest(mut x: Lexer, src: str) -> E fails { NotCovered } {
+    let cond = x.pipe(src)?
+    x.want_word(src, "then")?
+    let yes = x.pipe(src)?
+    if x.is_word("elif") {
+        x.depth += 1
+        if x.depth > MAX_NEST { fail NotCovered {} }
+        x.next(src)?
+        let rest = x.if_rest(src)?
+        x.depth -= 1
+        return .If { cond, yes, no: .Some(rest) }
+    }
+    if x.is_word("else") {
+        x.next(src)?
+        let no = x.pipe(src)?
+        x.want_word(src, "end")?
+        return .If { cond, yes, no: .Some(no) }
+    }
+    x.want_word(src, "end")?
+    .If { cond, yes, no: .None }
+}
+
+const CALLS_0: [str; 50] = ["empty", "error", "not", "length", "utf8bytelength", "keys", "values", "add", "any", "all", "type", "tostring", "tonumber", "tojson", "fromjson", "to_entries", "from_entries", "sort", "unique", "min", "max", "first", "last", "reverse", "flatten", "ascii_downcase", "ascii_upcase", "arrays", "objects", "iterables", "booleans", "numbers", "strings", "nulls", "scalars", "floor", "ceil", "trim", "ltrim", "rtrim", "explode", "implode", "recurse", "transpose", "abs", "toboolean", "ascii", "isvalid", "input_line_number", "halt"]
+const CALLS_1: [str; 38] = ["map", "select", "has", "in", "contains", "inside", "startswith", "endswith", "ltrimstr", "rtrimstr", "split", "join", "test", "match", "capture", "scan", "splits", "sort_by", "group_by", "unique_by", "min_by", "max_by", "with_entries", "map_values", "add", "any", "all", "first", "last", "range", "index", "rindex", "indices", "flatten", "error", "recurse", "nth", "isempty"]
+const CALLS_2: [str; 11] = ["test", "match", "capture", "scan", "split", "sub", "gsub", "limit", "any", "all", "range"]
+
+fn listed(xs: [str], w: str) -> bool {
+    for x in xs { if x == w { return true } }
+    false
+}
+
+fn known_call(name: str, n: u64) -> bool {
+    // Named above only so that they read as known gaps.
+    if name == "ascii" || name == "isvalid" || name == "input_line_number" || name == "halt" { return false }
+    if n == 0 { return listed(CALLS_0, name) }
+    if n == 1 { return listed(CALLS_1, name) }
+    if n == 2 { return listed(CALLS_2, name) }
+    n == 3 && (name == "sub" || name == "gsub")
+}

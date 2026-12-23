@@ -1,0 +1,43 @@
+/// Addresses that come from a reply: redirects and next pages. Every one goes through here.
+namespace bh
+
+/// Where an `https` address on the standard port points.
+struct Place { host: str, target: str }
+
+/// Reads a whole address. The host has to end where the address says it does, so only plain lower
+/// case names pass: no port, user, escape or other spelling. The original deals with those.
+fn read_place(url: str) -> Place fails { Broken } {
+    let scheme = "https://"
+    if !url.starts_with(scheme) { fail Broken { step: 20 } }
+    let d: [u8] = url
+    let end = scheme.len()
+    while end < d.len() && ((d[end] >= 'a' && d[end] <= 'z') || digit(d, end) || d[end] == '-' || d[end] == '.') { end += 1 }
+    if end == scheme.len() || end >= d.len() || d[end] != '/' { fail Broken { step: 20 } }
+    let target = url[end..url.len()].clone()
+    if !plain_path(target) { fail Broken { step: 20 } }
+    Place { host: url[scheme.len()..end].clone(), target }
+}
+
+/// The first `<address>; rel="next"` of the Link header, found as gh's pattern
+/// `<([^>]+)>;\s*rel="([^"]+)"` finds it.
+fn next_page(r: Reply) -> Option<str> {
+    let .Some(l) = r.header("link") else { return .None }
+    let d: [u8] = l
+    let at: u64 = 0
+    loop {
+        let open = d.find_byte(at, d.len(), '<')
+        if open >= d.len() { return .None }
+        at = open + 1
+        let close = d.find_byte(at, d.len(), '>')
+        if close == at || close + 1 >= d.len() || d[close + 1] != ';' { continue }
+        let i = close + 2
+        while i < d.len() && (d[i] == ' ' || (d[i] >= 9 && d[i] <= 13 && d[i] != 11)) { i += 1 }
+        let mark = "rel=\""
+        if !d[i..d.len()].starts_with(mark) { continue }
+        let from = i + mark.len()
+        let to = d.find_byte(from, d.len(), '"')
+        if to == from || to >= d.len() { continue }
+        if l[from..to] == "next" { return .Some(l[open + 1..close].clone()) }
+        at = to + 1
+    }
+}
