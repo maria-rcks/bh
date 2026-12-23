@@ -7,7 +7,9 @@ namespace bh
 pub struct Original { said: str = "" }
 
 extern service Exec {
-    fn execv(path: std.ffi.CStr, @ptr argv: [u64]) -> i32 fails { std.os.Errno } = "execv";
+    fn execv(@ptr path: [u8], @ptr argv: [u64]) -> i32 fails { std.os.Errno } = "execv";
+    /// Finds a text's own first byte, so this is where the text lies.
+    fn place(@ptr text: [u8], first: i32) -> u64 = "strchr";
     fn fcntl(fd: i32, cmd: i32) -> i32 = "fcntl";
 }
 
@@ -38,25 +40,25 @@ fn run_original() -> u8 needs { Exec, std.sys.Env, std.sys.Fs, std.sys.Process, 
         std.sys.Stdio.eprintln("gh: the original gh was not found; set BLOOD_GH_ORIGINAL to its absolute path")
         return 127
     }
-    provide { std.mem.Arena } {
-        try {
-            let program = std.ffi.CStr.from_str(path)?
-            let name = std.ffi.CStr.from_str("gh")?
-            let argv: Vec<u64> = [name.as_ptr()]
-            let i: u64 = 0
-            while std.sys.Env.arg_bytes(i) is .Some(a) {
-                argv.push(std.ffi.CStr.from_bytes(a)?.as_ptr())
-                i += 1
-            }
-            argv.push(0u64)
-            let _ = Exec.execv(program, argv)?
-            127
-        } catch {
-            std.os.Errno { code } => {
-                std.sys.Stdio.eprintln("gh: cannot run $path: ${std.sys.io_of(code, "")}")
-                127
-            }
-            std.Malformed { .. } => 127
-        }
+    // The path and all words in one buffer, each with a zero at its end. `argv` points into it, so it must
+    // not grow after that.
+    let text = std.bytes.Bytes.new()
+    text.push_str("$path\0")
+    let starts: Vec<u64> = [text.len()]
+    text.push_str("gh\0")
+    let i: u64 = 0
+    while std.sys.Env.arg_bytes(i) is .Some(a) {
+        starts.push(text.len())
+        text.push_bytes(a)
+        text.push_byte(0)
+        i += 1
     }
+    let all = text.view_of()
+    let argv: Vec<u64> = []
+    for s in starts { argv.push(Exec.place(all[s..], all[s].to_i32())) }
+    argv.push(0u64)
+    try { let _ = Exec.execv(all, argv)? } catch {
+        std.os.Errno { code } => std.sys.Stdio.eprintln("gh: cannot run $path: ${std.sys.io_of(code, "")}")
+    }
+    127
 }

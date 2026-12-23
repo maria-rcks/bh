@@ -113,6 +113,9 @@ void *bh_tls_open(void *ctx, const char *host, size_t n, int address, int fd) {
     return s;
 }
 
+/* Whether a certificate was looked at and refused. Before that the library's verdict is an "invalid call". */
+static int refused(const SSL *s) { long v = SSL_get_verify_result(s); return v != X509_V_OK && v != X509_V_ERR_INVALID_CALL; }
+
 static int ended(SSL *s, int r) {
     int saved = errno;
     switch (SSL_get_error(s, r)) {
@@ -121,7 +124,7 @@ static int ended(SSL *s, int r) {
     case SSL_ERROR_ZERO_RETURN: return ENDED;
     case SSL_ERROR_SYSCALL: errno = saved; return r == 0 || !saved ? CUT : BROKE;
     }
-    return SSL_get_verify_result(s) != X509_V_OK ? REFUSED : WRONG;
+    return refused(s) ? REFUSED : WRONG;
 }
 int bh_tls_shake(void *s) { ERR_clear_error(); errno = 0; int r = SSL_do_handshake(s); return r == 1 ? MOVED : ended(s, r); }
 int bh_tls_read(void *s, uint8_t *to, size_t n, size_t *got) {
@@ -135,8 +138,8 @@ int bh_tls_write(void *s, const uint8_t *from, size_t n, size_t *put) {
 
 /* What went wrong with the last step: the rule a certificate broke, or the library's reason. */
 size_t bh_tls_why(void *s, char *to, size_t n) {
-    long v = SSL_get_verify_result(s); uint32_t e = ERR_peek_last_error();
-    const char *w = v != X509_V_OK ? X509_verify_cert_error_string(v) : e ? ERR_reason_error_string(e) : NULL;
+    uint32_t e = ERR_peek_last_error();
+    const char *w = refused(s) ? X509_verify_cert_error_string(SSL_get_verify_result(s)) : e ? ERR_reason_error_string(e) : NULL;
     size_t k = w ? strlen(w) : 0; if (k > n) k = n;
     if (k) memcpy(to, w, k);
     return k;
@@ -147,6 +150,8 @@ size_t bh_tls_protocol(void *s, uint8_t *to, size_t n) {
     if (k) memcpy(to, p, k);
     return k;
 }
+/* Whether the session speaks TLS 1.2 and not 1.3. For burl. */
+int bh_tls_older(void *s) { return SSL_version(s) == TLS1_2_VERSION; }
 /* Says goodbye if the socket takes it at once, and lets go of everything but the socket. */
 void bh_tls_close(void *s, int polite) { if (polite) { SSL_shutdown(s); ERR_clear_error(); } SSL_free(s); }
 

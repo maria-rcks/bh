@@ -20,6 +20,8 @@ Rules: one change at a time, old and new measured in turn by `bench/run.sh --mor
 - The first TLS message is made while the connection is still being opened, and only IPv4 addresses are looked up. `pr view`: 1.98 to 1.93 ms, 1.34 to 1.30 of the processor.
 - Relocations in the packed form: 1.94 to 1.89 ms, the file is 0.13 MB smaller.
 
+- A call that is handed over starts the original without Blood's arena, which reserved 16 GB of addresses first: 0.42 to 0.39 ms, 0.23 of them starting any program.
+
 ## Tried and undone
 
 - OpenSSL without its error texts and name tables: OpenSSL 3 refuses to start with those options.
@@ -32,7 +34,7 @@ The published numbers are from before AWS-LC: `pr view` nearby against gitar, an
 
 ## Limits
 
-- Every handed-over call pays 0.2 ms for looking first.
+- Every handed-over call pays 0.16 ms for looking first.
 - The certificate step on GitHub's own chain takes 0.29 ms: 0.05 to read and parse the root, 0.21 for the signatures (one P-256, the others P-384). With the test chain it is 0.09, 0.04 of them the root.
 - A larger receive buffer saves a round trip for 300 KB here, but only because the stand-in on the same machine has no slow start worth the name.
 

@@ -25,6 +25,9 @@ linux)
     "$m/rcrt1.o" "$m/crti.o" "$w"/o/*.o "$t/tls.a" "$m/libc.a" "$(clang --print-libgcc-file-name)" "$m/crtn.o" -o "$2"
   ! readelf -d "$2" | grep -q NEEDED ;;
 mac-ir) blood build bh.main --target macos-arm64 --emit ir -o "$2" ;;
-mac-link) CC=clang sh "$2/bootstrap.sh" && mv "$2/blood0" "$3" ;;
+mac-link)
+  t=${TLS_DIR:-work/tls}; tls/build.sh "$t"; t=$(cd "$t" && pwd)
+  sed "s#^\(\"\$CC\" .* -lm\)\$#\1 '$t/tls.a'#" "$2/bootstrap.sh" > "$2/link.sh"; grep -q tls.a "$2/link.sh"
+  CC=clang sh "$2/link.sh" && mv "$2/blood0" "$3" ;;
 *) sed -n 2,4p "$0"; exit 2 ;;
 esac
