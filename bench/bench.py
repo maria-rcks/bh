@@ -1,14 +1,16 @@
 """Speed, processor time and peak memory of bh, gh and curl with jq, in turn, against a made-up GitHub over real TLS.
 
-    bench/run.sh [--second] [--only WORD] [--more NAME=PROGRAM] [--out FILE]
+    bench/run.sh [--rivals] [--second] [--only WORD] [--more NAME=PROGRAM] [--out FILE]
 
 Every program must give the same answer before it is measured. `--second` takes other sizes, contents and
-two processors: look at it to confirm, not while tuning. `--more` adds another build of bh.
+two processors: look at it to confirm, not while tuning. `--more` adds another build of bh. `--rivals` measures the clients
+that rivals.sh fetched instead, at the reads that they can do; rivals.py says how each is asked.
 """
 import json, os, platform, shutil, statistics as S, subprocess, sys, tempfile, time
 HERE = os.path.dirname(os.path.abspath(__file__)); ROOT = os.path.dirname(HERE); W = ROOT + "/work"
 import argparse
-p = argparse.ArgumentParser(); p.add_argument("--second", action="store_true"); p.add_argument("--only", default=""); p.add_argument("--more", action="append", default=[]); p.add_argument("--out"); p.add_argument("--seconds", type=float, default=2.5); a = p.parse_args()
+p = argparse.ArgumentParser(); p.add_argument("--second", action="store_true"); p.add_argument("--rivals", action="store_true"); p.add_argument("--only", default=""); p.add_argument("--more", action="append", default=[]); p.add_argument("--out"); p.add_argument("--seconds", type=float, default=2.5); a = p.parse_args()
+if a.out: a.out = os.path.abspath(a.out)
 GH = W + "/gh/2.108.0/gh"; BH = W + "/bin/bh"; MARK = W + "/bin/mark-2.108.0"; two = a.second
 if two: os.sched_setaffinity(0, sorted(os.sched_getaffinity(0))[-2:])
 d = tempfile.mkdtemp(); os.mkdir(d + "/c"); open(d + "/c/config.yml", "w").write("version: 1\n"); open(d + "/c/hosts.yml", "w").write("github.com:\n    oauth_token: gho_madeup\n    user: ada\n")
@@ -37,6 +39,9 @@ ROWS = [  # name, arguments, the same with curl and jq
 far = {"api, one repository, --jq", "pr view, title and state", "pr view, %d comments" % n(250, 130), "pr checks", "pr diff, %d KB" % n(300, 500), "api, %d pull requests, --jq" % many, "api --paginate, %d pages" % n(10, 7)}
 ours = [("bh", BH)] + [tuple(m.split("=", 1)) for m in a.more]
 
+# A command that bh leaves to gh and that asks nobody.
+HANDED = lambda ours: ([(k, [x, "config", "get", "git_protocol"], dict(env, BLOOD_GH_ORIGINAL=GH)) for k, x in ours] + [("gh", [GH, "config", "get", "git_protocol"], env)], a.seconds)
+
 
 def once(argv, e):
     r, w = os.pipe(); p = subprocess.Popen([W + "/bin/measure"] + argv, env=e, pass_fds=(), stdin=subprocess.DEVNULL, preexec_fn=lambda: os.dup2(w, 3), close_fds=False); os.close(w); x = os.read(r, 200); os.close(r); p.wait()
@@ -49,29 +54,46 @@ def same(x, y):
     except ValueError: return False
 
 
-def row(name, runs, budget):
+def costs(argv, e):
+    """What one call asks for: REST requests and GraphQL points."""
+    f = os.environ.get("ASKED")
+    if not f: return None
+    open(f, "w").close(); subprocess.run(argv, env=e, capture_output=True, stdin=subprocess.DEVNULL); ls = [l.split() for l in open(f)]
+    return [sum(l[0] != "POST" for l in ls), sum(int(l[2]) for l in ls if l[0] == "POST")]
+
+
+def row(name, runs, budget, alike=None):
     """Runs the programs in turn until the time is used up, and at least 5 times."""
     if a.only not in name: return
     outs = {k: subprocess.run(v, env=e, capture_output=True, stdin=subprocess.DEVNULL) for k, v, e in runs}; g = outs["gh"]
     for k, o in outs.items():
-        if (o.stdout, o.returncode) != (g.stdout, g.returncode) and not (k == "curl" and same(o.stdout, g.stdout)): sys.exit("%s: %s differs from gh: exit %d and %d, %d and %d bytes %r %r" % (name, k, o.returncode, g.returncode, len(o.stdout), len(g.stdout), o.stdout[:80], o.stderr[:200]))
+        if (o.stdout, o.returncode) != (g.stdout, g.returncode) and not (k in ("curl", "xh") and same(o.stdout, g.stdout)) and not (alike and k in alike and alike[k](o.stdout)): sys.exit("%s: %s differs from gh: exit %d and %d, %d and %d bytes %r %r" % (name, k, o.returncode, g.returncode, len(o.stdout), len(g.stdout), o.stdout[:80], o.stderr[:200]))
     got = {k: [] for k, _, _ in runs}; t = time.time(); i = 0
     while i < 6 or time.time() - t < budget and i < 400:
         for k, v, e in runs if i % 2 else runs[::-1]: got[k].append(once(v, e))
         i += 1
     out = {k: dict(ms=round(S.median(x[0] for x in v[1:]), 2), low=round(S.quantiles([x[0] for x in v[1:]], n=4)[0], 2), high=round(S.quantiles([x[0] for x in v[1:]], n=4)[2], 2), cpu=round(S.median(x[1] for x in v[1:]), 2), mb=round(S.median(x[2] for x in v[1:]), 1), runs=i - 1) for k, v in got.items()}
+    if a.rivals:
+        for k, v, e in runs: out[k]["asks"] = costs(v, e)
     results.append((name, out)); print("%-46s" % name + "".join("  %s %8.1f ms %7.1f cpu %5.1f MB" % (k, x["ms"], x["cpu"], x["mb"]) for k, x in out.items()), flush=True)
 
 
+def finish():
+    cpu = next(l.split(":")[1].strip() for l in open("/proc/cpuinfo") if l.startswith("model name")); commit = os.environ.get("COMMIT", "unknown")
+    info = dict(commit=commit, processor=cpu, processors=len(os.sched_getaffinity(0)), system=platform.release(), date=time.strftime("%Y-%m-%d"), second=two, gh="2.108.0", seconds=round(time.time() - t0))
+    if a.out: json.dump(dict(info, rows=dict(results)), open(a.out, "w"), indent=1); open(a.out, "a").write("\n")
+    print(info); shutil.rmtree(d, ignore_errors=True)
+
+
 results = []; mine = dict(env, BLOOD_GH_ORIGINAL=MARK); t0 = time.time()
+if a.rivals:
+    import rivals
+    rivals.measure(sys.modules[__name__]); finish(); sys.exit()
 for name, args, curl in ROWS: row(name, [(k, [x] + args, mine) for k, x in ours] + [("gh", [GH] + args, env)] + ([("curl", ["/bin/bash", "-o", "pipefail", "-c", curl], env)] if curl else []), a.seconds)
-row("handed over to gh", [(k, [x, "--version"], dict(env, BLOOD_GH_ORIGINAL=GH)) for k, x in ours] + [("gh", [GH, "--version"], env)], a.seconds)
+row("handed over to gh", *HANDED(ours))
 delay = n(25, 60)
 if "far" in a.only or not a.only:
     subprocess.run(["tc", "qdisc", "add", "dev", "lo", "root", "netem", "delay", "%dms" % (delay / 2), "limit", "100000"], check=True); keep, a.only = a.only, ""
     for name, args, curl in ROWS:
         if name in far: row(name + ", %d ms away" % delay, [(k, [x] + args, mine) for k, x in ours] + [("gh", [GH] + args, env)] + ([("curl", ["/bin/bash", "-c", curl], env)] if curl else []), a.seconds * 1.4)
-cpu = next(l.split(":")[1].strip() for l in open("/proc/cpuinfo") if l.startswith("model name")); commit = os.environ.get("COMMIT", "unknown")
-info = dict(commit=commit, processor=cpu, processors=len(os.sched_getaffinity(0)), system=platform.release(), date=time.strftime("%Y-%m-%d"), second=two, gh="2.108.0", seconds=round(time.time() - t0))
-if a.out: json.dump(dict(info, rows=dict(results)), open(a.out, "w"), indent=1); open(a.out, "a").write("\n")
-print(info); shutil.rmtree(d); s = [r["gh"]["ms"] / r["bh"]["ms"] for _, r in results]; print("gh takes %.2f times as long, geometric mean" % S.geometric_mean(s))
+finish(); s = [r["gh"]["ms"] / r["bh"]["ms"] for _, r in results]; print("gh takes %.2f times as long, geometric mean" % S.geometric_mean(s))

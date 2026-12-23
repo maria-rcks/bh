@@ -19,10 +19,17 @@ Rules: one change at a time, old and new measured in turn by `bench/run.sh --mor
 
 - OpenSSL without its error texts and name tables: OpenSSL 3 refuses to start with those options.
 - OpenSSL opened on a thread of its own beside the name lookup: 9.3 against 8.2 ms, and a third more processor time.
+- One piece by link-time optimisation, without the crash reporter and with or without the block cache: a call handed over costs 1.1 ms in every build, and no other row moved. What takes the time is the dynamic C library, which bh needs to look up names and to open OpenSSL.
+
+## Behind
+
+- `pr view` nearby, 5.4 ms against gitar's 4.0. OpenSSL takes 0.4 ms to load and 1.1 to fill its tables of algorithms, which nothing outside of it can skip. A TLS library of our own would save that; it isn't worth it for a program that holds a login, and at 25 ms the two are level.
+- Handed-over calls, by the 1.1 ms of the start.
 
 ## Limits
 
-- A small call is 4 ms, 30% of it OpenSSL building its algorithm tables and 30% the kernel mapping it; bh's own code is 3%. The tables are built while the connection is on its way, so at 25 ms the call takes 75.2 where the three round trips alone take 75.
+- Every handed-over call pays 1.1 ms for looking first.
+- A small call is 4 to 7 ms, 2 of them loading OpenSSL and `SSL_CTX_new`, 30% of it OpenSSL building its algorithm tables and 30% the kernel mapping it; bh's own code is 3%. The tables are built while the connection is on its way, so at 25 ms the call takes 75.2 where the three round trips alone take 75.
 - A larger receive buffer saves a round trip for 300 KB here, but only because the stand-in on the same machine has no slow start worth the name.
 
 - Pages come one after another. Asking for the next one before the last is through would cost a request that gh doesn't make whenever a filter fails in between, and several at once is against what GitHub asks for.
