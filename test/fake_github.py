@@ -442,6 +442,7 @@ class Handler(BaseHTTPRequestHandler):
         if p.startswith("/fake/cut/"):
             # Compressed, and the last bytes are missing: checksum, length or a part of them.
             part = json.dumps([text(r, 9) for _ in range(30000)], ensure_ascii=False).encode(); return self.send(200, gzip.compress(part, 1)[:-int(p.rsplit("/", 1)[1])], headers=[("Content-Encoding", "gzip")])
+        if p.startswith("/fake/more/"): n = int(p.rsplit("/", 1)[1]); part = json.dumps(["plain text"] * (150000 if n % 2 else 50)).encode(); return self.send(200, gzip.compress(part, 6) + (b"\0" * (n // 2) if n < 100 else gzip.compress(b"[]")), headers=[("Content-Encoding", "gzip")])
         if p.startswith("/fake/deep/"): n = int(p.rsplit("/", 1)[1]); return self.send(404, b"[" * n + b"1" + b"]" * n)
         if p == "/fake/moved": return self.send(301, b'{"message":"Moved Permanently"}', headers=[("Location", "https://api.github.com/fake/any/%s" % u.query)])
         if p.startswith("/fake/status/"):

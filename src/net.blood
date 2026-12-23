@@ -121,7 +121,7 @@ fn unpack(move r: Reply, most: u64) -> Reply fails { Broken } {
             r.packed = true
             return r
         }
-        let plain = std.compress.gzip.decompress(r.body, most) ?? fail Broken { step: 14 }
+        let plain = inflate(r.body, most)?
         r.body = std.bytes.Bytes.from_vec(move plain)
     }
     r
@@ -129,10 +129,18 @@ fn unpack(move r: Reply, most: u64) -> Reply fails { Broken } {
 
 const LARGE: u64 = 1_048_576
 
+/// Unpacks a body. The length at its end has to be right: the decoder lets zeros after the end pass, Go doesn't.
+fn inflate(packed: std.bytes.Bytes, most: u64) -> Vec<u8> fails { Broken } {
+    let plain = std.compress.gzip.decompress(packed, most) ?? fail Broken { step: 14 }
+    let n = packed.len()
+    if n < 4 || std.bytes.load_u32_le(packed.view_of(), n - 4).to_u64() != (plain.len() & 0xFFFF_FFFF) { fail Broken { step: 14 } }
+    plain
+}
+
 /// Decompresses a body that `unpack` left as it was.
 fn open_up(mut r: Reply) fails { Broken } {
     if !r.packed { return }
-    let plain = std.compress.gzip.decompress(r.body, BODY_LIMIT) ?? fail Broken { step: 14 }
+    let plain = inflate(r.body, BODY_LIMIT)?
     r.body = std.bytes.Bytes.from_vec(move plain)
     r.packed = false
 }
