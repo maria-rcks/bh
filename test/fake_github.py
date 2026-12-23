@@ -3,7 +3,7 @@
 Answers depend only on the request, so both get the same. GraphQL queries are really executed, which
 lets the programs ask differently. Every value is invented here.
 """
-import functools, gzip, hashlib, json, os, random, re, socketserver, sys
+import collections, functools, gzip, hashlib, json, os, random, re, socketserver, sys
 from http.server import BaseHTTPRequestHandler
 from urllib.parse import parse_qs, urlsplit
 
@@ -77,8 +77,8 @@ def thing(owner, name, number, pull=None, size=size):
     contexts = [context(r) for _ in range(size(r))]
     head = {"commit": {"statusCheckRollup": {"contexts": contexts} if contexts else None}}
     return dict(base, __typename="PullRequest", fullDatabaseId=str(r.randrange(10**10)), additions=r.randrange(5000), deletions=r.randrange(99), changedFiles=r.randrange(60), baseRefName="main", baseRefOid=oid(r), headRefName=r.choice(["fix/a", "b", "dépendance"]), headRefOid=oid(r),
-                headRepository=maybe(r, {"id": "R_1", "name": name, "nameWithOwner": owner + "/" + name}, .15), headRepositoryOwner=actor(r), isCrossRepository=r.random() < .5, isDraft=r.random() < .3, maintainerCanModify=r.random() < .5, mergeable=r.choice(["MERGEABLE", "UNKNOWN", "CONFLICTING"]),
-                mergeStateStatus=r.choice(["CLEAN", "BLOCKED"]), mergeCommit=maybe(r, {"oid": oid(r)}), potentialMergeCommit=maybe(r, {"oid": oid(r)}), mergedAt=maybe(r, when(r)), mergedBy=actor(r, .5), reviewDecision=maybe(r, "APPROVED"),
+                headRepository=maybe(r, {"id": "R_1", "owner": {"id": "O_1", "login": owner}, "name": name, "nameWithOwner": owner + "/" + name}, .15), headRepositoryOwner=actor(r), isCrossRepository=r.random() < .5, isDraft=r.random() < .3, maintainerCanModify=r.random() < .5, mergeable=r.choice(["MERGEABLE", "UNKNOWN", "CONFLICTING"]),
+                mergeStateStatus=r.choice(["CLEAN", "BLOCKED", "BEHIND", "UNKNOWN", "DIRTY"]), mergeCommit=maybe(r, {"oid": oid(r)}), potentialMergeCommit=maybe(r, {"oid": oid(r)}), mergedAt=maybe(r, when(r)), mergedBy=actor(r, .5), reviewDecision=maybe(r, r.choice(["APPROVED", "APPROVED", "CHANGES_REQUESTED", "REVIEW_REQUIRED"])),
                 autoMergeRequest=maybe(r, {"authorEmail": maybe(r, "a@b.test"), "commitBody": maybe(r, text(r)), "commitHeadline": maybe(r, text(r)), "mergeMethod": "SQUASH", "enabledAt": when(r), "enabledBy": actor(r, 0)}, .7),
                 reviews=[review(r) for _ in range(size(r))], latestReviews=[review(r) for _ in range(small(r))], files=[{"path": "src/%s.go" % text(r, 1), "additions": r.randrange(99), "deletions": 1, "changeType": r.choice(["ADDED", "MODIFIED"])} for _ in range(small(r))],
                 commits=commits[:-1] + [dict(commits[-1], commit=dict(commits[-1]["commit"], **head["commit"]))], reviewRequests=[{"requestedReviewer": person()} for _ in range(small(r))], closingIssuesReferences=[linked(r) for _ in range(r.choice([0, 1, 2, 120]))])
@@ -152,6 +152,8 @@ def page(items, args):
     start = 0
     if args.get("after"): start = int(args["after"][2:].replace('"', "")) + 1
     if args.get("last"): part = items[-args["last"]:]; return {"nodes": part, "totalCount": len(items), "pageInfo": {"hasNextPage": False, "endCursor": None}}
+    # How many there are may be asked without saying how many are wanted.
+    if "first" not in args: return {"totalCount": len(items)}
     n = args.get("first") or 0
     assert 1 <= n <= 100, "first must be 1 to 100"
     end = min(start + n, len(items))
@@ -160,6 +162,17 @@ def page(items, args):
 
 
 class Missing(Exception): pass
+
+
+FACTS = ("id nameWithOwner description homepageUrl url sshUrl mirrorUrl openGraphImageUrl visibility viewerPermission viewerSubscription isBlankIssuesEnabled isSecurityPolicyEnabled hasProjectsEnabled hasWikiEnabled hasDiscussionsEnabled mergeCommitAllowed squashMergeAllowed rebaseMergeAllowed deleteBranchOnMerge isArchived isEmpty isFork isInOrganization "
+         "isMirror isPrivate isTemplate isUserConfigurationRepository viewerCanAdminister viewerHasStarred usesCustomOpenGraphImage forkCount stargazerCount diskUsage parent templateRepository licenseInfo primaryLanguage watchers createdAt updatedAt pushedAt archivedAt").split()
+
+
+@functools.lru_cache(100)
+def facts(owner, name):
+    r = rng("facts", owner, name); small = {"id": "R_2", "name": "up", "owner": {"id": "O_2", "login": "far"}}
+    f = {k: r.random() < .5 for k in FACTS}; f.update({k: r.choice([None, "", text(r, 2)]) for k in ("homepageUrl", "mirrorUrl", "openGraphImageUrl", "viewerSubscription")}); f.update({k: r.randrange(9999) for k in ("forkCount", "stargazerCount", "diskUsage")}); f.update({k: when(r) for k in ("createdAt", "updatedAt")}); f.update({k: maybe(r, when(r)) for k in ("pushedAt", "archivedAt")})
+    f.update(id="R_1", nameWithOwner=owner + "/" + name, description=r.choice([None, "", text(r, 7)]), url="https://github.com/%s/%s" % (owner, name), sshUrl="git@github.com:%s/%s.git" % (owner, name), visibility="PUBLIC", viewerPermission=r.choice(["ADMIN", "READ", None]), parent=maybe(r, small), templateRepository=maybe(r, small), licenseInfo=maybe(r, {"key": "mit", "name": "MIT License", "nickname": maybe(r, "x")}), primaryLanguage=maybe(r, {"name": "Go"}), watchers={"totalCount": r.randrange(99)}); return f
 
 
 def release(repo, i):
@@ -202,9 +215,14 @@ def field(o, name, args, v):
     if name == "__typename": return o.get("__typename", "Thing")
     k = o.get("__kind")
     if k == "root":
+        if name == "viewer": return {"login": "ada"}
         if name == "repository": return {"__kind": "repo", "owner": args["owner"], "name": args["name"]}
         if name == "node":
             m = re.fullmatch(r"PR_(.*)_(.*)_(\d+)_(\d)", args["id"]); return thing(m[1], m[2], int(m[3]), bool(int(m[4])))
+        if name == "search" and args["type"] == "ISSUE":
+            # What `pr status` asks: one's own, and those that wait for one's review.
+            r = rng("mine", args["query"]); n = r.choice([0, 0, 1, 3, 10, 14]); w = args["query"].split(" ")[0][5:].split("/")
+            return {"issueCount": n, "edges": [{"node": thing(w[0], w[1], r.randrange(1, 200), True, small)} for _ in range(min(n, args["first"]))]}
         if name == "search":
             assert args["type"] == "ISSUE_ADVANCED"
             q = args["query"]; r = rng("search", q)
@@ -222,6 +240,8 @@ def field(o, name, args, v):
         if name == "release":
             m = re.fullmatch(r"(?:v|pkg/a@)(\d+)\.0", args["tagName"]); x = release(o["owner"] + "/" + o["name"], int(m[1])) if m and int(m[1]) < 40 else None
             return x and {"databaseId": x["id"], "isDraft": x["draft"]}
+        if name == "owner": return {"id": "O_1", "login": o["owner"]}
+        if name in FACTS: return facts(o["owner"], o["name"])[name]
         if name == "hasIssuesEnabled": return o["name"] != "r-2"
         if name == "defaultBranchRef": return {"name": "main"}
         if name in ("pullRequest", "issueOrPullRequest"):
@@ -238,11 +258,19 @@ def field(o, name, args, v):
         if name == "pullRequests":
             st = args.get("states") or []; st = [st] if isinstance(st, str) else st
             r = rng("list", o["owner"], o["name"], sorted(st), args.get("baseRefName"), args.get("headRefName"))
-            return page([dict(thing(o["owner"], o["name"], r.randrange(1, 200), True, small), body="states %s %s %s" % (sorted(st), args.get("baseRefName"), args.get("headRefName"))) for _ in range(size(r))], args)
-    if name == "projectItems": return page([], args)
+            edges = lambda p: dict(p, edges=[{"node": x} for x in p.get("nodes", [])])
+            return edges(page([dict(thing(o["owner"], o["name"], r.randrange(1, 200), True, small), body="states %s %s %s" % (sorted(st), args.get("baseRefName"), args.get("headRefName"))) for _ in range(size(r))], args))
+    if name == "contexts" and "first" not in args:
+        count = lambda t, state: (lambda c: [{"state": k, "count": n} for k, n in sorted(c.items())])(collections.Counter(state(x) for x in o["contexts"] if x["__typename"] == t))
+        a, b = count("CheckRun", lambda x: x["conclusion"] if x["status"] == "COMPLETED" else x["status"]), count("StatusContext", lambda x: x["state"]); return {"checkRunCount": sum(x["count"] for x in a), "checkRunCountsByState": a, "statusContextCount": sum(x["count"] for x in b), "statusContextCountsByState": b}
+    if name == "baseRef":
+        r = rng("rule", o["id"]); return maybe(r, {"branchProtectionRule": maybe(r, {"requiresStrictStatusChecks": r.random() < .6, "requiredApprovingReviewCount": r.choice([0, 1, 2])})})
+    if name == "projectItems":
+        r = rng("projects", o["id"]); return page([{"id": "PVTI_%d" % i, "project": {"id": "PVT_1", "title": text(r, 3)}, "status": maybe(r, {"__typename": "ProjectV2ItemFieldSingleSelectValue", "optionId": "a1", "name": r.choice(["Todo", "In <b> \u00e9", ""])}, .4)} for i in range(r.choice([0, 0, 1, 2, 3, 130]))], args)
+    if name == "fieldValueByName" and "status" in o: return o["status"]
     if name not in o: raise KeyError("no field %s on %s" % (name, o.get("__typename", k)))
     x = o[name]
-    if isinstance(x, list) and name not in ("reactionGroups", "fields", "nodes", "enumValues"): return page(x, args)
+    if isinstance(x, list) and name not in ("reactionGroups", "fields", "nodes", "enumValues", "edges", "checkRunCountsByState", "statusContextCountsByState"): return page(x, args)
     return x
 
 
@@ -313,6 +341,12 @@ class Handler(BaseHTTPRequestHandler):
         try: d = Doc(q["query"]); self.count(0, max(1, round(points(d, d.op, q.get("variables") or {}) / 100)))
         except Exception: self.count(0, 1)
         # Refusals where gh has two ways to word them: lists of releases, and what comes after the first hundred comments.
+        if "none" in ((q.get("variables") or {}).get("name"), (q.get("variables") or {}).get("repo")): return self.send(200, json.dumps({"data": {"repository": None}, "errors": [{"type": "NOT_FOUND", "path": ["repository"], "message": "Could not resolve to a Repository with the name 'o/none'."}]}).encode())
+        if "projectItems" in q["query"] and "number" in (q.get("variables") or {}):
+            n = q["variables"]["number"]
+            if n % 7 == 3: return self.send(200, b'{"errors":[{"type":"INSUFFICIENT_SCOPES","locations":[{"line":1,"column":2}],"message":"Your token has not been granted the required scopes to execute this query. The \'title\' field requires one of the following scopes: [\'read:project\'], but your token has only been granted the: [\'repo\'] scopes."}]}')
+            if n % 23 == 5: return self.send(200, b'{"errors":[{"message":"Something went wrong <b>"}]}')
+            if n % 29 == 6: return self.send(502, b"<html>bad gateway</html>", "text/html")
         v = q.get("variables") or {}; m = re.fullmatch(r"\w+?_(.*)_(\d+)_\d", str(v.get("id", ""))); no = None
         if "releases(" in q["query"]: no = rng("no releases", v.get("owner"), v.get("name"), v.get("perPage"))
         elif m and int(m[2]) % 6 == 1 and re.search(r"\b(comments|reviews|closingIssuesReferences|closedByPullRequestsReferences)\b", q["query"]): no = rng("no page", v["id"])
@@ -405,6 +439,26 @@ class Handler(BaseHTTPRequestHandler):
         u = urlsplit(self.path); q = parse_qs(u.query); r = rng(self.path, self.headers.get("Accept")); p = u.path; self.count(1, 0)
         if self.headers["Authorization"] != "token gho_madeup": return self.send(401, b'{"message":"Bad credentials"}')
         scopes = [("X-OAuth-Scopes", "repo, workflow"), ("X-Accepted-OAuth-Scopes", r.choice(["", "repo", "public_repo, repo"]))]
+        m = re.fullmatch(r"/repos/([^/]+/[^/]+)/readme", p)
+        if m:
+            import base64
+            r = rng("readme", m[1], q.get("ref")); k = r.random()
+            if k < .2 or m[1].endswith("/none"): return self.send(404, b'{"message":"Not Found"}', headers=scopes)
+            if k < .28: return self.send(r.choice([403, 500]), b'{"message":"No"}', headers=scopes)
+            body = ("# " + text(r, 3) + "\n\n\x1b[31mred\x07 " + text(r, 30) + r.choice(["", "\n"])).encode() + (b"\xff bad" if k > .93 else b""); b = base64.b64encode(body).decode()
+            return self.send(200, json.dumps({"name": "README.md", "content": "\n".join(b[i:i + 60] for i in range(0, len(b), 60)) + "\n", "encoding": "base64", "html_url": "https://github.com/x"}).encode(), headers=scopes)
+        m = re.fullmatch(r"/repos/([^/]+/[^/]+)/check-runs/(\d+)/annotations", p)
+        if m:
+            r = rng("notes", m[1], m[2]); k = r.random()
+            if k < .1: return self.send(404, b'{"message":"Not Found"}', headers=scopes)
+            if k < .15: return self.send(403, b'{"message":"Resource not accessible"}', headers=scopes)
+            if k < .17: return self.send(500, b'{"message":"No"}', headers=scopes)
+            return self.send(200, self.dump([{"path": r.choice([".github", "src/a.go"]), "start_line": r.randrange(99), "annotation_level": r.choice(["failure", "warning", "notice"]), "message": r.choice([text(r, 5), "two\nlines", ""])} for _ in range(small(r))], r), headers=scopes)
+        m = re.fullmatch(r"/repos/([^/]+/[^/]+)/actions/runs/(\d+)/artifacts", p)
+        if m:
+            r = rng("files", m[1], m[2]); n = r.choice([0, 0, 1, 3, 130]); at = int(q.get("page", ["1"])[0]); more = [("Link", '<https://api.github.com%s?per_page=100&page=2>; rel="next"' % p)] if n > 100 * at else []
+            if r.random() < .05: return self.send(500, b'{"message":"No"}', headers=scopes)
+            return self.send(200, self.dump({"total_count": n, "artifacts": [{"name": text(r, 2), "size_in_bytes": 5, "expired": r.random() < .3} for _ in range(n)][100 * at - 100:100 * at]}, r), headers=scopes + more)
         m = re.fullmatch(r"/repos/([^/]+/[^/]+)/releases/(latest|tags/[^/]+|\d+)", p)
         if m:
             what = m[2].removeprefix("tags/").replace("%2F", "/").replace("%2f", "/"); n = 3 if what == "latest" else int(what) - 7 * 10**8 if what.isdigit() else int(re.sub(r"\D", "", what.split("@")[-1].split(".")[0]) or 99)

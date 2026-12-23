@@ -413,7 +413,11 @@ fn run_diff(words: [str], s: Setup) -> Done needs { Wire, Exec } fails { Origina
     if r.status < 200 || r.status > 299 {
         // gh asks GraphQL about the number first. Where that finds nothing it never gets here, so its words are
         // about the number. That is the one case in which a call costs more than with gh alone.
-        if r.status == 404 { fail Original {} }
+        if r.status == 404 {
+            if !s.single { fail Original {} }
+            next_line(s, mut line)?
+            graphql(s, mut line, "query($$o:String!,$$r:String!,$$n:Int!){repository(owner:$$o,name:$$r){pullRequest(number:$$n){number}}}", [pair("o", .Str(repo.owner.clone())), pair("r", .Str(repo.name.clone())), pair("n", .Int(number))], "")?
+        }
         fail Original { said: "could not find pull request diff: ${http_trouble(s, r, "/repos/${repo.owner}/${repo.name}/pulls/$number")?}" }
     }
     if r.status != 200 || r.is_json() { fail Original {} }

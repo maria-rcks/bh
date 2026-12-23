@@ -1,0 +1,250 @@
+/// `pr status`: the current branch's pull request, one's own, and those that wait for one's review. Only for
+/// machines without another gh, like `plain.blood`.
+namespace bh
+
+const STATUS_FLAGS: [Flag; 4] = [
+    Flag { name: "repo", short: 'R', kind: .Value },
+    Flag { name: "json", kind: .Value },
+    Flag { name: "jq", short: 'q', kind: .Value },
+    Flag { name: "conflict-status", short: 'c', kind: .Switch },
+]
+const STATUS: str = "number title state url isDraft isCrossRepository headRefName headRepositoryOwner{id login ...on User{name}} mergeStateStatus baseRef{branchProtectionRule{requiresStrictStatusChecks}} autoMergeRequest{enabledAt} statusCheckRollup:commits(last:1){nodes{commit{statusCheckRollup{contexts{checkRunCount checkRunCountsByState{state count} statusContextCount statusContextCountsByState{state count}}}}}}"
+
+/// The settings that say where a branch is pushed to, from every file that git reads, in its order.
+fn push_facts() -> Vec<Setting> needs { Outside, Ground } fails { Original } {
+    let out: Vec<Setting> = []
+    let home = env_text("HOME")
+    let xdg = env_text("XDG_CONFIG_HOME")
+    let files = system_files()?
+    files.push("${if xdg == "" { "$home/.config" } else { xdg }}/git/config")
+    files.push("$home/.gitconfig")
+    files.push("${git_folder()?.folder}/config")
+    for f in files {
+        if !there(f)? { continue }
+        let text = std.sys.Fs.read_text(f) ?? fail Original {}
+        let part: str = ""
+        let more = false
+        for raw in text.split("\n") {
+            let line = raw.trim().clone()
+            if more {
+                more = goes_on(line)?
+                continue
+            }
+            let d: [u8] = line
+            if d.len() == 0 || d[0] == '#' || d[0] == ';' { continue }
+            if d[0] == '[' {
+                let inner = line[1..line.len() - 1].trim().clone()
+                part = ""
+                if inner == "push" || inner == "remote" { part = inner } else if (inner.starts_with("branch \"") || inner.starts_with("remote \"")) && inner.ends_with("\"") {
+                    let name = inner[8..inner.len() - 1].clone()
+                    if name.contains("\\") { fail Original {} }
+                    part = "${inner[0..6]}\n$name"
+                }
+                continue
+            }
+            more = goes_on(line)?
+            if part == "" { continue }
+            let i: u64 = 0
+            while i < d.len() && (word_part(d[i]) || d[i] == '-') { i += 1 }
+            let value = line[i..line.len()].trim().clone()
+            if value.starts_with("=") { value = value[1..value.len()].trim().clone() }
+            for w in ["\"", "\\", "#", ";"] { if value.contains(w) { fail Original {} } }
+            out.push(Setting { path: "$part\n${std.text.ascii_lower_str(line[0..i].clone())}", value })
+        }
+    }
+    out
+}
+
+fn last_fact(xs: [Setting], path: str) -> str {
+    let out: str = ""
+    for x in xs { if x.path == path { out = x.value.clone() } }
+    out
+}
+
+/// What gh looks for as the current branch's pull request: a number, or a branch and perhaps its owner.
+struct Mine { branch: str = "", head: str = "", number: i64 = 0 }
+
+fn current(base: Repo) -> Mine needs { Outside, Ground } fails { Original } {
+    let at = git_folder()?
+    let start = "ref: refs/heads/"
+    if !at.head.starts_with("ref: ") { return Mine {} }
+    if !at.head.starts_with(start) { fail Original {} }
+    let branch = at.head[start.len()..at.head.len()].clone()
+    let facts = push_facts()?
+    let own = "branch\n$branch"
+    let merge = last_fact(facts, "$own\nmerge")
+    if merge.starts_with("refs/pull/") && merge.ends_with("/head") { return Mine { branch, number: read_number(merge[10..merge.len() - 5])? } }
+    let way = last_fact(facts, "push\ndefault")
+    let target = branch.clone()
+    let upstream = way == "upstream" || way == "tracking"
+    if upstream && merge.starts_with("refs/heads/") { target = merge[11..merge.len()].clone() }
+    let remote = last_fact(facts, "$own\npushremote")
+    // There git and gh could mean different remotes.
+    if remote != "" && upstream { fail Original {} }
+    if remote == "" { remote = last_fact(facts, "remote\npushdefault") }
+    if remote == "" { remote = last_fact(facts, "$own\nremote") }
+    if remote == "" && (way == "current" || way == "matching") {
+        let packed = std.sys.Fs.read_text("${at.folder}/packed-refs") ?? ""
+        if there("${at.folder}/refs/remotes/origin/$branch")? || packed.contains(" refs/remotes/origin/$branch\n") { remote = "origin" }
+    }
+    if remote == "" { return Mine { branch, head: target } }
+    let url: str = if remote.contains(":") { remote.clone() } else { "" }
+    if url == "" {
+        for x in facts {
+            if x.path == "remote\n$remote\nurl" && url == "" { url = x.value.clone() }
+            // Rules for what is pushed where.
+            if x.path == "remote\n$remote\npush" { fail Original {} }
+        }
+    }
+    let .Some(repo) = read_url(url)? else { fail Original {} }
+    let same = repo.owner.eq_ignore_ascii_case(base.owner) && repo.name.eq_ignore_ascii_case(base.name)
+    Mine { branch, head: if same { target } else { "${repo.owner}:$target" } }
+}
+
+fn head_label(p: J) -> str fails { Original } {
+    let name = text_at(p, "headRefName")?
+    if flag_at(p, "isCrossRepository") { "${text_at(at(p, "headRepositoryOwner"), "login")?}:$name" } else { name }
+}
+
+/// `t` in at most `most` columns, with dots at its end when that takes away something.
+fn cut_to(t: str, most: u64) -> str {
+    if std.text.str_width(t) <= most { return t.clone() }
+    let kept = std.bytes.Bytes.new()
+    let used: u64 = 0
+    for c in t.chars() {
+        let w = std.text.char_width(c)
+        if used + w > most - 3 { break }
+        used += w
+        push_scalar(mut kept, c)
+    }
+    "${kept.to_str() ?? ""}...${if used + 3 < most { " " } else { "" }}"
+}
+
+fn status_line(p: J, conflicts: bool, mut out: std.bytes.Bytes) fails { Original } {
+    out.push_str("  #${whole_at(p, "number")?}  ${cut_to(one_space(text_at(p, "title")?), 50)} [${head_label(p)?}]")
+    let state = text_at(p, "state")?
+    if state != "OPEN" {
+        out.push_str(" - ${if state == "CLOSED" { "Closed" } else if state == "MERGED" { "Merged" } else { fail Original {} }}\n")
+        return
+    }
+    let c = at(at(at(first_of_list(at(at(p, "statusCheckRollup"), "nodes")), "commit"), "statusCheckRollup"), "contexts")
+    let runs = list_at(c, "checkRunCountsByState")?
+    let marks = list_at(c, "statusContextCountsByState")?
+    let total: i64 = 0
+    let failing: i64 = 0
+    let waiting: i64 = 0
+    // gh counts nothing when one of the two lists is missing.
+    if runs.len() > 0 && marks.len() > 0 {
+        total = whole_at(c, "checkRunCount")? + whole_at(c, "statusContextCount")?
+        for x in runs {
+            let s = text_at(x, "state")?
+            let n = whole_at(x, "count")?
+            if listed(["ACTION_REQUIRED", "CANCELLED", "FAILURE", "TIMED_OUT"], s) { failing += n } else if !listed(["NEUTRAL", "SKIPPED", "SUCCESS"], s) { waiting += n }
+        }
+        for x in marks {
+            let s = text_at(x, "state")?
+            let n = whole_at(x, "count")?
+            if s == "FAILURE" || s == "ERROR" { failing += n } else if s != "SUCCESS" { waiting += n }
+        }
+    }
+    let review = text_at(p, "reviewDecision")?
+    let judged = listed(["CHANGES_REQUESTED", "APPROVED", "REVIEW_REQUIRED"], review)
+    if total > 0 || judged { out.push_str("\n  ") }
+    if total > 0 { out.push_str(if failing == total { "× All checks failing" } else if failing > 0 { "× $failing/$total checks failing" } else if waiting > 0 { "- Checks pending" } else { "✓ Checks passing" }) }
+    if total > 0 && judged { out.push_byte(' ') }
+    let rule = at(at(p, "baseRef"), "branchProtectionRule")
+    if review == "CHANGES_REQUESTED" { out.push_str("+ Changes requested") } else if review == "REVIEW_REQUIRED" { out.push_str("- Review required") } else if review == "APPROVED" {
+        let got: i64 = 0
+        for x in list_at(at(p, "latestReviews"), "nodes")? { if text_at(x, "state")? == "APPROVED" { got += 1 } }
+        let need = whole_at(rule, "requiredApprovingReviewCount")?
+        out.push_str(if need > 0 { "✓ $got/$need Approved" } else { "✓ $got Approved" })
+    }
+    if conflicts {
+        let m = text_at(p, "mergeable")?
+        out.push_str(if m == "MERGEABLE" { " ✓ No merge conflicts" } else if m == "CONFLICTING" { " × Merge conflicts" } else if m == "UNKNOWN" { " ! Merge conflict status unknown" } else { "" })
+    }
+    if flag_at(rule, "requiresStrictStatusChecks") {
+        let m = text_at(p, "mergeStateStatus")?
+        if m == "BEHIND" { out.push_str(" - Not up to date") } else if m != "UNKNOWN" && m != "DIRTY" { out.push_str(" ✓ Up to date") }
+    }
+    if !(at(p, "autoMergeRequest") is .Null) { out.push_str(" ✓ Auto-merge enabled") }
+    out.push_byte(10)
+}
+
+fn status_part(found: J, none: str, conflicts: bool, mut out: std.bytes.Bytes) fails { Original } {
+    let total = whole_at(found, "totalCount")?
+    if total == 0 {
+        out.push_str("  $none\n\n")
+        return
+    }
+    let edges = list_at(found, "edges")?
+    for e in edges { status_line(at(e, "node"), conflicts, mut out)? }
+    if total > edges.len().to_i64() { out.push_str("  And ${total - edges.len().to_i64()} more\n") }
+    out.push_byte(10)
+}
+
+fn run_pr_status(words: [str], s: Setup) -> Done needs { Wire, Exec, Outside, Ground } fails { Original, Broken } {
+    let a = read_args(words, STATUS_FLAGS)?
+    if a.rest.len() != 0 { fail Original {} }
+    let export = a.has("json")
+    if !export && a.has("jq") { fail Original {} }
+    let known: Vec<str> = [f.clone() for f in SHARED_FIELDS]
+    for f in PULL_FIELDS { known.push(f.clone()) }
+    let fields: Vec<str> = if export { json_fields(a, known)? } else { [] }
+    // Long lists would need pages of their own here.
+    for f in fields { if listed(["comments", "reviews", "statusCheckRollup", "closingIssuesReferences"], f) { fail Original {} } }
+    check_filter(a, s)?
+    let base = repo_flag(a, s)?
+    let mine = if a.has("repo") { Mine {} } else { current(base)? }
+    let conflicts = a.has("conflict-status")
+    let less: str = if export { "${selection(fields, true)} isCrossRepository headRefName headRepositoryOwner{id login ...on User{name}} state" } else { "$STATUS${if conflicts { " mergeable" } else { "" }}" }
+    let full: str = if export { less.clone() } else { "$less reviewDecision latestReviews(first:100){nodes{state}}" }
+    let which: str = if mine.number > 0 { "pullRequest(number:$$number){$full baseRef{branchProtectionRule{requiredApprovingReviewCount}}}" } else { "pullRequests(headRefName:$$headRefName,first:10,orderBy:{field:CREATED_AT,direction:DESC}){totalCount edges{node{$full}}}" }
+    let query = "query PullRequestStatus($$owner:String!,$$repo:String!,${if mine.number > 0 { "$$number:Int!" } else { "$$headRefName:String!" }},$$viewerQuery:String!,$$reviewerQuery:String!){repository(owner:$$owner,name:$$repo){defaultBranchRef{name}$which}viewerCreated:search(query:$$viewerQuery,type:ISSUE,first:10){totalCount:issueCount edges{node{...on PullRequest{$full}}}}reviewRequested:search(query:$$reviewerQuery,type:ISSUE,first:10){totalCount:issueCount edges{node{...on PullRequest{$less}}}}}"
+    let name = "${base.owner}/${base.name}"
+    let branch = mine.head.clone()
+    if (try branch.find(":")) is .Ok(i) { branch = branch[i + 1..branch.len()].clone() }
+    let vars: Vec<Pair> = [pair("owner", .Str(base.owner.clone())), pair("repo", .Str(base.name.clone())), pair("viewerQuery", .Str("repo:$name state:open is:pr author:@me")), pair("reviewerQuery", .Str("repo:$name state:open review-requested:@me"))]
+    vars.push(if mine.number > 0 { pair("number", .Int(mine.number)) } else { pair("headRefName", .Str(branch)) })
+    let line = open_line(s, API)?
+    defer close_line(move line)
+    let data = graphql(s, mut line, query, vars, "")?
+    let there_now = at(data, "repository")
+    let own: J = at(there_now, "pullRequest").to_owned()
+    if mine.number == 0 {
+        for e in list_at(at(there_now, "pullRequests"), "edges")? {
+            if head_label(at(e, "node"))? == mine.head {
+                own = at(e, "node").to_owned()
+                break
+            }
+        }
+    }
+    let made = at(data, "viewerCreated")
+    let asked = at(data, "reviewRequested")
+    if export {
+        let lists: Vec<J> = []
+        for x in [made, asked] {
+            let out: Vec<J> = []
+            for e in list_at(x, "edges")? { out.push(export_item(at(e, "node"), fields, false)?) }
+            lists.push(.Arr(out))
+        }
+        // A current branch without a pull request isn't in it at all.
+        let parts: Vec<Pair> = [pair("createdBy", lists[0])]
+        if !(own is .Null) { parts.push(pair("currentBranch", export_item(own, fields, false)?)) }
+        parts.push(pair("needsReview", lists[1]))
+        return print_export(.Obj(parts), a, s)?
+    }
+    let d = Done { out: std.bytes.Bytes.new(), deaf: true }
+    d.out.push_str("\nRelevant pull requests in $name\n\n")
+    if !a.has("repo") {
+        d.out.push_str("Current branch\n")
+        if !(own is .Null) && text_at(own, "state")? != "OPEN" && text_at(at(there_now, "defaultBranchRef"), "name")? == mine.branch { own = .Null }
+        if !(own is .Null) { status_line(own, conflicts, mut d.out)? } else if mine.head == "" { d.out.push_str("  There is no current branch\n") } else { d.out.push_str("  There is no pull request associated with [${mine.head}]\n") }
+        d.out.push_byte(10)
+    }
+    d.out.push_str("Created by you\n")
+    status_part(made, "You have no open pull requests", conflicts, mut d.out)?
+    d.out.push_str("Requesting a code review from you\n")
+    status_part(asked, "You have no pull requests to review", conflicts, mut d.out)?
+    d
+}

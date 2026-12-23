@@ -183,10 +183,11 @@ fn workflow_by_name(s: Setup, mut l: Line, base: str, repo: Repo, name: str, all
     fail Original { said: "$said\n" }
 }
 
-const RUN_VIEW_FLAGS: [Flag; 7] = [
+const RUN_VIEW_FLAGS: [Flag; 8] = [
     Flag { name: "repo", short: 'R', kind: .Value },
     Flag { name: "json", kind: .Value },
     Flag { name: "jq", short: 'q', kind: .Value },
+    Flag { name: "verbose", short: 'v', kind: .Switch },
     Flag { name: "job", short: 'j', kind: .Value },
     Flag { name: "log", kind: .Switch },
     Flag { name: "log-failed", kind: .Switch },
@@ -204,7 +205,8 @@ fn plain_id(id: str) -> str fails { Original } {
 fn run_run_view(words: [str], s: Setup) -> Done needs { Wire, Exec, Ground, std.sys.Env } fails { Original, Broken } {
     let a = read_args(words, RUN_VIEW_FLAGS)?
     if a.has("log") || a.has("log-failed") { return run_log(a, s)? }
-    if a.rest.len() != 1 || a.has("job") || a.has("exit-status") { fail Original {} }
+    if s.single && !a.has("json") { return run_plain(a, s)? }
+    if a.has("verbose") || a.rest.len() != 1 || a.has("job") || a.has("exit-status") { fail Original {} }
     let id = plain_id(a.rest[0])?
     let fields = json_fields(a, RUN_FIELDS)?
     check_filter(a, s)?

@@ -20,7 +20,14 @@ Two differences are on purpose. bh doesn't send gh's usage telemetry. And once a
 
 ## Without the original
 
-Where none of the usual places has another gh and `BLOOD_GH_ORIGINAL` isn't set, bh stands in for gh 2.108.0. Everything under "What it answers" in the README works the same. The rest ends with a sentence and exit status 1, and nothing is sent to GitHub for it. Three things are different then:
+Where none of the usual places has another gh and `BLOOD_GH_ORIGINAL` isn't set, bh stands in for gh 2.108.0. Everything under "What it answers" in the README works the same, and these print text there too, as gh does into a pipe (`src/plain.blood`, `src/status.blood`):
+
+- `gh pr view` and `gh issue view`, also with `--comments`
+- `gh repo view`, also with `--json` for the simple fields
+- `gh run view`, with `--job`, `--verbose` and `--exit-status`
+- `gh pr status`, also with `--conflict-status` and `--json`
+
+They don't ask GitHub for what they don't show, so where gh fails because it is refused some of that, bh answers. The rest ends with a sentence and exit status 1, and nothing is sent to GitHub for it. Three things are different then:
 
 - Settings may be missing. `GH_TOKEN` is enough for a login.
 - On a terminal bh prints what it prints into a pipe: no colours, no pager.

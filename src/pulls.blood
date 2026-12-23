@@ -316,6 +316,7 @@ fn run_view(words: [str], s: Setup, issue: bool) -> Done needs { Wire, Exec, std
     let known: Vec<str> = [f.clone() for f in SHARED_FIELDS]
     if issue { for f in ISSUE_FIELDS { known.push(f.clone()) } } else { for f in PULL_FIELDS { known.push(f.clone()) } }
     let talk = a.has("comments")
+    if s.single && !a.has("json") && !a.has("jq") { return plain_view(a, s, issue)? }
     // With both, `--json` wins.
     if talk && (!issue || a.has("json") || a.has("jq")) { fail Original {} }
     let fields: Vec<str> = if talk { ["comments"] } else { json_fields(a, known)? }

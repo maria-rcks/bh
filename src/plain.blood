@@ -1,0 +1,407 @@
+/// `pr view`, `issue view`, `repo view` and `run view` as text, the way gh prints them into a pipe. Where an
+/// original is installed it still does that; here they are for machines that have none.
+namespace bh
+
+const PULL_PLAIN: str = "__typename id title state isDraft author{login ...on User{id name}} labels(first:100){nodes{name}totalCount} assignees(first:100){nodes{login name}totalCount} reviews(first:100){$REVIEW} reviewRequests(first:100){nodes{requestedReviewer{__typename ...on User{login name}...on Bot{login}...on Team{organization{login}slug}}}} milestone{title} number url additions deletions autoMergeRequest{mergeMethod enabledBy{login}} body"
+const ANY_PLAIN: str = "id title state author{login ...on User{id name}} labels(first:100){nodes{name}totalCount} comments(first:1){totalCount} assignees(first:100){nodes{login name}totalCount} milestone{title} number url body"
+const NEAR: str = "nodes{number repository{nameWithOwner}}"
+const ISSUE_PLAIN: str = "$ANY_PLAIN issueType{name} parent{number repository{nameWithOwner}} subIssues(first:100){$NEAR} subIssuesSummary{total completed} blockedBy(first:50){$NEAR} blocking(first:50){$NEAR}"
+const PROJECTS: str = "projectItems(first:100,after:$$endCursor){totalCount nodes{id project{id title} status:fieldValueByName(name:\"Status\"){...on ProjectV2ItemFieldSingleSelectValue{optionId name}}}pageInfo{hasNextPage endCursor}}"
+
+/// A person as gh writes one: `login (Name)`.
+fn person(v: J, bot: bool) -> str fails { Original } {
+    let login = text_at(v, "login")?
+    if listed(["copilot-swe-agent", "copilot-pull-request-reviewer", "Copilot"], login) { return "Copilot (AI)" }
+    let name: str = if bot { "" } else { text_at(v, "name")? }
+    if name == "" { login } else { "$login ($name)" }
+}
+
+fn many(v: J, key: str, list: Vec<str>, cut: bool) -> str fails { Original } {
+    let more = cut && list.len() > 0 && whole_at(at(v, key), "totalCount")? > list.len().to_i64()
+    "${std.text.join(list, ", ")}${if more { ", …" } else { "" }}"
+}
+
+fn people(v: J, key: str) -> str fails { Original } {
+    let out: Vec<str> = []
+    for x in nodes(v, key)? { out.push(person(x, false)?) }
+    many(v, key, out, true)?
+}
+
+fn label_names(v: J, cut: bool) -> str fails { Original } {
+    let out: Vec<(str, str)> = []
+    for x in nodes(v, "labels")? {
+        let n = text_at(x, "name")?
+        out.push((std.text.lower(n), n))
+    }
+    // The sort is stable, as gh's.
+    out.sort_by({ a, b => a.0.cmp(b.0) })
+    let names: Vec<str> = [x.1.clone() for x in out]
+    many(v, "labels", names, cut)?
+}
+
+/// Whoever reviewed or was asked to, each with the last state. Requests come last.
+fn reviewers(pr: J) -> str fails { Original } {
+    let own = text_at(at(pr, "author"), "login")?
+    let found: Map<str, str> = Map.new()
+    let names: Vec<str> = []
+    for x in nodes(pr, "reviews")? {
+        if text_at(at(x, "author"), "login")? == own { continue }
+        let who = person(at(x, "author"), true)?
+        if who == "" { who = "ghost" }
+        if !names.contains(who) { names.push(who.clone()) }
+        found.insert(who, text_at(x, "state")?)
+    }
+    for x in nodes(pr, "reviewRequests")? {
+        let v = at(x, "requestedReviewer")
+        let kind = text_at(v, "__typename")?
+        let who = if kind == "Team" { "${text_at(at(v, "organization"), "login")?}/${text_at(v, "slug")?}" } else { person(v, kind == "Bot")? }
+        if !names.contains(who) { names.push(who.clone()) }
+        found.insert(who, "REQUESTED")
+    }
+    let done: Vec<str> = []
+    let asked: Vec<str> = []
+    names.sort()
+    for n in names {
+        let state = found.get(n) ?? ""
+        match state {
+            "PENDING" => {}
+            "REQUESTED" => asked.push("$n (Requested)")
+            "APPROVED" => done.push("$n (Approved)")
+            "CHANGES_REQUESTED" => done.push("$n (Changes requested)")
+            "COMMENTED" => done.push("$n (Commented)")
+            "DISMISSED" => done.push("$n (Commented)")
+            _ => fail Original {}
+        }
+    }
+    for x in asked { done.push(x.clone()) }
+    std.text.join(done, ", ")
+}
+
+/// The projects with the column in each. A login that may not see projects has none.
+fn project_names(s: Setup, mut l: Line, repo: Repo, number: i64, pull: bool) -> str needs { Wire, Exec } fails { Original, Broken } {
+    let real = if pull { "pullRequest" } else { "issue" }
+    let query = "query ${if pull { "PullRequest" } else { "Issue" }}ProjectItems($$endCursor:String$$name:String!$$number:Int!$$owner:String!){repository(owner:$$owner,name:$$name){$real(number:$$number){$PROJECTS}}}"
+    let out: Vec<str> = []
+    let cursor: J = .Null
+    loop {
+        next_line(s, mut l)?
+        let vars = [pair("endCursor", cursor), pair("name", .Str(repo.name.clone())), pair("number", .Int(number)), pair("owner", .Str(repo.owner.clone()))]
+        let data: J = try { graphql_plain(s, mut l, query, vars.to_vec())? } catch {
+            Original { said } => {
+                for w in ["field requires one of the following scopes: ['read:project']", "Field 'projectItems' doesn't exist on type 'Issue'", "Field 'projectItems' doesn't exist on type 'PullRequest'", "Resource not accessible by"] { if said.contains(w) { return "" } }
+                fail Original { said }
+            }
+            _ => ?
+        }
+        let list = at(at(at(data, "repository"), real), "projectItems").clone()
+        for x in list_at(list, "nodes")? {
+            if x is .Null { continue }
+            let column = text_at(at(x, "status"), "name")?
+            out.push("${text_at(at(x, "project"), "title")?} (${if column == "" { "No Status" } else { column }})")
+        }
+        let .Some(next) = page_after(list)? else { break }
+        cursor = .Str(next.clone())
+    }
+    std.text.join(out, ", ")
+}
+
+fn plain_view(a: Args, s: Setup, issue: bool) -> Done needs { Wire, Exec, std.sys.Env } fails { Original, Broken } {
+    let talk = a.has("comments")
+    let (repo, number) = read_target(a, s, issue)?
+    let query: str = if talk {
+        if issue { "query($$o:String!,$$r:String!,$$n:Int!){repository(owner:$$o,name:$$r){hasIssuesEnabled issue:issueOrPullRequest(number:$$n){__typename ...on Issue{id comments(first:100){$COMMENT}}...on PullRequest{id comments(first:100){$COMMENT}}}}}" } else { "query($$o:String!,$$r:String!,$$n:Int!){repository(owner:$$o,name:$$r){pullRequest(number:$$n){__typename id url state comments(first:100){$COMMENT} reviews(first:100){$REVIEW}}}}" }
+    } else if issue { "query($$o:String!,$$r:String!,$$n:Int!){repository(owner:$$o,name:$$r){hasIssuesEnabled issue:issueOrPullRequest(number:$$n){__typename ...on Issue{$ISSUE_PLAIN}...on PullRequest{$ANY_PLAIN}}}}" } else { "query($$o:String!,$$r:String!,$$n:Int!){repository(owner:$$o,name:$$r){pullRequest(number:$$n){$PULL_PLAIN}}}" }
+    let line = open_line(s, API)?
+    defer close_line(move line)
+    let real = if issue { "issue" } else { "pullRequest" }
+    let data = graphql(s, mut line, query, [pair("o", .Str(repo.owner.clone())), pair("r", .Str(repo.name.clone())), pair("n", .Int(number))], if issue { "${repo.owner}/${repo.name}" } else { "" })?
+    let it = at(at(data, "repository"), real).to_owned()
+    if !(it is .Obj(_)) { fail Original {} }
+    let long: Vec<str> = []
+    if talk { long.push("comments") }
+    if !issue { long.push("reviews") }
+    // For an issue's comments the projects don't matter, but gh fails there for a pull request's number.
+    let projects: str = if !talk || issue && text_at(it, "__typename")? != "Issue" { project_names(s, mut line, repo, number, !issue)? } else { "" }
+    load_pages(s, mut line, mut it, long)?
+    let d = Done { out: std.bytes.Bytes.new(), deaf: true }
+    if !issue && s.agent != "" && s.newer() && !listed(["MERGED", "CLOSED"], text_at(it, "state")?) {
+        next_line(s, mut line)?
+        d.before = listen_hint(s, mut line, text_at(it, "url")?)
+    }
+    if talk { talk_text(it, mut d.out)? } else if issue { print_issue(it, projects, mut d.out)? } else { print_pull(it, projects, mut d.out)? }
+    d
+}
+
+fn print_pull(it: J, projects: str, mut out: std.bytes.Bytes) fails { Original } {
+    let state = text_at(it, "state")?
+    if state == "OPEN" && flag_at(it, "isDraft") { state = "DRAFT" }
+    let merge = at(it, "autoMergeRequest")
+    let auto = if merge is .Null { "disabled" } else { "enabled\t${text_at(at(merge, "enabledBy"), "login")?}\t${std.text.lower(text_at(merge, "mergeMethod")?)}" }
+    out.push_str("title:\t${text_at(it, "title")?}\nstate:\t$state\nauthor:\t${person(at(it, "author"), false)?}\nlabels:\t${label_names(it, true)?}\nassignees:\t${people(it, "assignees")?}\nreviewers:\t${reviewers(it)?}\nprojects:\t$projects\nmilestone:\t${text_at(at(it, "milestone"), "title")?}\nnumber:\t${whole_at(it, "number")?}\nurl:\t${text_at(it, "url")?}\nadditions:\t${whole_at(it, "additions")?}\ndeletions:\t${whole_at(it, "deletions")?}\nauto-merge:\t$auto\n--\n${text_at(it, "body")?}\n")
+}
+
+fn near(v: J) -> str fails { Original } { "${text_at(at(v, "repository"), "nameWithOwner")?}#${whole_at(v, "number")?}" }
+
+fn near_ones(v: J, key: str) -> str fails { Original } {
+    let out: Vec<str> = []
+    for x in list_at(at(v, key), "nodes")? { out.push(near(x)?) }
+    std.text.join(out, ", ")
+}
+
+fn print_issue(it: J, projects: str, mut out: std.bytes.Bytes) fails { Original } {
+    let parent = at(it, "parent")
+    let sum = at(it, "subIssuesSummary")
+    let total = whole_at(sum, "total")?
+    let part = if total > 0 { "${whole_at(sum, "completed")?}/$total" } else { "" }
+    out.push_str("title:\t${text_at(it, "title")?}\nstate:\t${text_at(it, "state")?}\nauthor:\t${person(at(it, "author"), false)?}\nlabels:\t${label_names(it, false)?}\ncomments:\t${whole_at(at(it, "comments"), "totalCount")?}\nassignees:\t${people(it, "assignees")?}\nprojects:\t$projects\nmilestone:\t${text_at(at(it, "milestone"), "title")?}\nissue-type:\t${text_at(at(it, "issueType"), "name")?}\nparent:\t${if parent is .Null { "" } else { near(parent)? }}\nsub-issues:\t${near_ones(it, "subIssues")?}\nsub-issues-completed:\t$part\nblocked-by:\t${near_ones(it, "blockedBy")?}\nblocking:\t${near_ones(it, "blocking")?}\nnumber:\t${whole_at(it, "number")?}\n--\n${text_at(it, "body")?}\n")
+}
+
+/// Comments and reviews together, the oldest first.
+fn talk_text(it: J, mut out: std.bytes.Bytes) fails { Original } {
+    let all = nodes(it, "comments")?
+    let from = all.len()
+    for x in list_at(at(it, "reviews"), "nodes")? {
+        let state = text_at(x, "state")?
+        if state == "PENDING" || state == "COMMENTED" && text_at(x, "body")? == "" { continue }
+        all.push(x.clone())
+    }
+    let when: Vec<Check> = []
+    for i in 0..all.len() { when.push(Check { name: "", state: "", started: time_text(all[i], if i < from { "createdAt" } else { "submittedAt" })?, completed: "", link: "", bucket: "", event: "", workflow: "", about: "", context: "", required: false }) }
+    for i in go_sort(when, .Oldest) {
+        let c = all[i]
+        if i < from && flag_at(c, "isMinimized") { continue }
+        let state: str = if i < from { "none" } else { std.text.ascii_lower_str(text_at(c, "state")?).replace("_", " ") }
+        out.push_str("author:\t${person(at(c, "author"), true)?}\nassociation:\t${std.text.ascii_lower_str(text_at(c, "authorAssociation")?)}\nedited:\t${flag_at(c, "includesCreatedEdit")}\nstatus:\t$state\n--\n${text_at(c, "body")?}\n--\n")
+    }
+}
+
+const REPO_FLAGS: [Flag; 3] = [
+    Flag { name: "branch", short: 'b', kind: .Value },
+    Flag { name: "json", kind: .Value },
+    Flag { name: "jq", short: 'q', kind: .Value },
+]
+const REPO_TEXTS: [str; 12] = ["id", "name", "nameWithOwner", "description", "homepageUrl", "url", "sshUrl", "mirrorUrl", "openGraphImageUrl", "visibility", "viewerPermission", "viewerSubscription"]
+const REPO_FACTS: [str; 21] = ["isBlankIssuesEnabled", "isSecurityPolicyEnabled", "hasIssuesEnabled", "hasProjectsEnabled", "hasWikiEnabled", "hasDiscussionsEnabled", "mergeCommitAllowed", "squashMergeAllowed", "rebaseMergeAllowed", "deleteBranchOnMerge", "isArchived", "isEmpty", "isFork", "isInOrganization", "isMirror", "isPrivate", "isTemplate", "isUserConfigurationRepository", "viewerCanAdminister", "viewerHasStarred", "usesCustomOpenGraphImage"]
+const REPO_COUNTS: [str; 3] = ["forkCount", "stargazerCount", "diskUsage"]
+const REPO_PARTS: [(str, str); 13] = [("owner", "owner{id,login}"), ("parent", "parent{id,name,owner{id,login}}"), ("templateRepository", "templateRepository{id,name,owner{id,login}}"), ("defaultBranchRef", "defaultBranchRef{name}"), ("licenseInfo", "licenseInfo{key,name,nickname}"), ("primaryLanguage", "primaryLanguage{name}"), ("watchers", "watchers{totalCount}"), ("issues", "issues(states:OPEN){totalCount}"), ("pullRequests", "pullRequests(states:OPEN){totalCount}"), ("createdAt", "createdAt"), ("updatedAt", "updatedAt"), ("pushedAt", "pushedAt"), ("archivedAt", "archivedAt")]
+
+/// Which repository: `OWNER/NAME`, a name of one's own, an address, or the checkout's.
+fn repo_named(a: Args, s: Setup, mut l: Line) -> Repo needs { Wire, Exec, Outside, Ground } fails { Original, Broken } {
+    if a.rest.len() == 0 {
+        let here = try repo_here()
+        if here is .Err(_) { fail Original { said: "gh: can't tell which repository on GitHub this folder belongs to. Name it: gh repo view OWNER/REPO\n" } }
+        return here?
+    }
+    let t: str = a.rest[0].clone()
+    if t.contains("://") || t.starts_with("git@") { return read_url(t)? ?? fail Original {} }
+    if t.contains("/") { return read_repo(if t.starts_with("github.com/") { t[11..t.len()].clone() } else { t })? }
+    if !repo_part(t) { fail Original {} }
+    let data = graphql_plain(s, mut l, "query UserCurrent{viewer{login}}", [])?
+    next_line(s, mut l)?
+    Repo { owner: text_at(at(data, "viewer"), "login")?, name: t }
+}
+
+fn run_repo_view(words: [str], s: Setup) -> Done needs { Wire, Exec, Outside, Ground } fails { Original, Broken } {
+    let a = read_args(words, REPO_FLAGS)?
+    if a.rest.len() > 1 { fail Original {} }
+    let export = a.has("json")
+    if !export && a.has("jq") { fail Original {} }
+    let known: Vec<str> = []
+    for f in REPO_TEXTS { known.push(f.clone()) }
+    for f in REPO_FACTS { known.push(f.clone()) }
+    for f in REPO_COUNTS { known.push(f.clone()) }
+    for f in REPO_PARTS { known.push(f.0.clone()) }
+    let fields: Vec<str> = if export { json_fields(a, known)? } else { ["name", "owner", "description"] }
+    check_filter(a, s)?
+    let line = open_line(s, API)?
+    defer close_line(move line)
+    let repo = repo_named(a, s, mut line)?
+    let ask: str = ""
+    for f in fields {
+        let q: str = f.clone()
+        for p in REPO_PARTS { if p.0 == f { q = p.1.clone() } }
+        ask.push(" $q")
+    }
+    let data = graphql(s, mut line, "query RepositoryInfo($$owner:String!,$$name:String!){repository(owner:$$owner,name:$$name){$ask}}", [pair("owner", .Str(repo.owner.clone())), pair("name", .Str(repo.name.clone()))], "")?
+    let it = at(data, "repository").to_owned()
+    if it is .Null { fail Original { said: "GraphQL: Could not resolve to a Repository with the name '${repo.owner}/${repo.name}'.\n" } }
+    if export { return print_export(export_repo(it, fields)?, a, s)? }
+    let d = Done { out: std.bytes.Bytes.new(), deaf: true }
+    let branch = a.last("branch") ?? ""
+    next_line(s, mut line)?
+    let r = ask_rest(s, mut line, "/repos/${repo.owner}/${repo.name}/readme${if branch == "" { "" } else { "?ref=${query_part(branch)}" }}", PREVIEWS)?
+    d.out.push_str("name:\t${repo.owner}/${repo.name}\ndescription:\t${text_at(it, "description")?}\n")
+    if r.status == 404 { return d }
+    let v = rest_value(s, mut r, "")?
+    let packed = std.bytes.Bytes.new()
+    let text = text_at(v, "content")?
+    let raw: [u8] = text
+    for c in raw { if c != 10 && c != 13 { packed.push_byte(c) } }
+    let plain = std.enc.base64_decode_vec(packed.view_of(), .Standard) ?? fail Original {}
+    let whole = valid_part(plain.view_of())
+    if whole < plain.len() { fail Original { said: cut_words(plain.len() - whole) } }
+    d.out.push_str("--\n")
+    clean_line(plain.view_of(), mut d.out)
+    d.out.push_byte(10)
+    d
+}
+
+fn owner_of(v: J) -> J fails { Original } { .Obj([pair("id", str_of(at(v, "owner"), "id")?), pair("login", str_of(at(v, "owner"), "login")?)]) }
+
+fn export_repo(v: J, fields: [str]) -> J fails { Original } {
+    let out: Vec<Pair> = []
+    for f in fields {
+        let x = at(v, f)
+        let y: J = if listed(REPO_TEXTS, f) { str_of(v, f)? } else if listed(REPO_FACTS, f) { bool_of(v, f)? } else if listed(REPO_COUNTS, f) { int_of(v, f)? } else {
+            match f {
+                "owner" => owner_of(v)?
+                "defaultBranchRef" => .Obj([pair("name", str_of(x, "name")?)])
+                "createdAt" => time_of(v, f)?
+                "updatedAt" => time_of(v, f)?
+                "pushedAt" => maybe_time(v, f)?
+                "archivedAt" => maybe_time(v, f)?
+                "watchers" => .Obj([pair("totalCount", int_of(x, "totalCount")?)])
+                "issues" => .Obj([pair("totalCount", int_of(x, "totalCount")?)])
+                "pullRequests" => .Obj([pair("totalCount", int_of(x, "totalCount")?)])
+                "licenseInfo" => if x is .Null { .Null } else { .Obj([pair("key", str_of(x, "key")?), pair("name", str_of(x, "name")?), pair("nickname", str_of(x, "nickname")?)]) }
+                "primaryLanguage" => if x is .Null { .Null } else { .Obj([pair("name", str_of(x, "name")?)]) }
+                _ => if x is .Null { .Null } else { .Obj([pair("id", str_of(x, "id")?), pair("name", str_of(x, "name")?), pair("owner", owner_of(x)?)]) }
+            }
+        }
+        out.push(Pair { key: f.clone(), val: y })
+    }
+    .Obj(sort_pairs(move out))
+}
+
+/// `X` for what failed, a tick for what went well, `-` for what didn't matter and `*` for what is still going.
+fn sign_of(v: J) -> str fails { Original } {
+    if text_at(v, "status")? != "completed" { return "*" }
+    let end = text_at(v, "conclusion")?
+    if end == "success" { "✓" } else if end == "skipped" || end == "neutral" { "-" } else { "X" }
+}
+
+fn count_of(n: i64, thing: str) -> str { "about $n $thing${if n == 1 { "" } else { "s" }} ago" }
+
+/// How long ago, for a time in seconds.
+fn ago(seconds: i64) -> str {
+    let hours = seconds / 3600
+    if seconds < 60 { "less than a minute ago" } else if hours < 1 { count_of(seconds / 60, "minute") } else if hours < 24 { count_of(hours, "hour") } else if hours < 720 { count_of(hours / 24, "day") } else if hours < 8760 { count_of(hours / 24 / 30, "month") } else { count_of(hours / 24 / 365, "year") }
+}
+
+/// Go's way to write a duration of whole seconds.
+fn span(n: i64) -> str { if n >= 3600 { "${n / 3600}h${n / 60 % 60}m${n % 60}s" } else if n >= 60 { "${n / 60}m${n % 60}s" } else { "${n}s" } }
+
+fn job_lines(j: J, all: bool, mut out: std.bytes.Bytes) fails { Original } {
+    let n = clock_seconds(time_text(j, "completed_at")?) - clock_seconds(time_text(j, "started_at")?)
+    out.push_str("${sign_of(j)?} ${text_at(j, "name")?}${if n < 0 { "" } else { " in ${span(n)}" }} (ID ${whole_at(j, "id")?})\n")
+    if !all && !listed(FAILURES, text_at(j, "conclusion")?) { return }
+    for t in list_at(j, "steps")? { out.push_str("  ${sign_of(t)?} ${text_at(t, "name")?}\n") }
+}
+
+fn run_plain(a: Args, s: Setup) -> Done needs { Wire, Exec, std.sys.Env } fails { Original, Broken } {
+    let wanted: str = if a.has("job") { plain_id(a.last("job") ?? "")? } else { "" }
+    if a.has("jq") || a.rest.len() > 1 || a.rest.len() == 0 && wanted == "" { fail Original {} }
+    let id: str = if a.rest.len() == 1 { plain_id(a.rest[0])? } else { "" }
+    let repo = repo_flag(a, s)?
+    let base = "/repos/${repo.owner}/${repo.name}/actions"
+    let line = open_line(s, API)?
+    defer close_line(move line)
+    let jobs: Vec<J> = []
+    if wanted != "" {
+        let job = rest(s, mut line, "$base/jobs/$wanted", "failed to get job: ")?
+        id = "${whole_at(job, "run_id")?}"
+        jobs.push(job)
+        next_line(s, mut line)?
+    }
+    let run = rest(s, mut line, "$base/runs/$id?exclude_pull_requests=true", "failed to get run: ")?
+    next_line(s, mut line)?
+    let workflow = text_at(rest(s, mut line, "$base/workflows/${whole_at(run, "workflow_id")?}", "failed to get run: ")?, "name")?
+    if wanted == "" { jobs = all_jobs(s, mut line, run, "failed to get jobs: ")? }
+    let hint = ""
+    let number = pull_of_run(s, mut line, repo, run)
+    if number > 0 && s.newer() && s.agent != "" && text_at(run, "status")? != "completed" {
+        next_line(s, mut line)?
+        hint = checks_hint(s, mut line, "https://github.com/${repo.owner}/${repo.name}/pull/$number")
+    }
+    // gh has printed the hint by now, whatever comes next.
+    let d = try { shown_run(a, s, mut line, repo, run, jobs, wanted, workflow, number)? } catch {
+        Original { said } => fail Original { said: if said == "" { said } else { "$hint$said" } }
+        _ => ?
+    }
+    d.before = hint
+    d
+}
+
+/// The rest of what the text needs, and the text. `wanted` is the one job to show, or "".
+fn shown_run(a: Args, s: Setup, mut line: Line, repo: Repo, run: J, jobs: [J], wanted: str, workflow: str, number: i64) -> Done needs { Wire, Exec } fails { Original, Broken } {
+    let base = "/repos/${repo.owner}/${repo.name}/actions"
+    let d = Done { out: std.bytes.Bytes.new() }
+    let files: Vec<J> = []
+    if wanted == "" {
+        let path = "$base/runs/${whole_at(run, "id")?}/artifacts?per_page=100"
+        loop {
+            next_line(s, mut line)?
+            let r = ask_rest(s, mut line, path, PREVIEWS)?
+            let next = next_path(r)?
+            for x in list_at(rest_value(s, mut r, "failed to get artifacts: ")?, "artifacts")? { files.push(x.clone()) }
+            path = next ?? break
+        }
+    }
+    let notes = std.bytes.Bytes.new()
+    let blind = false
+    for j in jobs {
+        next_line(s, mut line)?
+        let r = ask_rest(s, mut line, "/repos/${repo.owner}/${repo.name}/check-runs/${whole_at(j, "id")?}/annotations", PREVIEWS)?
+        if r.status == 404 { continue }
+        if r.status == 403 {
+            blind = true
+            break
+        }
+        if r.status < 200 || r.status > 299 { fail Original { said: "failed to get annotations: ${http_trouble(s, r, r.at)?}" } }
+        let clean = if r.is_json() { sanitize(std.mem.take(mut r.body)) } else { Clean { text: std.mem.take(mut r.body) } }
+        if clean.cut { fail Original {} }
+        let read: Option<J> = try parse_reply(clean.text)
+        let .Some(.Arr(xs)) = read else { fail Original {} }
+        for x in xs {
+            let level = text_at(x, "annotation_level")?
+            if notes.len() > 0 { notes.push_byte(10) }
+            notes.push_str("${if level == "failure" { "X" } else if level == "warning" { "!" } else { "-" }} ${text_at(x, "message")?}\n${text_at(j, "name")?}: ${text_at(x, "path")?}#${whole_at(x, "start_line")?}\n")
+        }
+    }
+    let begun = time_text(run, "run_started_at")?
+    if begun == ZERO_TIME { begun = time_text(run, "created_at")? }
+    let since = std.sys.Clock.wall().ns / 1_000_000_000 - (clock_seconds(begun) - clock_seconds("1970-01-01T00:00:00Z"))
+    let url = text_at(run, "html_url")?
+    let end = text_at(run, "conclusion")?
+    let bad = listed(FAILURES, end)
+    d.out.push_str("\n${sign_of(run)?} ${text_at(run, "head_branch")?} $workflow${if number > 0 { " ${repo.owner}/${repo.name}#$number" } else { "" }} · ${whole_at(run, "id")?}\nTriggered via ${text_at(run, "event")?} ${ago(since)}\n\n")
+    if jobs.len() == 0 && end == "failure" || end == "startup_failure" {
+        d.out.push_str("X This run likely failed because of a workflow file issue.\n\nFor more information, see: $url\n")
+        if a.has("exit-status") { d.code = 1 }
+        return d
+    }
+    if wanted == "" { d.out.push_str("JOBS\n") }
+    for j in jobs { job_lines(j, wanted != "" || a.has("verbose"), mut d.out)? }
+    if jobs.len() == 0 { d.out.push_byte(10) }
+    if blind { d.out.push_str("\nANNOTATIONS\nrequesting annotations returned 403 Forbidden as the token does not have sufficient permissions. Note that it is not currently possible to create a fine-grained PAT with the `checks:read` permission.\n") } else if notes.len() > 0 {
+        d.out.push_str("\nANNOTATIONS\n")
+        d.out.push_bytes(notes.view_of())
+        d.out.push_byte(10)
+    }
+    if wanted == "" {
+        if files.len() > 0 {
+            d.out.push_str("\nARTIFACTS\n")
+            for x in files { d.out.push_str("${text_at(x, "name")?}${if flag_at(x, "expired") { " (expired)" } else { "" }}\n") }
+        }
+        d.out.push_str(if bad { "\nTo see what failed, try: gh run view ${whole_at(run, "id")?} --log-failed\n" } else if jobs.len() == 1 { "\nFor more information about the job, try: gh run view --job=${whole_at(jobs[0], "id")?}\n" } else { "\nFor more information about a job, try: gh run view --job=<job-id>\n" })
+        if a.has("exit-status") && bad { d.code = 1 }
+    } else {
+        let failed = listed(FAILURES, text_at(jobs[0], "conclusion")?)
+        let n = whole_at(jobs[0], "id")?
+        d.out.push_str(if failed { "\nTo see the logs for the failed steps, try: gh run view --log-failed --job=$n\n" } else { "\nTo see the full job log, try: gh run view --log --job=$n\n" })
+        if a.has("exit-status") && failed { d.code = 1 }
+    }
+    d.out.push_str("View this run on GitHub: $url\n")
+    d.deaf = true
+    d
+}

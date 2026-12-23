@@ -5,7 +5,7 @@
 Output, error text and exit status must be equal. A call we hand to the original is counted, since
 its result is the original's by definition. Exit 1 on any difference.
 """
-import json, os, random, subprocess, sys, tempfile, time
+import json, os, random, re, subprocess, sys, tempfile, time
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 
@@ -90,6 +90,19 @@ def release(r, x):
     return ["release", "view"] + tag + flag_repo(r, x) + r.choice([[], [], ["--json", pick(r, RELEASE)], ["--json", pick(r, RELEASE)], ["--json", "assets,body", "-q", r.choice([".assets[].name", ".body", ".assets|length"])], ["-q", "."], ["--web"][:0]])
 
 
+REPO = "id name nameWithOwner owner parent templateRepository description homepageUrl url sshUrl mirrorUrl openGraphImageUrl visibility createdAt pushedAt updatedAt archivedAt isBlankIssuesEnabled hasIssuesEnabled hasWikiEnabled forkCount stargazerCount diskUsage defaultBranchRef isArchived isEmpty isFork isPrivate licenseInfo primaryLanguage watchers issues pullRequests viewerPermission viewerCanAdminister usesCustomOpenGraphImage".split()
+
+
+def plain(r, n, x):
+    """What bh prints as text only where no other gh is."""
+    k = r.randrange(11)
+    if k > 8: return ["pr", "status"] + flag_repo(r, x) + r.choice([[], [], ["-c"], ["--conflict-status"], ["--json", pick(r, [f for f in PULL if f not in ("comments", "reviews", "statusCheckRollup", "closingIssuesReferences")])], ["--json", "number,title", "-q", ".createdBy|length"]])
+    if k < 6:
+        g = "pr" if k < 3 else "issue"; at = r.choice([[str(n)] + flag_repo(r, x), ["#%d" % n] + flag_repo(r, x), ["https://github.com/%s/%s/%d" % (x, "pull" if g == "pr" else "issues", n)]]); return [g, "view"] + at + r.choice([[], [], ["--comments"], ["-c"]])
+    if k == 6: return ["repo", "view"] + r.choice([[x], [x], ["https://github.com/" + x], ["github.com/" + x], ["r-1"], ["o/none"], [x, "-b", r.choice(["main", "a/b c"])]]) + r.choice([[], [], [], ["--json", pick(r, REPO)], ["--json", "nameWithOwner,defaultBranchRef", "-q", r.choice([".nameWithOwner", ".defaultBranchRef.name"])]])
+    n = r.randrange(300); return ["run", "view"] + r.choice([[str(10**10 + n)], [str(10**10 + n)], ["--job", str(5 * 10**10 + n * 1000 + r.randrange(3))]]) + flag_repo(r, x) + r.choice([[], [], ["-v"], ["--exit-status"], ["--verbose", "--exit-status"]])
+
+
 def search(r):
     prs = r.random() < .5; c = ["search", "prs" if prs else "issues"] + r.sample(["fix", "a b", "label:bug", "label:help wanted", 'say "x"', "é", "日本 語", "Привет мир", "→ 😀 x", "OR", "back\\slash y", "is:open"], r.randrange(4))
     if r.random() < .85: c += ["--json", pick(r, FOUND + ["isDraft"] * prs)]
@@ -110,6 +123,7 @@ def one(r, group):
     g = group or r.choice(["pr", "pr", "issue", "list", "checks", "diff", "api", "api", "graph", "graph", "run", "run", "search", "release"])
     if g == "run": return run(r, x)
     if g == "release": return release(r, x)
+    if g == "plain": return plain(r, n, x)
     if g == "search": return search(r)
     if g in ("pr", "issue"):
         fields = PULL if g == "pr" else ISSUE
@@ -162,6 +176,14 @@ CONFIG = "version: 1\ngit_protocol: https\naliases:\n    co: pr checkout\nhttp_u
 HOSTS = "github.com:\n    git_protocol: https\n    oauth_token: gho_madeup\n    user: ada\n    users:\n        ada:\n            oauth_token: gho_madeup\n"
 
 
+def unseen(c, code):
+    """Whether fake_github.py refuses what gh asks for here without printing it: with --comments the projects, else the comments after the first hundred."""
+    n = int(re.search(r"(\d+)$", next(w for w in c[2:] if re.search(r"^#?\d+$|/\d+$", w)))[1]); projects = n % 7 != 3 and (n % 23 == 5 or n % 29 == 6)
+    # Refused both, each names the one it met first.
+    if {"-c", "--comments"} & set(c): return projects and (code == 0 or n % 6 == 1)
+    return c[0] == "pr" and n % 6 == 1 and "--json" not in c and code == int(projects)
+
+
 def main():
     ours, original = map(os.path.abspath, sys.argv[1:3])
     seed = int(sys.argv[3]) if len(sys.argv) > 3 else 1
@@ -207,12 +229,14 @@ def main():
     try:
         with ThreadPoolExecutor(int(os.environ.get("JOBS", "14"))) as ex: got = list(ex.map(ask, range(count)))
     finally: fake.kill()
-    own, over, bad = Counter(), Counter(), 0
+    own, over, bad, spared = Counter(), Counter(), 0, []
     for c, ((a, b), h) in zip(cases, got):
         k = " ".join(c[:2]) if c[0] != "api" else "api graphql" if c[1:2] == ["graphql"] else "api rest"
         (over if h else own)[k] += 1
         if h and os.environ.get("SHOW_HANDED"): print("handed over", c, b[0], b[2][:100])
         if a == b: continue
+        # Both ask for more than they print in places, gh more often, and it fails when it is refused that.
+        if c[1:2] == ["view"] and c[0] in ("pr", "issue") and b[0] == 1 and unseen(c, a[0]) and b[2].startswith((b"non-200 OK status code", b"GraphQL: Something went wrong")): spared.append(c); continue
         bad += 1
         if bad > 12: continue
         print("DIFF", json.dumps(c, ensure_ascii=False))
@@ -234,8 +258,10 @@ def main():
         for j, n in enumerate(a + b): t[j] += n
         if a[0] > b[0] or a[1] > b[1]: more.append((a, b, got[i][1], c))
     for k, t in sorted(total.items()): print("cost %-13s %5d %5d %5d %5d" % ((k.replace(" ", "_"),) + tuple(t)))
+    # Where gh was refused something it had asked less by then.
+    more = [m for m in more if not any(m[3] is c for c in spared)]
     # The one exception: for a pull request that doesn't exist, `pr diff` has asked for the diff before gh words it.
-    more = [m for m in more if not (m[3][:2] == ["pr", "diff"] and m[0] == [1, m[1][1]] and m[1][0] == 0 and m[2])]
+    more = [m for m in more if not (m[3][:2] == ["pr", "diff"] and m[0] == [1, m[1][1]] and m[1][0] == 0 and (m[2] or sole))]
     # A reply that can't be trusted counts as a broken connection: the original asks again.
     more = [m for m in more if not (m[2] and m[0] == [2, 0] and any(w in ("fake/nul", "fake/twice") for w in m[3]))]
     # For a tag gh asks twice at once and drops one question when the other is answered soon enough. Here they
@@ -245,7 +271,7 @@ def main():
     for l in list(dict.fromkeys(open(d + "/fake.log").read().split("\n")))[:6]:
         if l: print("fake github said:", l[:400])
     for k in sorted(own | over): print("%-13s %5d here, %4d handed over" % (k, own[k], over[k]))
-    print("%d of %d equal, %d different (seed %d)" % (count - bad, count, bad, seed))
+    print("%d of %d equal, %d different%s (seed %d)" % (count - bad - len(spared), count, bad, ", %d where gh is refused what it doesn't print" % len(spared) if spared else "", seed))
     if "TOKEN SENT" in open(d + "/fake.log").read(): print("Traceback: the token went to another host"); bad += 1
     sys.exit(bad + len(more) > 0)
 

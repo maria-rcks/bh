@@ -12,6 +12,8 @@ pub struct Setup {
     version: str
     /// Whether `gh auth refresh` can renew the token: it isn't from the environment. The token itself has to be one from a login too.
     renewable: bool
+    /// Whether there is no other gh here, so that whatever isn't answered isn't answered at all.
+    single: bool = false
     /// Whether no other GitHub is known, so that remotes elsewhere don't count.
     alone: bool = true
     /// The checkout's repository, looked up for a call that names none.
@@ -87,7 +89,7 @@ fn read_setup() -> Setup needs { Outside, Exec, Bus, Ground } fails { Original }
     // Then it is in the desktop's keyring, or nowhere.
     if single && token == "" && yaml_get(hosts, "github.com\nuser") == "" { fail Original { said: "gh: there is no login here. Put a GitHub token into GH_TOKEN, or into $dir/hosts.yml.\n" } }
     let vault = if token == "" { find_vault(yaml_get(hosts, "github.com\nuser"))? } else { Vault {} }
-    Setup { token, vault, renewable: !own, alone: count == 0 || count == 1 && github, socket: yaml_get(general, "http_unix_socket"), agent: agent_name(), version: if single { "2.108.0" } else { compared_version()? } }
+    Setup { single, token, vault, renewable: !own, alone: count == 0 || count == 1 && github, socket: yaml_get(general, "http_unix_socket"), agent: agent_name(), version: if single { "2.108.0" } else { compared_version()? } }
 }
 
 struct Setting { path: str, value: str }

@@ -34,7 +34,7 @@ fn repo_here() -> Repo needs { Outside, Ground } fails { Original } {
     let xdg = env_text("XDG_CONFIG_HOME")
     read_git("${if xdg == "" { "$home/.config" } else { xdg }}/git/config", false, true, mut remotes)?
     read_git("$home/.gitconfig", false, true, mut remotes)?
-    read_git("${git_folder()?}/config", true, false, mut remotes)?
+    read_git("${git_folder()?.folder}/config", true, false, mut remotes)?
     // gh sorts twice, which keeps the order of equals only in short lists.
     if remotes.len() > 12 { fail Original {} }
     remotes.sort_by({ a, b => a.name.cmp(b.name) })
@@ -80,8 +80,11 @@ fn system_files() -> Vec<str> needs { Outside } fails { Original } {
     fail Original {}
 }
 
-/// The folder with the repository's settings, for the folder this was started in.
-fn git_folder() -> str needs { Outside, Ground } fails { Original } {
+/// The folder with the repository's settings, and what the checkout's HEAD says.
+struct Checkout { folder: str, head: str }
+
+/// For the folder this was started in.
+fn git_folder() -> Checkout needs { Outside, Ground } fails { Original } {
     let into = std.bytes.Bytes.zeroed(4096)
     let n = Ground.here(mut into.slice_mut(0, 4096))
     into.truncate(n)
@@ -118,7 +121,7 @@ fn git_folder() -> str needs { Outside, Ground } fails { Original } {
                 git = if to.starts_with("/") { to } else { "$git/$to" }
             }
             if !there("$git/objects")? || !there("$git/refs")? { fail Original {} }
-            return git
+            return Checkout { folder: git, head }
         }
         if dir == "" { fail Original {} }
         let cut: u64 = 0
@@ -292,12 +295,16 @@ fn read_url(url: str) -> Option<Repo> needs { Outside, Ground } fails { Original
 fn ssh_host(host: str) -> str needs { Outside, Ground } fails { Original } {
     // gh asks the first one it finds.
     let known = false
+    let any = false
     for dir in env_text("PATH").split(":") {
         if !dir.starts_with("/") { fail Original {} }
         if !(std.sys.Fs.exists("$dir/ssh") ?? false) { continue }
+        any = true
         known = (std.sys.Fs.resolve("$dir/ssh") ?? "") == "/usr/bin/ssh"
         break
     }
+    // Without ssh gh takes the name as it is.
+    if !any { return host.clone() }
     if !known { fail Original {} }
     let into = std.bytes.Bytes.zeroed(1024)
     let n = Ground.home(mut into.slice_mut(0, 1024))
