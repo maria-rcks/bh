@@ -21,6 +21,8 @@ pub struct Reply {
     body: std.bytes.Bytes
     /// Whether another host answered, or a redirect passed through one.
     away: bool = false
+    /// Whether `body` is still compressed, which only a large one is.
+    packed: bool = false
 }
 
 /// The network, TLS or HTTP went wrong before a whole reply arrived. The original then asks again
@@ -106,10 +108,26 @@ fn Line.ask(mut l: Line, a: Ask) -> Reply needs { Wire } fails { Broken } {
 fn unpack(move r: Reply) -> Reply fails { Broken } {
     if r.header("content-encoding") is .Some(e) {
         if e != "gzip" { fail Broken { step: 14 } }
+        // The last four bytes are the length. Whoever wants a large body in one piece calls `open_up`.
+        let n = r.body.len()
+        if n > 4 && std.bytes.load_u32_le(r.body.view_of(), n - 4).to_u64() >= LARGE {
+            r.packed = true
+            return r
+        }
         let plain = std.compress.gzip.decompress(r.body, BODY_LIMIT) ?? fail Broken { step: 14 }
         r.body = std.bytes.Bytes.from_vec(move plain)
     }
     r
+}
+
+const LARGE: u64 = 1_048_576
+
+/// Decompresses a body that `unpack` left as it was.
+fn open_up(mut r: Reply) fails { Broken } {
+    if !r.packed { return }
+    let plain = std.compress.gzip.decompress(r.body, BODY_LIMIT) ?? fail Broken { step: 14 }
+    r.body = std.bytes.Bytes.from_vec(move plain)
+    r.packed = false
 }
 
 fn Line.more(mut l: Line, mut rx: std.bytes.Bytes) -> bool needs { Wire } fails { Broken } {
@@ -231,7 +249,16 @@ fn Line.chunks(mut l: Line, mut rx: std.bytes.Bytes, start: u64, mut body: std.b
 
 /// A reply's text with control characters made harmless. `cut` when it stops at bytes that aren't UTF-8,
 /// where Go stops reading.
-pub struct Clean { text: std.bytes.Bytes, cut: bool = false }
+pub struct Clean {
+    text: std.bytes.Bytes
+    cut: bool = false
+    /// The bytes that weren't looked at then.
+    left: u64 = 0
+}
+
+/// What Go says there. Its reader holds 4 KB, and with more than that to come it takes the bad byte for the
+/// start of a character that doesn't fit.
+fn cut_words(left: u64) -> str { if left >= 4096 { "transform: short source buffer\n" } else { "invalid UTF-8 string\n" } }
 
 /// Go's sanitizer for JSON replies: control characters, written out or escaped, become `^X`.
 pub fn sanitize(move b: std.bytes.Bytes) -> Clean {
@@ -239,7 +266,7 @@ pub fn sanitize(move b: std.bytes.Bytes) -> Clean {
     if whole < b.len() {
         let part = std.bytes.Bytes.new()
         part.push_bytes(b.view_range(0, whole))
-        return Clean { text: sanitize(move part).text, cut: true }
+        return Clean { text: sanitize(move part).text, cut: true, left: b.len() - whole }
     }
     let d = b.view_of()
     let hit = false

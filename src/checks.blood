@@ -408,6 +408,7 @@ fn run_diff(words: [str], s: Setup) -> Done needs { Wire, Exec } fails { Origina
     let line = open_line(s, API)?
     defer close_line(move line)
     let r = get(s, mut line, "/repos/${repo.owner}/${repo.name}/pulls/$number", [Header { name: "Accept", value: "application/vnd.github.v3.$kind" }])?
+    open_up(mut r)?
     if r.status < 200 || r.status > 299 {
         // gh asks GraphQL about the number first. Where that finds nothing it never gets here, so its words are
         // about the number. That is the one case in which a call costs more than with gh alone.

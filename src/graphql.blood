@@ -15,6 +15,7 @@ fn graphql(s: Setup, mut l: Line, query: str, vars: Vec<Pair>, issues_of: str) -
     headers.push(Header { name: "Accept", value: "application/vnd.github.merge-info-preview+json, application/vnd.github.nebula-preview" })
     headers.push(Header { name: "GraphQL-Features", value: "merge_queue" })
     let r = l.ask(Ask { host: API, path: "/graphql", body: b.to_str() ?? fail Original {}, headers, token: s.token.clone() })?
+    open_up(mut r)?
     if r.status < 200 || r.status > 299 { fail Original { said: http_trouble(s, r, "/graphql")? } }
     if r.status != 200 || !r.is_json() { fail Original {} }
     let clean = sanitize(std.mem.take(mut r.body))

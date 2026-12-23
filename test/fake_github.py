@@ -296,6 +296,12 @@ class Handler(BaseHTTPRequestHandler):
         if p == "/fake/empty": return self.send(200, b"", "application/json")
         if p == "/fake/broken": return self.send(200, b'{"a": [1, 2', "application/json")
         if p == "/fake/badutf": return self.send(200, b'{"a": "\xff\xfe"}')
+        if p.startswith("/fake/large/"):
+            # Over a megabyte, with things to clean at every place where a piece may end.
+            odd = ["\\u001b", "\\\\u001b", "\\\\\\u009b", "\\u0000", "\x1b", "\u009b", "😀", "é", "\\n", "\\\\", "\\\"", "\\ud83d", "日本", "<b>", "x" * 40, "plain words here "]
+            body = ('{"a":["' + '","'.join("".join(r.choice(odd) for _ in range(r.randrange(60))) for _ in range(5200 + r.randrange(3000))) + '"]}').encode()
+            if "bad" in q: at = r.randrange(len(body)); body = body[:at] + b"\xff" + body[at:]
+            return self.send(200, body)
         if p == "/fake/moved": return self.send(301, b'{"message":"Moved Permanently"}', headers=[("Location", "https://api.github.com/fake/any/%s" % u.query)])
         if p.startswith("/fake/status/"):
             n = int(p.rsplit("/", 1)[1]); body = r.choice([{"message": "Not Found", "documentation_url": "u", "status": str(n)}, {"message": "Validation <Failed>\nx", "errors": [{"resource": "Search", "code": "invalid"}]}, {"message": "No commit found for SHA: x"}, {"errors": ["one", {"message": "two"}]}, {"message": "", "errors": "text"}, {"other": 1}])

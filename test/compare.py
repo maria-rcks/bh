@@ -75,6 +75,7 @@ def one(r, group):
     if k == 5: return ["api", "fake/any/%d" % n] + jq([".", ".id", ".[0]", "..|strings", "length", "type", "tostring"])
     if k == 6: return ["api", "fake/" + r.choice(["204", "text", "esc", "bin", "empty", "broken", "badutf", "moved?%d" % n, "scope", "html"])] + jq([".", ".a"])
     if k == 7: return ["api", "fake/status/%d?%d" % (r.choice([400, 403, 404, 409, 410, 422, 500, 503]), n)] + jq([".", ".message"]) + (["--silent"] if r.random() < .1 else [])
+    if r.random() < .15: return ["api", "fake/large/%d%s" % (n, "?bad=1" if r.random() < .2 else "")] + r.choice([[], [], [], ["--silent"], ["--jq", ".a|length"], ["--jq", ".a[-1]"]])
     c = ["api", "--paginate", "fake/pages/%d%s" % (r.choice([0, 1, 5, 100, 101, 250]), r.choice(["", "?per_page=50", "?wrap=1", "?per_page=7"]))]
     return c + r.choice([[], ["--slurp"], ["--jq", ".[].n"], ["--jq", "length"], ["--jq", ".[]|\"\\(.n) \\(.t)\""], ["-H", "Accept: application/vnd.github+json"], ["--silent"]])
 

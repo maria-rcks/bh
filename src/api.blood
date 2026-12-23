@@ -5,7 +5,14 @@ const API: str = "api.github.com"
 
 /// What a command printed and how it ended.
 /// `before` goes to standard error ahead of the output, `err` after it.
-struct Done { out: std.bytes.Bytes, before: str = "", err: str = "", code: u8 = 0 }
+struct Done {
+    out: std.bytes.Bytes
+    before: str = ""
+    err: str = ""
+    code: u8 = 0
+    /// A large JSON reply, still compressed, to print instead of `out`.
+    packed: std.bytes.Bytes = std.bytes.Bytes.new()
+}
 
 fn base_headers(s: Setup) -> Vec<Header> {
     let ua = if s.agent == "" { "GitHub CLI ${s.version}" } else { "GitHub CLI ${s.version} Agent/${s.agent}" }
@@ -148,9 +155,10 @@ fn run_api(words: [str], s: Setup) -> Done needs { Wire, Exec, std.sys.Env } fai
     loop {
         let r = if graph { post_query(s, mut line, ask, extra)? } else { get(s, mut line, at, extra)? }
         let away = r.away
+        if !pages && !graph && filter == "" && !silent && r.packed && r.is_json() && r.status == 200 { done.packed = std.mem.take(mut r.body) } else { open_up(mut r)? }
         let next: Option<str> = if pages { next_page(r) } else { .None }
         if slurp && !first && !silent { done.out.push_byte(',') }
-        let failed = show_reply(move r, graph, program, s.newer(), filter != "", silent, pages && !slurp, first, next is .None, mut done)?
+        let failed = done.packed.len() == 0 && show_reply(move r, graph, program, s.newer(), filter != "", silent, pages && !slurp, first, next is .None, mut done)?
         if failed {
             done.code = 1
             break
@@ -193,13 +201,13 @@ fn show_reply(move r: Reply, graph: bool, program: E, newer: bool, filtered: boo
     let bad = status > 299
     let message: str = ""
     let body: std.bytes.Bytes = std.mem.take(mut r.body)
-    let cut = false
+    let cut: str = ""
     if json {
         let clean = sanitize(move body)
         body = clean.text
-        cut = clean.cut
+        if clean.cut { cut = cut_words(clean.left) }
         // Everything but plain printing reads the whole reply first.
-        if cut && (graph || filtered || status >= 400) { fail Original { said: "invalid UTF-8 string\n" } }
+        if cut != "" && (graph || filtered || status >= 400) { fail Original { said: cut } }
     }
     if json && (graph || status >= 400) { message = error_text(body, status)? }
     if message == "" && filtered {
@@ -240,8 +248,8 @@ fn show_reply(move r: Reply, graph: bool, program: E, newer: bool, filtered: boo
         // One whole reply is printed from where it is; a large one would double the memory.
         if from == 0 && to == body.len() && done.out.len() == 0 { done.out = std.mem.take(mut body) } else { done.out.push_bytes(body.view_range(from, to)) }
     }
-    if cut {
-        done.err.push("invalid UTF-8 string\n")
+    if cut != "" {
+        done.err.push(cut)
         return true
     }
     if message == "" && bad { message = "HTTP $status" }

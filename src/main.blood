@@ -21,16 +21,60 @@ fn answer() -> u8 needs { std.sys.Host, Exec, openssl.Native } {
 /// Prints what `d` holds. A reader that left early ends gh by SIGPIPE, as the write itself does here.
 fn finish(d: Done) -> u8 needs { std.sys.Stdio } {
     if d.before.len() > 0 { try { std.sys.Stdio.write_err_bytes(d.before)? } catch { std.sys.IoError { .. } => () } }
+    let bad: str = ""
     let trouble: str = try {
         if d.out.len() > 0 { std.sys.Stdio.write_out(d.out)? }
+        if d.packed.len() > 0 { bad = pour(d.packed.view_of())? }
         ""
     } catch { std.sys.IoError { kind, .. } => write_trouble(kind) }
     if trouble != "" {
         std.sys.Stdio.eprintln("write /dev/stdout: $trouble")
         return 1
     }
+    if bad != "" {
+        try { std.sys.Stdio.write_err_bytes(bad)? } catch { std.sys.IoError { .. } => () }
+        return 1
+    }
     if d.err.len() > 0 { try { std.sys.Stdio.write_err_bytes(d.err)? } catch { std.sys.IoError { .. } => () } }
     d.code
+}
+
+/// Prints a compressed reply piece by piece, so that it never lies in memory whole. All of it has arrived
+/// by now. The answer is what gh would say if it can't be read to its end, and "" when it can.
+fn pour(packed: [u8]) -> str needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let z = std.compress.gzip.Decoder.with_options(std.compress.gzip.Options { max_out: BODY_LIMIT })
+    let buf: Vec<u8> = []
+    let whole = std.bytes.load_u32_le(packed, packed.len() - 4).to_u64()
+    let at: u64 = 0
+    loop {
+        let to = std.num.min<u64>(at + 32_768, packed.len())
+        let last = at == packed.len()
+        let trouble: Option<std.compress.gzip.Error> = if last { (try z.finish(mut buf)).err() } else { (try z.push_bounded(packed[at..to], 0, mut buf)).err() }
+        if trouble is .Some(e) { return if e is .ChecksumMismatch { "gzip: invalid checksum\n" } else { "unexpected EOF\n" } }
+        at = to
+        let n = if last { buf.len() } else { whole_part(buf.view_of()) }
+        let rest: Vec<u8> = Vec.with_capacity_u8(buf.len() - n)
+        for i in n..buf.len() { rest.push(buf[i]) }
+        buf.truncate(n)
+        let clean = sanitize(std.bytes.Bytes.from_vec(move buf))
+        buf = rest
+        if clean.text.len() > 0 { std.sys.Stdio.write_out(clean.text)? }
+        if clean.cut { return cut_words(whole - z.bytes_out() + buf.len() + clean.left) }
+        if last { return "" }
+    }
+}
+
+/// How much of `d` can be cleaned without what follows: up to a character's start with no backslash in the
+/// six bytes before it.
+fn whole_part(d: [u8]) -> u64 {
+    let n = d.len()
+    while n > 6 {
+        let ok = d[n - 1] < 0x80
+        for i in n - 6..n { if d[i] == '\\' { ok = false } }
+        if ok { return n }
+        n -= 1
+    }
+    0
 }
 
 /// Go's words for a failed write.
