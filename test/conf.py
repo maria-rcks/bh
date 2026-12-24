@@ -42,7 +42,7 @@ for conf, hosts in FILES:
             q = subprocess.run([p, "config", "get"] + args, env={"HOME": d, "GH_CONFIG_DIR": c, "BLOOD_GH_ORIGINAL": d + "/mark", "DO_NOT_TRACK": "true", "PATH": "/usr/bin", "DBUS_SESSION_BUS_ADDRESS": "unix:path=/none"}, capture_output=True, text=True, stdin=subprocess.DEVNULL)
             r.append((q.returncode, q.stdout, q.stderr.replace(c, "DIR"), sorted((f, open(c + "/" + f).read()) for f in os.listdir(c))))
         mine = r[0][0] != 77; gets += 1; got += mine
-        if mine and r[0] != r[1] or not mine and (conf, args) in (("version: 1\n", ["git_protocol"]), ("version: 1\n" + MORE[1], ["git_protocol"])) and hosts and "[" not in hosts and "ada" in hosts and hosts not in HOSTS: bad += 1; print("WRONG config get", repr((conf, hosts, args)), "\n   ours", r[0], "\n   gh  ", r[1])
+        if mine and r[0] != r[1] or not mine and (conf, args) in (("version: 1\n", ["git_protocol"]), ("version: 1\ngit_protocol: ssh\n", ["git_protocol"])) and hosts and "[" not in hosts and "ada" in hosts and hosts not in HOSTS: bad += 1; print("WRONG config get", repr((conf, hosts, args)), "\n   ours", r[0], "\n   gh  ", r[1])
 print("config get: %d calls, %d answered here" % (gets, got))
 # Where the settings lie and what they are: the same words, exit code and files left as gh, or left to it.
 G = "version: 1\ngit_protocol: ssh\nhttp_unix_socket: %s\n" % S; H = "github.com:\n    oauth_token: %s\n    git_protocol: https\n    user: ada\n" % T
