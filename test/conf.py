@@ -27,4 +27,21 @@ for v, u, t, x, *h in CASES:
         seen.clear(); q = subprocess.run([p, "api", "x"], env={"HOME": d, "GH_CONFIG_DIR": c, "BLOOD_GH_ORIGINAL": d + "/mark", "DO_NOT_TRACK": "true", "PATH": "/usr/bin", "DBUS_SESSION_BUS_ADDRESS": "unix:path=/none"}, capture_output=True, stdin=subprocess.DEVNULL, timeout=20); r.append((q.returncode, q.stdout, q.stderr, [list(z) for z in seen]))
     mine = r[0][0] != 77; here += mine; plain = v in must and t in must and u.strip() in must | {S} and not x
     if mine and r[0] != r[1] or plain and not mine: bad += 1; print("WRONG", repr((v, u, t, x)), "\n   ours", r[0], "\n   gh  ", r[1])
+# `config get`, which asks nobody: the same words and exit code as gh, or left to it.
+KEYS = ["git_protocol", "prompt", "editor", "pager", "version", "http_unix_socket", "telemetry", "aliases", "nosuch", "oauth_token", "GIT_PROTOCOL", ""]
+MORE = ["", "git_protocol: ssh\n", "git_protocol: 'ssh'\n", "git_protocol:\n", "git_protocol: \"\"\n", "git_protocol: null\n", "git_protocol: ssh # c\n", "git_protocol: ssh\ngit_protocol: https\n", "# c\ngit_protocol: https\neditor:\nprompt: disabled\npager: less\naliases:\n    co: pr checkout\nbrowser:\n", "git_protocol: https\r\n", "prompt: 1\n", "pager: a: b\n", "git_protocol: true\n", "git_protocol: \u00e9\n", "telemetry: disabled\n"]
+FILES = [("version: 1\n" + m, "github.com:\n    oauth_token: %s\n    git_protocol: ssh\n    user: ada\n" % T) for m in MORE] + [(m, "") for m in MORE] + [("version: 1\n", h) for h in HOSTS + ["", "a: [", "ghe.example:\n    oauth_token: x\n    user: b\n", None]] + [(None, "")]
+gets = got = 0
+for conf, hosts in FILES:
+    for args in [[k] for k in KEYS] + [["git_protocol", "-h", "github.com"], ["git_protocol", "x"], []]:
+        r = []
+        for p in (ours, gh):
+            c = tempfile.mkdtemp(dir=d)
+            for name, text in (("config.yml", conf), ("hosts.yml", hosts)):
+                if text is not None: open(c + "/" + name, "w").write(text)
+            q = subprocess.run([p, "config", "get"] + args, env={"HOME": d, "GH_CONFIG_DIR": c, "BLOOD_GH_ORIGINAL": d + "/mark", "DO_NOT_TRACK": "true", "PATH": "/usr/bin", "DBUS_SESSION_BUS_ADDRESS": "unix:path=/none"}, capture_output=True, text=True, stdin=subprocess.DEVNULL)
+            r.append((q.returncode, q.stdout, q.stderr.replace(c, "DIR"), sorted((f, open(c + "/" + f).read()) for f in os.listdir(c))))
+        mine = r[0][0] != 77; gets += 1; got += mine
+        if mine and r[0] != r[1] or not mine and (conf, args) in (("version: 1\n", ["git_protocol"]), ("version: 1\n" + MORE[1], ["git_protocol"])) and hosts and "[" not in hosts and "ada" in hosts and hosts not in HOSTS: bad += 1; print("WRONG config get", repr((conf, hosts, args)), "\n   ours", r[0], "\n   gh  ", r[1])
+print("config get: %d calls, %d answered here" % (gets, got))
 print("%d spellings, %d read here, %d wrong" % (len(CASES), here, bad)); shutil.rmtree(d, ignore_errors=True); sys.stdout.flush(); os._exit(bad > 0)

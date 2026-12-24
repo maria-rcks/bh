@@ -43,6 +43,28 @@ fn version_text() -> str needs { Outside, Exec, Ground } fails { Original } {
     fail Original {}
 }
 
+/// What `gh config get` says for a setting that isn't in the file. Those that gh leaves empty print nothing.
+const DEFAULTS: [(str, str); 2] = [("git_protocol", "https"), ("prompt", "enabled")]
+
+/// `gh config get KEY`: the setting for every host. It asks nobody, needs no login and says nothing of one.
+fn setting(key: str) -> str needs { Outside, Exec, Ground } fails { Original } {
+    plain_call()?
+    let d: [u8] = key
+    for c in d { if !(c >= 'a' && c <= 'z' || c == '_') { fail Original {} } }
+    let dir = config_folder()?
+    let single = no_gh()
+    if !single { let _ = compared_version()? }
+    let general: Vec<Setting> = if single && !there("$dir/config.yml")? { [] } else { read_yaml("$dir/config.yml")? }
+    if yaml_get(general, "version") != "1" && !single { fail Original {} }
+    let telemetry = yaml_get(general, "telemetry")
+    if telemetry != "" && telemetry != "enabled" && telemetry != "disabled" { fail Original {} }
+    // gh reads this one, too, before it does anything.
+    if there("$dir/hosts.yml")? { for h in read_yaml("$dir/hosts.yml")? { if h.path.ends_with("\nrefreshable_oauth_token") { fail Original {} } } }
+    for l in general { if l.path == key { return if l.value != "" { l.value.clone() } else { fail Original {} } } }
+    for p in DEFAULTS { if p.0 == key { return p.1.clone() } }
+    fail Original {}
+}
+
 /// Where notes are kept from one call to the next.
 fn cache_folder() -> Option<str> needs { std.sys.Env } {
     let base = env_text("XDG_CACHE_HOME")

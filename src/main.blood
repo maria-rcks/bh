@@ -119,6 +119,11 @@ fn run(words: [str]) -> Done needs { Wire, Outside, Exec, Ground } fails { Origi
         out.push_str("${tls.version()}\n")
         return Done { out }
     }
+    if words.len() == 3 && words[0] == "config" && words[1] == "get" {
+        let out = std.bytes.Bytes.new()
+        out.push_str("${setting(words[2])?}\n")
+        return Done { out, deaf: true }
+    }
     let mine = words[0] == "api" || (listed(["run", "release"], words[0]) && listed(["list", "ls", "view"], words[1])) || (words[0] == "search" && listed(["issues", "prs"], words[1])) || (words[0] == "pr" && listed(["view", "list", "ls", "diff", "checks"], words[1])) || (words[0] == "issue" && listed(["view", "list", "ls"], words[1]))
     if !mine && !shown_alone(words) { fail Original {} }
     let s = read_setup()?
