@@ -118,9 +118,10 @@ fn plain_labels(a: Args) -> Vec<str> fails { Original } {
 
 /// gh also asks for the projects of an issue whose comments it prints, and passes over them. For a pull request
 /// that question fails, and gh with it, unless the login may not see projects at all.
+/// GitHub only says so when a project itself is asked for, so the question has to name one.
 fn no_projects(s: Setup, mut l: Line, repo: Repo, number: i64) needs { Wire, Exec } fails { Original, Broken } {
     next_line(s, mut l)?
-    let query = "query IssueProjectItems($$name:String!$$number:Int!$$owner:String!){repository(owner:$$owner,name:$$name){issue(number:$$number){projectItems(first:1){totalCount}}}}"
+    let query = "query IssueProjectItems($$name:String!$$number:Int!$$owner:String!){repository(owner:$$owner,name:$$name){issue(number:$$number){projectItems(first:1){totalCount nodes{id project{id title}}}}}}"
     let who = [pair("name", .Str(repo.name.clone())), pair("number", .Int(number)), pair("owner", .Str(repo.owner.clone()))]
     try { let _ = graphql_plain(s, mut l, query, who.to_vec())? } catch {
         Original { said } => {
