@@ -22,7 +22,7 @@ Rules: one change at a time, old and new measured in turn by `bench/run.sh --mor
 
 - A call that is handed over starts the original without Blood's arena, which reserved 16 GB of addresses first: 0.42 to 0.39 ms, 0.23 of them starting any program.
 
-- `gh config get` is answered here: 80 ms before, since it was handed over, and 1.9 after, on a slower machine (Xeon Gold 6312U). It reads the same two files as every other call and asks nobody. This is the call that the row "handed over to gh" has always measured, so that row no longer shows what handing over costs. That is still there: 0.52 ms on that machine, measured with an original that ends at once.
+- `gh config get` is answered here: 80 ms before, since it was handed over, and 1.9 after, on a slower machine (Xeon Gold 6312U). It reads the same two files as every other call and asks nobody. It has a row of its own now, and "handed over to gh", which it stood for until then, measures `gh config list`: 0.52 ms more than an original that ends at once.
 - The receive window is open from the start instead of growing with what was read. With ordinary packets of 1,500 bytes and 25 ms: 1,000 pull requests (640 KB compressed) 277 to 252 ms, 4,000 of them 411 to 372. Replies of 100 KB and less gain nothing there. In the rows below they do gain a round trip, because packets on one machine are 64 KB large.
 
 ## Tried and undone

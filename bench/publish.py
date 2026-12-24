@@ -30,13 +30,13 @@ def table(d):
 def verdict(best, what="ms", name=""):
     rest = {k: x for k, x in best.items() if k != "bh" and x.get(what)}; k = min(rest, key=lambda k: rest[k][what]); q = rest[k][what] / best["bh"][what]
     # Two runs of the same build differ by this much.
-    # Handed over, this call could only cost more than gh alone, so it's never called level.
+    # A call that is handed over can only cost more than gh alone, so that is never called level.
     if name.startswith("handed"): return "won" if q > 1.1 else "lost", k, q
     return ("level" if .91 < q < 1.1 else "won" if q > 1 else "lost"), k, q
 
 
 # The tests in the picture, with everyday words. One that is lost belongs in it.
-PICTURE = [("View a pull request", "pr view, title, state and text"), ("Read one repository", "api, one repository"), ("Filter 1,000 pull requests", "api, 1000 pull requests, --jq"), ("Read a diff", "pr diff, 300 KB"), ("Read a setting", "handed over to gh")]
+PICTURE = [("View a pull request", "pr view, title, state and text"), ("Read one repository", "api, one repository"), ("Filter 1,000 pull requests", "api, 1000 pull requests, --jq"), ("Read a diff", "pr diff, 300 KB"), ("Read a setting", "read a setting")]
 
 
 def count(rows, what):

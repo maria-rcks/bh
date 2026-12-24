@@ -39,8 +39,10 @@ ROWS = [  # name, arguments, the same with curl and jq
 far = {"api, one repository, --jq", "pr view, title and state", "pr view, %d comments" % n(250, 130), "pr checks", "pr diff, %d KB" % n(300, 500), "api, %d pull requests, --jq" % many, "api --paginate, %d pages" % n(10, 7)}
 ours = [("bh", BH)] + [tuple(m.split("=", 1)) for m in a.more]
 
-# A command that asks nobody. bh once left it to gh, which gave the row its name, and now answers it itself.
-HANDED = lambda ours: ([(k, [x, "config", "get", "git_protocol"], dict(env, BLOOD_GH_ORIGINAL=GH)) for k, x in ours] + [("gh", [GH, "config", "get", "git_protocol"], env)], a.seconds)
+# Two commands that ask nobody: one that bh answers, and one that it leaves to gh.
+LOCAL = lambda ours, *c: ([(k, [x, "config", *c], dict(env, BLOOD_GH_ORIGINAL=GH)) for k, x in ours] + [("gh", [GH, "config", *c], env)], a.seconds)
+SETTING = lambda ours: LOCAL(ours, "get", "git_protocol")
+HANDED = lambda ours: LOCAL(ours, "list")
 
 
 def once(argv, e):
@@ -90,7 +92,7 @@ if a.rivals:
     import rivals
     rivals.measure(sys.modules[__name__]); finish(); sys.exit()
 for name, args, curl in ROWS: row(name, [(k, [x] + args, mine) for k, x in ours] + [("gh", [GH] + args, env)] + ([("curl", ["/bin/bash", "-o", "pipefail", "-c", curl], env)] if curl else []), a.seconds)
-row("handed over to gh", *HANDED(ours))
+row("read a setting", *SETTING(ours)); row("handed over to gh", *HANDED(ours))
 delay = n(25, 60)
 if "far" in a.only or not a.only:
     subprocess.run(["tc", "qdisc", "add", "dev", "lo", "root", "netem", "delay", "%dms" % (delay / 2), "limit", "100000"], check=True); keep, a.only = a.only, ""
