@@ -55,6 +55,7 @@ fn setting(key: str) -> str needs { Outside, Exec, Ground } fails { Original } {
     let single = no_gh()
     if !single { let _ = compared_version()? }
     let general: Vec<Setting> = if single && !there("$dir/config.yml")? { [] } else { read_yaml("$dir/config.yml")? }
+    hosts_elsewhere(general)?
     if yaml_get(general, "version") != "1" && !single { fail Original {} }
     let telemetry = yaml_get(general, "telemetry")
     if telemetry != "" && telemetry != "enabled" && telemetry != "disabled" { fail Original {} }
