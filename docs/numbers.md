@@ -3,11 +3,11 @@
 Measured with `bench/run.sh --rivals` and `bench/run.sh --rivals --second`, which fetch and build the other clients first (`bench/rivals.sh` says what that needs); `bench/publish.py` writes them here and draws the README's picture. bench/results has the files, also those of the comparison between versions of bh.
 
 <!-- numbers -->
-Fastest in 39 of 44 tests, tied in 5, behind in 0. Least memory in 44 of 44 tests, tied in 0, behind in 0.
+Fastest in 37 of 46 tests, tied in 7, behind in 2. Least memory in 44 of 46 tests, tied in 0, behind in 2.
 
-Behind in time: nowhere.
+Behind in time: handed over to gh, 1.1x behind gh; handed over to gh (second set), 1% behind gh.
 
-Behind in memory: nowhere.
+Behind in memory: handed over to gh, 1% behind gh; handed over to gh (second set), 1% behind gh.
 
 ## What a call asks GitHub for
 
@@ -25,6 +25,7 @@ Behind in memory: nowhere.
 | pr diff, 300 KB | 1 REST | 1 REST + 1 GraphQL | 1 REST |  | 1 REST |  |  |  | 1 REST |  |  |
 | issue view, with 30 comments | 1 GraphQL | 1 GraphQL |  |  | 2 REST | 2 REST |  |  |  |  |  |
 | pr checks | 1 GraphQL | 2 GraphQL |  |  | 3 REST |  |  |  |  |  |  |
+| read a setting |  |  |  |  |  |  |  |  |  |  |  |
 | handed over to gh |  |  |  |  |  |  |  |  |  |  |  |
 
 ## Size on disk
@@ -50,151 +51,153 @@ Behind in memory: nowhere.
 
 | | program | ms | processor, ms | memory, MB |
 |---|---|---|---|---|
-| api, one repository | bh | 3.1 | 1.7 | 4.3 |
-|  | curl | 24.5 | 23.9 | 13.8 |
-|  | gh-rs | 32.6 | 31.2 | 11.1 |
-|  | hub | 34.5 | 40.3 | 13.1 |
-|  | restish | 37.0 | 52.9 | 34.0 |
-|  | xh | 37.1 | 36.1 | 9.8 |
-|  | gh | 50.0 | 75.9 | 44.3 |
-| api, one repository, --jq | bh | 3.3 | 1.8 | 4.6 |
-|  | curl and jaq | 24.8 | 25.9 | 13.9 |
-|  | curl | 27.9 | 29.2 | 13.9 |
-|  | hub and jaq | 34.0 | 41.2 | 13.2 |
-|  | xh and jaq | 36.6 | 37.8 | 11.1 |
-|  | gh-rs | 37.8 | 36.6 | 11.6 |
-|  | restish and jaq | 40.1 | 60.4 | 34.2 |
-|  | gh | 48.5 | 67.3 | 44.9 |
-| api, 100 pull requests | bh | 5.8 | 4.3 | 4.7 |
-|  | curl | 32.1 | 30.8 | 13.8 |
-|  | hub | 39.6 | 46.9 | 13.1 |
-|  | xh | 44.6 | 43.2 | 11.1 |
-|  | gh-rs | 58.3 | 55.4 | 18.4 |
-|  | gh | 70.2 | 111 | 44.4 |
-|  | restish | 94.5 | 131 | 52.4 |
-| api, 100 pull requests, --jq | bh | 5.6 | 4.2 | 6.3 |
-|  | curl and jaq | 31.4 | 35.6 | 17.1 |
-|  | curl | 38.2 | 41.8 | 13.9 |
-|  | xh and jaq | 42.0 | 45.0 | 17.1 |
-|  | hub and jaq | 46.6 | 59.1 | 17.0 |
-|  | gh-rs | 67.8 | 65.8 | 25.4 |
-|  | gh | 74.8 | 107 | 48.2 |
-|  | restish and jaq | 89.4 | 132 | 51.3 |
-| api, 1000 pull requests | bh | 24.6 | 22.7 | 7.2 |
-|  | curl | 30.6 | 30.2 | 14.0 |
-|  | xh | 53.5 | 54.1 | 22.0 |
-|  | hub | 60.9 | 70.4 | 12.8 |
-|  | gh | 166 | 212 | 44.5 |
-|  | gh-rs | 213 | 201 | 85.0 |
-|  | restish | 522 | 813 | 220.9 |
-| api, 1000 pull requests, --jq | bh | 24.8 | 23.1 | 19.0 |
-|  | curl and jaq | 138 | 158 | 73.1 |
-|  | hub and jaq | 149 | 185 | 73.1 |
-|  | xh and jaq | 161 | 182 | 73.0 |
-|  | curl | 170 | 189 | 52.1 |
-|  | gh-rs | 312 | 310 | 150.1 |
-|  | gh | 335 | 431 | 93.7 |
-|  | restish and jaq | 578 | 869 | 206.1 |
-| api --paginate, 10 pages, --jq | bh | 14.0 | 9.3 | 5.6 |
-|  | hub and jaq | 75.1 | 99.9 | 13.4 |
-|  | gh-rs | 156 | 148 | 53.0 |
-|  | gh | 161 | 213 | 49.7 |
-| pr view, title, state and text | gitar, its cache | 2.4 | 2.4 | 7.8 |
-|  | bh | 3.5 | 1.9 | 4.4 |
-|  | gitar | 4.7 | 3.4 | 9.4 |
-|  | gh-rs | 7.8 | 6.5 | 10.7 |
-|  | gcli | 25.9 | 25.2 | 14.0 |
-|  | cha | 26.9 | 25.7 | 13.7 |
-|  | hub | 36.5 | 43.5 | 13.2 |
-|  | gh | 56.3 | 87.2 | 45.2 |
-|  | octo and jaq | 107 | 196 | 30.3 |
-| pr list, 30 | bh | 3.8 | 2.1 | 4.4 |
-|  | gitar | 7.7 | 6.0 | 11.5 |
-|  | gh-rs | 16.9 | 15.0 | 12.9 |
-|  | gcli | 25.8 | 25.2 | 14.1 |
-|  | hub | 40.4 | 49.5 | 14.6 |
-|  | gh | 45.3 | 67.0 | 45.1 |
-|  | octo and jaq | 94.8 | 165 | 29.8 |
-|  | cha | 209 | 207 | 47.3 |
-| pr diff, 300 KB | bh | 3.9 | 2.2 | 4.7 |
-|  | curl | 28.4 | 27.5 | 13.9 |
-|  | gh-rs | 35.6 | 34.3 | 11.6 |
-|  | gh | 58.9 | 82.3 | 45.4 |
-|  | cha | 64.3 | 63.2 | 39.4 |
-| issue view, with 30 comments | bh | 3.7 | 2.4 | 4.8 |
-|  | gcli | 25.7 | 24.6 | 14.0 |
-|  | cha | 32.5 | 29.8 | 14.7 |
-|  | gh | 52.8 | 74.2 | 44.9 |
-| pr checks | bh | 3.7 | 2.3 | 4.2 |
-|  | cha | 32.9 | 29.3 | 14.1 |
-|  | gh | 54.0 | 78.2 | 45.3 |
-| --version | bh | 0.8 | 0.8 | 2.2 |
-|  | xh | 1.1 | 1.0 | 4.9 |
-|  | cha | 1.4 | 1.3 | 5.1 |
-|  | gh-rs | 1.4 | 1.4 | 5.7 |
-|  | gitar | 1.7 | 1.5 | 5.6 |
-|  | hub | 3.5 | 4.1 | 7.7 |
-|  | gcli | 5.1 | 5.0 | 10.2 |
-|  | curl | 6.3 | 6.2 | 11.8 |
-|  | restish | 22.3 | 33.5 | 29.2 |
-|  | gh | 32.0 | 51.2 | 39.9 |
-|  | octo | 58.2 | 113 | 26.0 |
-|  | github-mcp-server | 58.6 | 97.5 | 34.4 |
-| handed over to gh | bh | 0.9 | 0.8 | 2.2 |
-|  | gh | 36.9 | 60.9 | 39.8 |
-| mcp, one pull request | MCP server, running | 2.0 |  | 47.9 |
-|  | MCP server, started for it | 172 |  | 47.9 |
-| api, one repository, --jq, 25 ms away | bh | 78.5 | 2.9 | 4.6 |
-|  | curl | 88.8 | 35.5 | 13.9 |
-|  | curl and jaq | 90.3 | 35.9 | 13.9 |
-|  | hub and jaq | 118 | 62.3 | 13.2 |
-|  | xh and jaq | 118 | 44.5 | 11.1 |
-|  | gh-rs | 121 | 46.8 | 11.7 |
-|  | restish and jaq | 129 | 83.8 | 34.0 |
-|  | gh | 133 | 92.3 | 44.6 |
-| api, 100 pull requests, --jq, 25 ms away | bh | 79.4 | 4.6 | 6.3 |
-|  | curl and jaq | 110 | 44.6 | 17.1 |
-|  | curl | 114 | 48.1 | 13.9 |
-|  | hub and jaq | 134 | 58.5 | 17.1 |
-|  | xh and jaq | 147 | 56.4 | 17.1 |
-|  | gh | 156 | 119 | 48.1 |
-|  | restish and jaq | 198 | 155 | 52.5 |
-|  | gh-rs | 565 | 62.8 | 25.4 |
-| api --paginate, 10 pages, --jq, 25 ms away | bh | 306 | 9.9 | 5.6 |
-|  | hub and jaq | 363 | 102 | 13.2 |
-|  | gh | 434 | 200 | 49.2 |
-|  | gh-rs | 1442 | 138 | 52.9 |
-| pr view, title, state and text, 25 ms away | gitar, its cache | 2.1 | 2.0 | 7.9 |
-|  | bh | 76.0 | 2.3 | 4.4 |
-|  | gitar | 77.1 | 3.6 | 9.6 |
-|  | gcli | 82.5 | 21.9 | 13.9 |
-|  | gh-rs | 104 | 5.8 | 10.7 |
-|  | hub | 108 | 42.0 | 13.2 |
-|  | gh | 118 | 70.7 | 44.7 |
-|  | cha | 120 | 22.5 | 13.7 |
-|  | octo and jaq | 156 | 161 | 29.9 |
-| pr list, 30, 25 ms away | bh | 76.4 | 2.6 | 4.4 |
-|  | gitar | 81.1 | 7.0 | 11.5 |
-|  | hub | 115 | 52.1 | 14.7 |
-|  | gh | 128 | 78.2 | 44.6 |
-|  | octo and jaq | 166 | 193 | 29.9 |
-|  | gcli | 230 | 26.0 | 14.1 |
-|  | gh-rs | 256 | 14.1 | 12.7 |
-|  | cha | 771 | 230 | 47.3 |
-| pr diff, 300 KB, 25 ms away | bh | 77.9 | 3.1 | 4.7 |
-|  | curl | 110 | 32.6 | 13.8 |
-|  | gh | 183 | 104 | 45.3 |
-|  | gh-rs | 206 | 35.9 | 11.5 |
-|  | cha | 260 | 68.9 | 39.4 |
-| issue view, with 30 comments, 25 ms away | bh | 76.7 | 2.9 | 4.8 |
-|  | gcli | 108 | 23.2 | 13.9 |
-|  | gh | 124 | 76.8 | 44.7 |
-|  | cha | 225 | 29.9 | 14.7 |
-| pr checks, 25 ms away | bh | 76.5 | 2.5 | 4.2 |
-|  | gh | 149 | 70.3 | 45.0 |
-|  | cha | 323 | 29.4 | 14.1 |
-| mcp, one pull request, 25 ms away | MCP server, running | 26.7 |  | 48.0 |
-|  | MCP server, started for it | 220 |  | 48.0 |
+| api, one repository | bh | 2.9 | 1.5 | 4.9 |
+|  | curl | 22.4 | 21.6 | 13.9 |
+|  | gh-rs | 31.3 | 30.0 | 11.2 |
+|  | xh | 32.0 | 30.5 | 9.8 |
+|  | hub | 33.9 | 38.4 | 13.0 |
+|  | restish | 35.2 | 54.7 | 34.1 |
+|  | gh | 48.4 | 73.6 | 44.4 |
+| api, one repository, --jq | bh | 3.3 | 1.8 | 5.1 |
+|  | curl | 24.0 | 25.3 | 13.8 |
+|  | curl and jaq | 24.7 | 27.3 | 13.9 |
+|  | gh-rs | 31.8 | 29.7 | 11.5 |
+|  | xh and jaq | 33.3 | 35.6 | 11.1 |
+|  | hub and jaq | 36.4 | 44.9 | 13.0 |
+|  | restish and jaq | 40.7 | 62.8 | 33.9 |
+|  | gh | 51.1 | 76.8 | 44.7 |
+| api, 100 pull requests | bh | 4.0 | 2.7 | 5.3 |
+|  | curl | 23.0 | 22.4 | 13.8 |
+|  | hub | 33.3 | 37.6 | 13.0 |
+|  | xh | 36.5 | 35.7 | 11.1 |
+|  | gh-rs | 44.7 | 43.4 | 18.4 |
+|  | gh | 56.0 | 76.7 | 44.5 |
+|  | restish | 75.7 | 126 | 51.9 |
+| api, 100 pull requests, --jq | bh | 5.0 | 3.8 | 6.8 |
+|  | curl and jaq | 30.3 | 34.3 | 17.0 |
+|  | curl | 34.8 | 38.2 | 13.8 |
+|  | hub and jaq | 39.9 | 50.6 | 17.0 |
+|  | xh and jaq | 42.1 | 44.5 | 17.0 |
+|  | gh-rs | 52.5 | 51.5 | 25.3 |
+|  | gh | 62.6 | 91.2 | 48.6 |
+|  | restish and jaq | 77.6 | 130 | 52.7 |
+| api, 1000 pull requests | bh | 13.6 | 12.3 | 8.0 |
+|  | curl | 29.3 | 28.6 | 14.0 |
+|  | hub | 39.3 | 43.8 | 12.9 |
+|  | xh | 44.0 | 44.2 | 22.0 |
+|  | gh | 133 | 154 | 44.6 |
+|  | gh-rs | 156 | 155 | 85.0 |
+|  | restish | 363 | 626 | 218.5 |
+| api, 1000 pull requests, --jq | bh | 24.3 | 22.0 | 19.6 |
+|  | hub and jaq | 116 | 138 | 73.0 |
+|  | curl and jaq | 119 | 138 | 73.1 |
+|  | xh and jaq | 135 | 141 | 73.1 |
+|  | curl | 149 | 164 | 52.2 |
+|  | gh | 265 | 369 | 92.6 |
+|  | gh-rs | 281 | 280 | 150.1 |
+|  | restish and jaq | 462 | 762 | 221.6 |
+| api --paginate, 10 pages, --jq | bh | 8.6 | 6.2 | 5.9 |
+|  | hub and jaq | 54.0 | 70.3 | 13.2 |
+|  | gh | 123 | 171 | 49.7 |
+|  | gh-rs | 127 | 124 | 53.1 |
+| pr view, title, state and text | gitar, its cache | 2.1 | 2.1 | 7.8 |
+|  | bh | 2.5 | 1.3 | 5.0 |
+|  | gitar | 4.1 | 3.1 | 9.6 |
+|  | gh-rs | 6.5 | 5.3 | 10.8 |
+|  | cha | 18.5 | 17.5 | 13.7 |
+|  | gcli | 18.8 | 18.1 | 13.9 |
+|  | hub | 29.2 | 32.5 | 13.1 |
+|  | gh | 39.5 | 59.8 | 44.8 |
+|  | octo and jaq | 71.0 | 139 | 28.8 |
+| pr list, 30 | bh | 3.3 | 1.9 | 5.0 |
+|  | gitar | 8.1 | 7.0 | 11.4 |
+|  | gh-rs | 13.8 | 12.5 | 12.8 |
+|  | gcli | 23.0 | 22.2 | 14.0 |
+|  | hub | 39.5 | 45.6 | 14.3 |
+|  | gh | 49.5 | 68.8 | 44.6 |
+|  | octo and jaq | 120 | 243 | 29.5 |
+|  | cha | 186 | 184 | 47.3 |
+| pr diff, 300 KB | bh | 3.6 | 2.0 | 5.4 |
+|  | curl | 25.3 | 24.5 | 13.9 |
+|  | gh-rs | 29.9 | 28.5 | 11.6 |
+|  | gh | 54.4 | 81.0 | 44.8 |
+|  | cha | 63.4 | 62.0 | 39.5 |
+| issue view, with 30 comments | bh | 3.6 | 2.1 | 5.4 |
+|  | gcli | 23.4 | 22.3 | 14.0 |
+|  | cha | 28.7 | 25.9 | 14.7 |
+|  | gh | 53.2 | 77.6 | 44.8 |
+| pr checks | bh | 3.6 | 2.0 | 4.9 |
+|  | cha | 29.4 | 25.9 | 14.1 |
+|  | gh | 55.9 | 82.8 | 45.2 |
+| --version | bh | 0.8 | 0.8 | 2.6 |
+|  | xh | 1.4 | 1.4 | 4.9 |
+|  | cha | 1.6 | 1.5 | 5.0 |
+|  | gh-rs | 1.7 | 1.6 | 5.7 |
+|  | gitar | 1.7 | 1.6 | 5.6 |
+|  | hub | 4.2 | 4.7 | 7.6 |
+|  | gcli | 6.2 | 6.2 | 10.1 |
+|  | curl | 7.4 | 7.3 | 11.9 |
+|  | restish | 22.5 | 34.5 | 29.2 |
+|  | gh | 34.1 | 55.3 | 39.8 |
+|  | github-mcp-server | 50.1 | 93.7 | 34.5 |
+|  | octo | 62.5 | 137 | 25.0 |
+| read a setting | bh | 0.6 | 0.6 | 2.9 |
+|  | gh | 28.8 | 48.3 | 39.8 |
+| handed over to gh | gh | 30.8 | 50.7 | 39.9 |
+|  | bh | 35.4 | 57.5 | 40.0 |
+| mcp, one pull request | MCP server, running | 1.1 |  | 47.6 |
+|  | MCP server, started for it | 119 |  | 47.6 |
+| api, one repository, --jq, 25 ms away | bh | 76.2 | 2.0 | 5.1 |
+|  | curl and jaq | 85.3 | 25.2 | 13.9 |
+|  | curl | 89.6 | 30.9 | 13.8 |
+|  | gh-rs | 104 | 29.5 | 11.7 |
+|  | restish and jaq | 105 | 55.1 | 34.0 |
+|  | xh and jaq | 107 | 34.7 | 11.0 |
+|  | hub and jaq | 110 | 47.2 | 13.0 |
+|  | gh | 124 | 76.2 | 43.9 |
+| api, 100 pull requests, --jq, 25 ms away | bh | 77.8 | 3.7 | 6.8 |
+|  | curl and jaq | 111 | 38.1 | 17.1 |
+|  | curl | 111 | 35.3 | 13.8 |
+|  | hub and jaq | 125 | 47.9 | 17.1 |
+|  | gh | 129 | 87.5 | 48.7 |
+|  | xh and jaq | 132 | 41.5 | 17.1 |
+|  | restish and jaq | 163 | 120 | 52.6 |
+|  | gh-rs | 559 | 54.0 | 25.3 |
+| api --paginate, 10 pages, --jq, 25 ms away | bh | 308 | 9.9 | 5.9 |
+|  | hub and jaq | 373 | 113 | 13.2 |
+|  | gh | 413 | 168 | 49.0 |
+|  | gh-rs | 1446 | 141 | 53.0 |
+| pr view, title, state and text, 25 ms away | gitar, its cache | 3.7 | 3.6 | 7.9 |
+|  | bh | 78.8 | 3.7 | 5.0 |
+|  | gitar | 81.3 | 6.2 | 9.5 |
+|  | gcli | 90.7 | 35.3 | 13.9 |
+|  | gh-rs | 117 | 13.9 | 10.9 |
+|  | hub | 135 | 83.3 | 13.1 |
+|  | cha | 142 | 40.8 | 13.7 |
+|  | gh | 149 | 113 | 45.2 |
+|  | octo and jaq | 228 | 282 | 29.5 |
+| pr list, 30, 25 ms away | bh | 81.3 | 4.6 | 5.0 |
+|  | gitar | 86.9 | 11.0 | 11.4 |
+|  | hub | 131 | 71.5 | 14.5 |
+|  | gh | 155 | 116 | 45.6 |
+|  | octo and jaq | 240 | 328 | 30.1 |
+|  | gcli | 242 | 39.4 | 14.1 |
+|  | gh-rs | 245 | 22.7 | 12.9 |
+|  | cha | 836 | 320 | 47.2 |
+| pr diff, 300 KB, 25 ms away | bh | 79.3 | 4.1 | 5.4 |
+|  | curl | 117 | 32.8 | 13.9 |
+|  | gh | 198 | 116 | 45.3 |
+|  | gh-rs | 211 | 40.5 | 11.5 |
+|  | cha | 271 | 87.3 | 39.5 |
+| issue view, with 30 comments, 25 ms away | bh | 76.6 | 2.6 | 5.4 |
+|  | gcli | 108 | 22.9 | 13.9 |
+|  | gh | 123 | 72.5 | 44.8 |
+|  | cha | 229 | 33.2 | 14.8 |
+| pr checks, 25 ms away | bh | 79.1 | 3.3 | 4.9 |
+|  | gh | 166 | 98.8 | 45.7 |
+|  | cha | 338 | 41.3 | 14.1 |
+| mcp, one pull request, 25 ms away | MCP server, running | 28.4 |  | 48.7 |
+|  | MCP server, started for it | 259 |  | 48.7 |
 
 ## Other sizes, two processors
 
@@ -202,151 +205,153 @@ The same with other contents and sizes, which weren't looked at while making bh 
 
 | | program | ms | processor, ms | memory, MB |
 |---|---|---|---|---|
-| api, one repository | bh | 3.5 | 1.9 | 4.3 |
-|  | curl | 26.7 | 25.9 | 13.8 |
-|  | hub | 39.0 | 41.4 | 13.3 |
-|  | gh-rs | 40.9 | 39.2 | 11.1 |
-|  | xh | 42.0 | 40.3 | 9.8 |
-|  | restish | 45.3 | 50.2 | 34.1 |
-|  | gh | 50.8 | 55.4 | 44.9 |
-| api, one repository, --jq | bh | 3.3 | 1.9 | 4.6 |
-|  | curl | 26.3 | 28.0 | 13.9 |
-|  | curl and jaq | 29.1 | 30.0 | 13.9 |
-|  | gh-rs | 39.1 | 36.9 | 11.6 |
-|  | xh and jaq | 40.6 | 41.6 | 11.0 |
-|  | hub and jaq | 40.6 | 44.1 | 13.3 |
-|  | restish and jaq | 46.3 | 54.0 | 34.2 |
-|  | gh | 52.5 | 58.8 | 44.9 |
-| api, 37 pull requests | bh | 3.6 | 2.3 | 4.8 |
-|  | curl | 28.6 | 27.7 | 13.8 |
-|  | hub | 33.7 | 35.8 | 13.5 |
-|  | xh | 35.6 | 34.5 | 10.4 |
-|  | gh-rs | 37.4 | 36.2 | 13.7 |
-|  | gh | 53.9 | 58.9 | 45.0 |
-|  | restish | 58.7 | 68.8 | 40.5 |
-| api, 37 pull requests, --jq | bh | 5.2 | 3.0 | 5.2 |
-|  | curl and jaq | 34.5 | 37.4 | 13.9 |
-|  | curl | 36.2 | 39.0 | 13.9 |
-|  | hub and jaq | 42.6 | 46.3 | 13.2 |
-|  | xh and jaq | 43.7 | 44.6 | 13.1 |
-|  | gh-rs | 49.5 | 47.6 | 16.7 |
-|  | restish and jaq | 67.1 | 81.6 | 40.4 |
-|  | gh | 69.3 | 78.0 | 46.6 |
-| api, 700 pull requests | bh | 15.5 | 13.9 | 6.4 |
-|  | curl | 33.0 | 31.9 | 14.0 |
-|  | hub | 48.3 | 50.6 | 13.1 |
-|  | xh | 52.7 | 52.5 | 18.5 |
-|  | gh | 138 | 145 | 44.9 |
-|  | gh-rs | 172 | 157 | 65.1 |
-|  | restish | 372 | 472 | 198.5 |
-| api, 700 pull requests, --jq | bh | 17.7 | 16.5 | 15.1 |
-|  | curl and jaq | 95.9 | 111 | 55.0 |
-|  | xh and jaq | 126 | 131 | 55.1 |
-|  | hub and jaq | 126 | 143 | 55.0 |
-|  | curl | 134 | 148 | 37.5 |
-|  | gh | 243 | 279 | 78.1 |
-|  | gh-rs | 248 | 242 | 108.5 |
-|  | restish and jaq | 454 | 574 | 195.5 |
-| api --paginate, 7 pages, --jq | bh | 11.7 | 6.3 | 4.9 |
-|  | hub and jaq | 68.6 | 76.5 | 13.2 |
-|  | gh-rs | 78.2 | 71.2 | 22.9 |
-|  | gh | 97.1 | 106 | 47.3 |
-| pr view, title, state and text | gitar, its cache | 2.7 | 2.3 | 7.8 |
-|  | bh | 3.4 | 1.9 | 4.4 |
-|  | gitar | 5.1 | 3.3 | 9.5 |
-|  | gh-rs | 8.6 | 7.0 | 10.6 |
-|  | cha | 24.5 | 23.0 | 13.7 |
-|  | gcli | 26.1 | 25.4 | 13.9 |
-|  | hub | 37.3 | 38.7 | 13.3 |
-|  | gh | 49.3 | 54.2 | 45.1 |
-|  | octo and jaq | 99.3 | 133 | 32.0 |
-| pr list, 12 | bh | 4.4 | 2.5 | 4.4 |
-|  | gitar | 10.1 | 8.2 | 11.5 |
-|  | gh-rs | 14.8 | 12.1 | 11.7 |
-|  | gcli | 30.2 | 29.6 | 14.1 |
-|  | hub | 41.2 | 44.1 | 13.7 |
-|  | gh | 55.3 | 63.7 | 45.2 |
-|  | octo and jaq | 111 | 154 | 31.9 |
-|  | cha | 229 | 227 | 47.2 |
-| pr diff, 500 KB | bh | 5.9 | 2.9 | 4.9 |
-|  | curl | 32.7 | 31.1 | 13.8 |
-|  | gh-rs | 37.9 | 35.5 | 12.0 |
-|  | gh | 61.0 | 66.0 | 46.1 |
-|  | cha | 105 | 102 | 57.0 |
-| issue view, with 12 comments | bh | 4.2 | 2.4 | 4.6 |
-|  | gcli | 29.0 | 27.4 | 13.9 |
-|  | cha | 34.9 | 29.8 | 13.8 |
-|  | gh | 57.5 | 64.4 | 45.3 |
-| pr checks | bh | 3.2 | 1.9 | 4.2 |
-|  | cha | 29.7 | 26.3 | 13.9 |
-|  | gh | 49.3 | 55.6 | 46.0 |
-| --version | bh | 0.8 | 0.7 | 2.2 |
-|  | xh | 1.1 | 1.0 | 4.9 |
-|  | cha | 1.3 | 1.2 | 5.0 |
-|  | gh-rs | 1.4 | 1.3 | 5.7 |
-|  | gitar | 1.5 | 1.4 | 5.6 |
-|  | hub | 4.0 | 4.5 | 7.6 |
-|  | gcli | 4.7 | 4.7 | 10.1 |
-|  | curl | 5.3 | 5.2 | 11.8 |
-|  | restish | 22.4 | 25.5 | 29.8 |
-|  | gh | 32.6 | 38.2 | 40.4 |
-|  | github-mcp-server | 55.4 | 66.0 | 35.2 |
-|  | octo | 68.0 | 93.5 | 28.3 |
-| handed over to gh | bh | 0.8 | 0.7 | 2.2 |
-|  | gh | 35.0 | 40.7 | 40.0 |
-| mcp, one pull request | MCP server, running | 1.0 |  | 47.0 |
-|  | MCP server, started for it | 137 |  | 47.0 |
-| api, one repository, --jq, 60 ms away | bh | 185 | 2.5 | 4.6 |
-|  | curl and jaq | 195 | 33.4 | 13.8 |
-|  | curl | 195 | 32.0 | 13.8 |
-|  | hub and jaq | 220 | 56.1 | 13.3 |
-|  | gh-rs | 221 | 38.5 | 11.7 |
-|  | xh and jaq | 223 | 44.4 | 11.0 |
-|  | restish and jaq | 224 | 49.8 | 34.2 |
-|  | gh | 238 | 65.3 | 44.8 |
-| api, 37 pull requests, --jq, 60 ms away | bh | 187 | 3.8 | 5.2 |
-|  | curl and jaq | 207 | 48.5 | 13.9 |
-|  | curl | 213 | 60.5 | 13.8 |
-|  | xh and jaq | 234 | 55.0 | 13.1 |
-|  | hub and jaq | 237 | 67.1 | 13.3 |
-|  | restish and jaq | 260 | 98.3 | 40.7 |
-|  | gh | 266 | 98.6 | 46.4 |
-|  | gh-rs | 657 | 53.6 | 16.6 |
-| api --paginate, 7 pages, --jq, 60 ms away | bh | 554 | 6.3 | 4.9 |
-|  | hub and jaq | 623 | 91.1 | 13.4 |
-|  | gh | 652 | 123 | 47.1 |
-|  | gh-rs | 1110 | 79.2 | 23.2 |
-| pr view, title, state and text, 60 ms away | gitar, its cache | 2.6 | 2.6 | 7.8 |
-|  | bh | 187 | 3.5 | 4.4 |
-|  | gitar | 188 | 4.3 | 9.5 |
-|  | gcli | 196 | 31.2 | 14.0 |
-|  | hub | 232 | 61.6 | 13.2 |
-|  | gh | 246 | 72.5 | 44.9 |
-|  | gh-rs | 258 | 13.8 | 10.7 |
-|  | cha | 275 | 32.0 | 13.7 |
-|  | octo and jaq | 307 | 177 | 31.7 |
-| pr list, 12, 60 ms away | bh | 188 | 3.4 | 4.4 |
-|  | gitar | 197 | 12.1 | 11.4 |
-|  | hub | 270 | 119 | 13.5 |
-|  | gh | 285 | 115 | 45.4 |
-|  | octo and jaq | 356 | 238 | 33.2 |
-|  | gh-rs | 384 | 18.2 | 11.4 |
-|  | gcli | 570 | 44.7 | 14.1 |
-|  | cha | 1699 | 299 | 47.2 |
-| pr diff, 500 KB, 60 ms away | bh | 189 | 3.7 | 4.9 |
-|  | curl | 288 | 81.8 | 13.8 |
-|  | gh | 401 | 132 | 45.9 |
-|  | gh-rs | 723 | 49.0 | 12.1 |
-|  | cha | 830 | 158 | 57.1 |
-| issue view, with 12 comments, 60 ms away | bh | 193 | 5.4 | 4.6 |
-|  | gcli | 264 | 36.8 | 13.9 |
-|  | gh | 318 | 177 | 44.8 |
-|  | cha | 551 | 61.8 | 13.7 |
-| pr checks, 60 ms away | bh | 187 | 3.6 | 4.2 |
-|  | gh | 353 | 137 | 46.1 |
-|  | cha | 794 | 50.7 | 13.8 |
-| mcp, one pull request, 60 ms away | MCP server, running | 64.3 |  | 47.7 |
-|  | MCP server, started for it | 418 |  | 47.7 |
+| api, one repository | bh | 5.4 | 2.7 | 4.9 |
+|  | curl | 33.5 | 31.9 | 13.8 |
+|  | gh-rs | 41.7 | 39.5 | 11.1 |
+|  | xh | 43.0 | 41.4 | 9.8 |
+|  | hub | 47.2 | 50.6 | 13.4 |
+|  | restish | 58.9 | 69.3 | 34.7 |
+|  | gh | 82.9 | 97.6 | 46.0 |
+| api, one repository, --jq | bh | 4.7 | 2.4 | 5.1 |
+|  | curl | 38.0 | 39.8 | 13.8 |
+|  | curl and jaq | 38.6 | 42.2 | 13.9 |
+|  | xh and jaq | 42.4 | 45.7 | 11.0 |
+|  | gh-rs | 43.5 | 41.0 | 11.5 |
+|  | hub and jaq | 46.4 | 51.0 | 13.4 |
+|  | restish and jaq | 60.3 | 76.3 | 34.7 |
+|  | gh | 87.1 | 101 | 45.4 |
+| api, 37 pull requests | bh | 7.5 | 4.2 | 5.4 |
+|  | curl | 40.8 | 38.7 | 13.9 |
+|  | xh | 46.8 | 42.2 | 10.4 |
+|  | hub | 49.6 | 51.3 | 13.3 |
+|  | gh-rs | 52.6 | 50.2 | 13.7 |
+|  | restish | 101 | 127 | 41.2 |
+|  | gh | 111 | 128 | 46.0 |
+| api, 37 pull requests, --jq | bh | 8.0 | 4.5 | 5.6 |
+|  | curl and jaq | 38.9 | 44.5 | 13.8 |
+|  | curl | 43.6 | 45.9 | 13.8 |
+|  | xh and jaq | 51.7 | 52.9 | 13.0 |
+|  | hub and jaq | 55.1 | 62.9 | 13.3 |
+|  | gh-rs | 64.7 | 62.5 | 16.6 |
+|  | gh | 92.9 | 109 | 47.1 |
+|  | restish and jaq | 102 | 132 | 41.0 |
+| api, 700 pull requests | bh | 21.5 | 17.8 | 7.0 |
+|  | curl | 54.9 | 53.6 | 13.8 |
+|  | hub | 67.9 | 70.9 | 13.5 |
+|  | xh | 69.6 | 69.8 | 18.5 |
+|  | gh | 192 | 209 | 45.9 |
+|  | gh-rs | 308 | 303 | 65.1 |
+|  | restish | 693 | 937 | 188.9 |
+| api, 700 pull requests, --jq | bh | 18.6 | 16.8 | 15.6 |
+|  | curl and jaq | 128 | 147 | 55.1 |
+|  | xh and jaq | 133 | 142 | 55.0 |
+|  | hub and jaq | 141 | 158 | 55.1 |
+|  | curl | 153 | 167 | 37.5 |
+|  | gh | 235 | 285 | 78.5 |
+|  | gh-rs | 415 | 413 | 108.6 |
+|  | restish and jaq | 617 | 799 | 187.7 |
+| api --paginate, 7 pages, --jq | bh | 7.0 | 3.5 | 5.3 |
+|  | hub and jaq | 42.8 | 47.9 | 13.5 |
+|  | gh-rs | 69.1 | 65.6 | 23.1 |
+|  | gh | 85.6 | 96.8 | 47.1 |
+| pr view, title, state and text | gitar, its cache | 2.4 | 2.3 | 7.8 |
+|  | bh | 2.5 | 1.3 | 5.0 |
+|  | gitar | 5.5 | 4.0 | 9.6 |
+|  | gh-rs | 6.9 | 5.5 | 10.6 |
+|  | cha | 19.3 | 18.2 | 13.7 |
+|  | gcli | 20.0 | 19.1 | 13.9 |
+|  | hub | 29.2 | 29.9 | 13.3 |
+|  | gh | 51.1 | 58.1 | 45.7 |
+|  | octo and jaq | 86.7 | 123 | 32.8 |
+| pr list, 12 | bh | 2.1 | 1.2 | 5.0 |
+|  | gitar | 5.9 | 4.7 | 11.5 |
+|  | gh-rs | 7.0 | 5.8 | 11.6 |
+|  | gcli | 18.4 | 18.1 | 14.1 |
+|  | hub | 23.7 | 24.4 | 13.4 |
+|  | gh | 37.2 | 42.4 | 45.4 |
+|  | octo and jaq | 68.0 | 91.1 | 32.0 |
+|  | cha | 172 | 171 | 47.2 |
+| pr diff, 500 KB | bh | 2.2 | 1.3 | 5.6 |
+|  | curl | 17.3 | 16.9 | 13.9 |
+|  | gh-rs | 23.6 | 22.6 | 12.0 |
+|  | gh | 36.7 | 40.0 | 46.3 |
+|  | cha | 71.7 | 70.9 | 57.0 |
+| issue view, with 12 comments | bh | 1.5 | 1.0 | 5.1 |
+|  | gcli | 14.5 | 14.2 | 13.9 |
+|  | cha | 16.8 | 15.7 | 13.8 |
+|  | gh | 32.1 | 35.5 | 45.4 |
+| pr checks | bh | 1.5 | 0.9 | 4.9 |
+|  | cha | 18.3 | 17.0 | 13.9 |
+|  | gh | 32.5 | 36.5 | 45.9 |
+| --version | bh | 0.6 | 0.5 | 2.6 |
+|  | xh | 0.9 | 0.9 | 4.9 |
+|  | cha | 0.9 | 0.9 | 5.0 |
+|  | gh-rs | 1.1 | 1.1 | 5.7 |
+|  | gitar | 1.3 | 1.2 | 5.6 |
+|  | hub | 2.9 | 3.1 | 7.6 |
+|  | gcli | 4.3 | 4.2 | 10.1 |
+|  | curl | 5.2 | 5.2 | 11.8 |
+|  | restish | 17.4 | 20.2 | 30.1 |
+|  | gh | 28.2 | 32.7 | 40.2 |
+|  | github-mcp-server | 46.7 | 55.4 | 35.8 |
+|  | octo | 51.3 | 71.0 | 28.3 |
+| read a setting | bh | 0.4 | 0.4 | 2.9 |
+|  | gh | 24.9 | 28.9 | 40.2 |
+| handed over to gh | bh | 25.1 | 28.8 | 40.2 |
+|  | gh | 25.5 | 29.5 | 40.3 |
+| mcp, one pull request | MCP server, running | 0.5 |  | 47.5 |
+|  | MCP server, started for it | 109 |  | 47.5 |
+| api, one repository, --jq, 60 ms away | bh | 184 | 2.2 | 5.1 |
+|  | curl | 192 | 23.3 | 13.9 |
+|  | curl and jaq | 192 | 23.6 | 13.8 |
+|  | hub and jaq | 210 | 33.3 | 13.2 |
+|  | gh-rs | 210 | 28.1 | 11.6 |
+|  | restish and jaq | 211 | 36.8 | 34.2 |
+|  | xh and jaq | 212 | 32.2 | 11.0 |
+|  | gh | 226 | 50.7 | 45.3 |
+| api, 37 pull requests, --jq, 60 ms away | bh | 184 | 2.5 | 5.6 |
+|  | curl and jaq | 194 | 26.7 | 13.9 |
+|  | curl | 195 | 27.3 | 13.8 |
+|  | hub and jaq | 213 | 39.2 | 13.3 |
+|  | xh and jaq | 215 | 36.5 | 13.0 |
+|  | gh | 232 | 58.0 | 46.6 |
+|  | restish and jaq | 233 | 66.1 | 40.6 |
+|  | gh-rs | 640 | 38.5 | 16.5 |
+| api --paginate, 7 pages, --jq, 60 ms away | bh | 550 | 4.2 | 5.3 |
+|  | hub and jaq | 584 | 50.0 | 13.3 |
+|  | gh | 623 | 86.1 | 47.4 |
+|  | gh-rs | 1087 | 61.0 | 23.2 |
+| pr view, title, state and text, 60 ms away | gitar, its cache | 2.8 | 2.7 | 7.8 |
+|  | bh | 184 | 2.3 | 5.0 |
+|  | gitar | 187 | 5.2 | 9.6 |
+|  | gcli | 194 | 22.4 | 13.9 |
+|  | hub | 213 | 34.9 | 13.4 |
+|  | gh | 237 | 63.8 | 45.9 |
+|  | gh-rs | 253 | 9.1 | 10.7 |
+|  | cha | 265 | 22.2 | 13.7 |
+|  | octo and jaq | 277 | 139 | 33.0 |
+| pr list, 12, 60 ms away | bh | 184 | 1.8 | 5.0 |
+|  | gitar | 188 | 6.1 | 11.4 |
+|  | hub | 210 | 31.2 | 13.7 |
+|  | gh | 221 | 45.5 | 45.6 |
+|  | octo and jaq | 258 | 105 | 30.8 |
+|  | gh-rs | 369 | 6.5 | 11.4 |
+|  | gcli | 554 | 22.3 | 14.1 |
+|  | cha | 1594 | 179 | 47.2 |
+| pr diff, 500 KB, 60 ms away | bh | 183 | 2.0 | 5.6 |
+|  | curl | 251 | 20.4 | 13.8 |
+|  | gh | 341 | 46.4 | 46.0 |
+|  | gh-rs | 687 | 25.8 | 12.1 |
+|  | cha | 739 | 81.5 | 56.9 |
+| issue view, with 12 comments, 60 ms away | bh | 184 | 1.9 | 5.1 |
+|  | gh | 223 | 47.4 | 44.9 |
+|  | gcli | 252 | 20.1 | 14.0 |
+|  | cha | 506 | 22.6 | 13.8 |
+| pr checks, 60 ms away | bh | 185 | 2.9 | 4.9 |
+|  | gh | 297 | 63.2 | 45.4 |
+|  | cha | 757 | 29.7 | 14.0 |
+| mcp, one pull request, 60 ms away | MCP server, running | 62.5 |  | 46.4 |
+|  | MCP server, started for it | 286 |  | 46.4 |
 <!-- /numbers -->
 
 ## How it was measured

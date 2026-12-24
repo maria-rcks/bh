@@ -4,7 +4,7 @@ The reading half of the [GitHub CLI](https://github.com/cli/cli), written in [Bl
 
 ## How much faster
 
-Fastest in 39 of 44 tests, tied in 5, behind in 0. Calls that bh passes on to gh take about half a millisecond more than gh alone. GitHub itself adds 300 to 450 ms to each request, whoever asks.
+Fastest in 37 of 46 tests, tied in 7, behind in 2. The two behind are one call that bh only passes on to gh, measured in both sets: bh has to start first, which takes about half a millisecond. GitHub itself adds 300 to 450 ms to each request, whoever asks.
 
 [All tests](numbers.md)
 
