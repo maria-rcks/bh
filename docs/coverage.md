@@ -31,7 +31,7 @@ Where none of the usual places has another gh and `BLOOD_GH_ORIGINAL` isn't set,
 - `gh run view`, with `--job`, `--verbose` and `--exit-status`
 - `gh pr status`, also with `--conflict-status` and `--json`
 
-They don't ask GitHub for what they don't show, so where gh fails because it is refused some of that, bh answers. The rest ends with a sentence and exit status 1, and nothing is sent to GitHub for it. Three things are different then:
+They don't ask GitHub for what they don't show, so where gh fails because it is refused some of that, bh answers. The rest ends with a sentence and exit status 1, or gh's 4 where there is no login, and nothing is sent to GitHub for it. Three things are different then:
 
 - Settings may be missing. `GH_TOKEN` is enough for a login.
 - On a terminal bh prints what it prints into a pipe: no colours, no pager.

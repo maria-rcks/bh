@@ -222,7 +222,7 @@ fn run_api(words: [str], s: Setup) -> Done needs { Wire, Exec, std.sys.Env, std.
         let next: Option<str> = if pages { next_page(r) } else { .None }
         if slurp && !first && !silent { done.out.push_byte(',') }
         let shown = try { done.packed.len() == 0 && show_reply(move r, graph, program, s.newer(), filter != "", silent, pages && !slurp, first, next is .None, mut done)? } catch {
-            Original { said } => {
+            Original { said, .. } => {
                 if !printed { fail Original { said } }
                 done.err = "gh: the next page can't be printed here; BLOOD_TOOLS_OFF=1 asks the original\n"
                 true

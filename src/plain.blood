@@ -87,7 +87,7 @@ fn project_names(s: Setup, mut l: Line, repo: Repo, number: i64, pull: bool) -> 
         next_line(s, mut l)?
         let vars = [pair("endCursor", cursor), pair("name", .Str(repo.name.clone())), pair("number", .Int(number)), pair("owner", .Str(repo.owner.clone()))]
         let data: J = try { graphql_plain(s, mut l, query, vars.to_vec())? } catch {
-            Original { said } => {
+            Original { said, .. } => {
                 for w in ["field requires one of the following scopes: ['read:project']", "Field 'projectItems' doesn't exist on type 'Issue'", "Field 'projectItems' doesn't exist on type 'PullRequest'", "Resource not accessible by"] { if said.contains(w) { return "" } }
                 fail Original { said }
             }

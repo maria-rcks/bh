@@ -90,7 +90,7 @@ fn read_setup() -> Setup needs { Outside, Exec, Bus, Ground } fails { Original }
     if token != token.trim() { fail Original {} }
     if !own { token = yaml_get(hosts, "github.com\noauth_token") }
     // Then it is in the desktop's keyring, or nowhere.
-    if single && token == "" && yaml_get(hosts, "github.com\nuser") == "" { fail Original { said: "gh: there is no login here. Put a GitHub token into GH_TOKEN, or into $dir/hosts.yml.\n" } }
+    if single && token == "" && yaml_get(hosts, "github.com\nuser") == "" { fail Original { said: "gh: there is no login here. Put a GitHub token into GH_TOKEN, or into $dir/hosts.yml.\n", code: 4 } }
     let vault = if token == "" { find_vault(yaml_get(hosts, "github.com\nuser"))? } else { Vault {} }
     Setup { single, token, vault, renewable: !own, alone: count == 0 || count == 1 && github, socket: yaml_get(general, "http_unix_socket"), agent: agent_name(), version: if single { "2.108.0" } else { compared_version()? } }
 }

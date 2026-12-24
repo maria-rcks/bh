@@ -211,6 +211,10 @@ def main():
     if sole:
         assert os.environ.get("ALONE"); del env["BLOOD_GH_ORIGINAL"], env["TARGET"]
         if os.path.exists("/usr/bin/gh"): mine = "/usr/bin/gh"; subprocess.run(["mount", "--bind", ours, mine], check=True)
+        # Scripts tell a missing login by gh's exit status.
+        for c in (["pr", "list", "-R", "o/r"], ["api", "user"], ["run", "list", "-R", "o/r"]):
+            codes = [subprocess.run([x] + c, env={"HOME": d + "/nobody", "PATH": "/usr/bin:/bin"}, capture_output=True, stdin=subprocess.DEVNULL, timeout=40).returncode for x in (mine, original)]
+            assert codes == [4, 4], (c, codes)
 
     def ask(i):
         out = []

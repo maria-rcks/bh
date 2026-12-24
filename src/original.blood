@@ -3,8 +3,8 @@ namespace bh
 
 /// The end of a call that has printed nothing. With `said` empty the original runs it instead, which is
 /// safe since only reading calls get here. After GitHub has answered, that would ask and count twice, so
-/// what gh would have said goes into `said`: the whole of standard error, for exit status 1.
-pub struct Original { said: str = "" }
+/// what gh would have said goes into `said`: the whole of standard error, with `code` as the exit status.
+pub struct Original { said: str = "", code: u8 = 1 }
 
 extern service Exec {
     fn execv(@ptr path: [u8], @ptr argv: [u64]) -> i32 fails { std.os.Errno } = "execv";
