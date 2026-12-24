@@ -11,10 +11,10 @@ It uses gh's own login. [Where your token goes](docs/coverage.md)
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/numbers-dark.svg">
-  <img src="docs/numbers-light.svg" alt="View a pull request: bh 1.8 ms, gitar 3.5 ms, gh-rs 5.0 ms, gcli 17 ms, cha 18 ms, hub 26 ms, gh 35 ms, octo 65 ms. Read one repository: bh 1.9 ms, curl 19 ms, hub 26 ms, gh-rs 27 ms, xh 27 ms, restish 28 ms, gh 37 ms. Filter 1,000 pull requests: bh 19 ms, curl 96 ms, hub 105 ms, xh 122 ms, gh 240 ms, gh-rs 251 ms, restish 441 ms. Read a diff: bh 2.0 ms, curl 19 ms, gh-rs 25 ms, gh 36 ms, cha 52 ms. Pass a call on to gh: gh 23 ms, bh 24 ms." width="760">
+  <img src="docs/numbers-light.svg" alt="View a pull request: bh 3.5 ms, gitar 4.7 ms, gh-rs 7.8 ms, gcli 26 ms, cha 27 ms, hub 36 ms, gh 56 ms, octo 107 ms. Read one repository: bh 3.1 ms, curl 24 ms, gh-rs 33 ms, hub 35 ms, restish 37 ms, xh 37 ms, gh 50 ms. Filter 1,000 pull requests: bh 25 ms, curl 138 ms, hub 149 ms, xh 161 ms, gh-rs 312 ms, gh 335 ms, restish 578 ms. Read a diff: bh 3.9 ms, curl 28 ms, gh-rs 36 ms, gh 59 ms, cha 64 ms. Read a setting: bh 0.9 ms, gh 37 ms." width="760">
 </picture>
 
-Fastest in 31 of 44 tests, tied in 11, behind in 2. bh only passes those two on to gh, and GitHub itself adds 300 to 450 ms to each request, whoever asks. [All numbers](docs/numbers.md)
+Fastest in 39 of 44 tests, tied in 5, behind in 0. GitHub itself adds 300 to 450 ms to each request, whoever asks. [All numbers](docs/numbers.md)
 
 ## Build
 
