@@ -22,6 +22,9 @@ Rules: one change at a time, old and new measured in turn by `bench/run.sh --mor
 
 - A call that is handed over starts the original without Blood's arena, which reserved 16 GB of addresses first: 0.42 to 0.39 ms, 0.23 of them starting any program.
 
+- `gh config get` is answered here: 80 ms before, since it was handed over, and 1.9 after, on a slower machine (Xeon Gold 6312U). It reads the same two files as every other call and asks nobody. This is the call that the row "handed over to gh" has always measured, so that row no longer shows what handing over costs. That is still under half a millisecond.
+- The receive window is open from the start instead of growing with what was read. With ordinary packets of 1,500 bytes and 25 ms: 1,000 pull requests (640 KB compressed) 277 to 252 ms, 4,000 of them 411 to 372. Replies of 100 KB and less gain nothing there. In the rows below they do gain a round trip, because packets on one machine are 64 KB large.
+
 ## Tried and undone
 
 - blibc in place of musl: 1.45 against 1.46 ms, level, and the file is 0.1 MB larger.
@@ -31,15 +34,13 @@ Rules: one change at a time, old and new measured in turn by `bench/run.sh --mor
 
 ## Behind
 
-- Handed-over calls, by the 0.16 ms of looking first.
+- Calls that are really handed over, by the 0.16 ms of looking first.
 - Tied are the calls 25 and 60 ms away: three round trips take 75 and 180 ms, and the best other client is within 10% of that.
 
 ## Limits
 
 - Every handed-over call pays 0.16 ms for looking first.
 - The certificate step on GitHub's own chain takes 0.29 ms: 0.05 to read and parse the root, 0.21 for the signatures (one P-256, the others P-384). With the test chain it is 0.09, 0.04 of them the root.
-- A larger receive buffer saves a round trip for 300 KB here, but only because the stand-in on the same machine has no slow start worth the name.
-
 - Pages come one after another. Asking for the next one before the last is through would cost a request that gh doesn't make whenever a filter fails in between, and several at once is against what GitHub asks for.
 
 - Three round trips: connect, TLS 1.3, the request. GitHub refuses TCP Fast Open and TLS early data, and a resumed session saves no round trip.

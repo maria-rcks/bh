@@ -18,6 +18,10 @@ A call is either answered whole or handed over whole, before anything is printed
 
 Two differences are on purpose. bh doesn't send gh's usage telemetry. And once a redirect has left `api.github.com`, it doesn't attach the token again; gh does when a later one leads back.
 
+## Settings
+
+`gh config get KEY` is answered from `config.yml`, for a setting that is written there with a plain value, and for `git_protocol` and `prompt` also when they aren't. With `--host`, for a setting without a value, or for one that gh doesn't know, the original answers. bh changes no setting.
+
 ## Without the original
 
 Where none of the usual places has another gh and `BLOOD_GH_ORIGINAL` isn't set, bh stands in for gh 2.108.0. Everything under "What it answers" in the README works the same, and these print text there too, as gh does into a pipe (`src/plain.blood`, `src/status.blood`):

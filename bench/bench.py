@@ -39,7 +39,7 @@ ROWS = [  # name, arguments, the same with curl and jq
 far = {"api, one repository, --jq", "pr view, title and state", "pr view, %d comments" % n(250, 130), "pr checks", "pr diff, %d KB" % n(300, 500), "api, %d pull requests, --jq" % many, "api --paginate, %d pages" % n(10, 7)}
 ours = [("bh", BH)] + [tuple(m.split("=", 1)) for m in a.more]
 
-# A command that bh leaves to gh and that asks nobody.
+# A command that asks nobody. bh once left it to gh, which gave the row its name, and now answers it itself.
 HANDED = lambda ours: ([(k, [x, "config", "get", "git_protocol"], dict(env, BLOOD_GH_ORIGINAL=GH)) for k, x in ours] + [("gh", [GH, "config", "get", "git_protocol"], env)], a.seconds)
 
 

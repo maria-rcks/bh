@@ -353,6 +353,10 @@ The same with other contents and sizes, which weren't looked at while making bh 
 
 Every call starts a program, sends its question and prints the answer. The programs take turns on the test machine, 16 threads of an AMD EPYC (family 26, model 2), on 23 December 2026, and the numbers are medians. The server is a stand-in on the same machine that speaks real TLS and sends compressed replies shaped like GitHub's from memory. In the rows that say so it is put 25 or 60 ms away. GitHub itself takes another 300 to 450 ms for each request, whoever asks. Memory is the peak of the largest process. Two runs of the same build differ by about 10% on calls under 10 ms, and more when the machine is restless, so less than 10% counts as level. Only times from one run are put side by side.
 
+The row "handed over to gh" is `gh config get git_protocol`. bh passed that on to gh once and answers it itself now. A call that is still passed on takes as long as gh and 0.2 to 0.5 ms more.
+
+Replies up to about 100 KB come a round trip sooner in the rows with a distance than they would over a real network, for every program that has room for them: packets between two programs on one machine are 64 KB large.
+
 Before a row is measured, every program has to give the right answer: the same bytes or JSON as gh, or, where a client has a format of its own, all the facts that were asked for.
 
 ## Who is in it
