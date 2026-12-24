@@ -8,7 +8,7 @@ A call is either answered whole or handed over whole, before anything is printed
 - Anything that can change GitHub, and `gh api` with `--input`, or with fields or `-X` for anything but GET and `graphql`.
 - A GraphQL document with a mutation, a subscription or a definition, or one that `src/query.blood` can't read to its end. Fields with `[`, `@file` or `{owner}`, and `--paginate` on GraphQL.
 - A terminal on standard output, `BLOOD_TOOLS_OFF=1`, a proxy, `GH_DEBUG`, `GH_REPO`, a `GH_HOST` other than github.com, a custom certificate file.
-- A token in the keychain of macOS, or in a Linux keyring that is locked, slow or missing ([below](#the-keyring)). A token that expires, which gh can renew.
+- A token in a locked keychain on macOS, or in a Linux keyring that is locked, slow or missing ([below](#the-keyring)). A token that expires, which gh can renew.
 - A `config.yml` or `hosts.yml` with more than plain nested values, bare or in quotes (`src/conf.blood`).
 - No `-R` in a checkout where anything could change what its remotes mean (`src/checkout.blood`): `insteadOf`, `include`, `GIT_*` variables, a `Match` or an unclear `HostName` for ssh, another GitHub in `hosts.yml`, `GH_REPO`, a folder that belongs to somebody else. bh reads the same files as `git remote -v` and `ssh -G`, prefers the remote that `gh repo set-default` marked, then `upstream`, `github`, `origin`, and starts no other program.
 - No number or link for `pr` and `issue`: gh looks for the branch's pull request.
@@ -64,6 +64,8 @@ gh keeps the logs of a finished run in its cache, `~/.cache/gh/run-log-<run>-<ti
 - Locked, missing, unclear, or not done within a quarter of a second of waiting for it: the original gets the call. Whether the keyring is open is settled before bh connects to GitHub, whether the entry is, right after. Nothing is asked of GitHub before the token is there.
 - Only the program that owns the service's name on the bus is listened to, and only a bus that runs as the same user or as root.
 - The token stays in memory. From then on the process leaves no core file when it crashes, and the user's other programs can't look into it.
+
+On macOS the token is in the keychain. bh asks `/usr/bin/security` for it, as gh does, so the system has no new program to ask the user about. If that fails, the original gets the call.
 
 Tried with GNOME's keyring 46, KDE's wallet of Frameworks 5.115 and 6.13, and KeePassXC 2.7.6. KeePassXC asks the user about every program that wants an entry, so its calls go to gh, unless that question is switched off. `test/keyring.py` has a made-up keyring that is locked, slow, broken or hostile.
 

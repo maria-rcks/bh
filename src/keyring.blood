@@ -1,5 +1,5 @@
 /// The token from the desktop's keyring, where `gh auth login` puts it when there is one: GNOME's, KDE's wallet,
-/// or whatever else answers as `org.freedesktop.secrets` on the user's session bus.
+/// or whatever else answers as `org.freedesktop.secrets` on the user's session bus. On macOS, from the keychain.
 ///
 /// It only reads. It asks first whether the keyring is locked, never unlocks it, never starts one that isn't
 /// running, and so never opens a window. Locked, slow, missing or unclear: the original gets the call. The token
@@ -31,6 +31,7 @@ fn find_vault(user: str) -> Vault needs { std.sys.Env, std.sys.Fs, Bus } fails {
     if user == "" { fail Original {} }
     let uid = Bus.quiet()
     if uid < 0 { fail Original {} }
+    if std.os.target() is .MacOs { return Vault { user: user.clone(), uid } }
     let address = env_text("DBUS_SESSION_BUS_ADDRESS")
     if address == "" || address == "autolaunch:" {
         let path = "/run/user/$uid/bus"
@@ -45,6 +46,29 @@ fn find_vault(user: str) -> Vault needs { std.sys.Env, std.sys.Fs, Bus } fails {
     let d: [u8] = path
     for c in d { if !(word_part(c) || c == '-' || c == '.' || c == '/') { fail Original {} } }
     Vault { user: user.clone(), path, uid }
+}
+
+/// The token from the keychain of macOS, asked for as gh asks: by Apple's own program, which made the entry and so
+/// needs no permission from the user.
+fn keychain_token(user: str) -> str needs { std.sys.Process } fails { Broken } {
+    let cmd = std.sys.command("/usr/bin/security")
+    for w in ["find-generic-password", "-s", "gh:github.com", "-wa", user.clone()] { std.sys.arg(mut cmd, w) }
+    cmd.stderr = .Null
+    let said = std.sys.Process.run_status(cmd) ?? fail Broken { step: 32 }
+    if !(said.status is .Code(0)) { fail Broken { step: 32 } }
+    let text = said.stdout.trim()
+    let coded = "go-keyring-base64:"
+    // gh writes this form. An older one goes to the original.
+    if !text.starts_with(coded) { fail Broken { step: 34 } }
+    let d = std.enc.base64_decode_vec(text[coded.len()..text.len()], .Standard) ?? fail Broken { step: 34 }
+    checked_token(d)?
+}
+
+/// A token is sent in a header, so it holds nothing that could end one.
+fn checked_token(d: [u8]) -> str fails { Broken } {
+    if d.len() == 0 || d.len() > 4096 { fail Broken { step: 34 } }
+    for c in d { if c <= 0x20 || c >= 0x7F { fail Broken { step: 34 } } }
+    std.bytes.to_str(d) ?? fail Broken { step: 34 }
 }
 
 struct Talk { fd: i32, uid: i64, user: str, rx: std.bytes.Bytes, tx: std.bytes.Bytes, heard: Vec<Said> = [], serial: u32 = 0, until: u64, place: str = "", session: str = "", owner: str = DRIVER }
@@ -155,10 +179,7 @@ fn fetch(move t: Talk) -> str needs { Wire } fails { Broken } {
     if get_text(got, mut at)? != t.session { fail Broken { step: 34 } }
     let _ = get_bytes(got, mut at)?
     let (from, to) = get_bytes(got, mut at)?
-    let d = got.view_range(from, to)
-    if d.len() == 0 || d.len() > 4096 { fail Broken { step: 34 } }
-    for c in d { if c <= 0x20 || c >= 0x7F { fail Broken { step: 34 } } }
-    std.bytes.to_str(d) ?? fail Broken { step: 34 }
+    checked_token(got.view_range(from, to))?
 }
 
 fn Talk.send(mut t: Talk) needs { Wire } fails { Broken } {

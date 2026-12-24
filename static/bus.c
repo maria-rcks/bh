@@ -7,6 +7,7 @@
 #include <sys/socket.h>
 #include <sys/un.h>
 #include <unistd.h>
+#include <sys/resource.h>
 #ifdef __linux__
 #include <sys/prctl.h>
 #endif
@@ -16,6 +17,10 @@
 long bh_bus_quiet(void) {
 #ifdef __linux__
     if (getuid() == geteuid() && getgid() == getegid() && !prctl(PR_SET_DUMPABLE, 0, 0, 0, 0)) return (long)getuid();
+#elif defined __APPLE__
+    /* Only the core file. gh itself takes no other care here. */
+    struct rlimit none = {0, 0};
+    if (getuid() == geteuid() && getgid() == getegid() && !setrlimit(RLIMIT_CORE, &none)) return (long)getuid();
 #endif
     return -1;
 }

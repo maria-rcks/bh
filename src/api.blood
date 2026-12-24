@@ -36,6 +36,12 @@ fn open_line(s: Setup, host: str) -> Line needs { Wire } fails { Broken } {
         l.token = s.token.clone()
         return l
     }
+    if std.os.target() is .MacOs {
+        let token = keychain_token(s.vault.user)?
+        let l = connect_line(s, host)?
+        l.token = token
+        return l
+    }
     let talk = knock(s.vault)?
     let met = try connect_line(s, host)
     match move met {
