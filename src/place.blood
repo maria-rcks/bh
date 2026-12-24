@@ -18,6 +18,20 @@ fn read_place(url: str) -> Place fails { Broken } {
     Place { host: url[scheme.len()..end].clone(), target }
 }
 
+/// Where a redirect leads that names no host: on the one that sent it, beside or below the path that was asked.
+/// Anything else is left as it is.
+fn absolute(to: str, host: str, asked: str) -> str {
+    if to.starts_with("//") || to.contains("://") { return to.clone() }
+    if to.starts_with("/") { return "https://$host$to" }
+    let d: [u8] = to
+    // `x:y` would name a scheme, and `?` or `#` alone keep the path.
+    let i: u64 = 0
+    while i < d.len() && d[i] != '/' && d[i] != '?' { if d[i] == ':' || d[i] == '#' { return to.clone() }; i += 1 }
+    if i == 0 { return to.clone() }
+    let path = asked[0..asked.find("?") ?? asked.len()].clone()
+    "https://$host${path[0..(path.rfind("/") ?? 0) + 1]}$to"
+}
+
 /// Takes `.` and `..` out of a path as Go does for a redirect.
 fn without_dots(target: str) -> str {
     let end = target.find("?") ?? target.len()

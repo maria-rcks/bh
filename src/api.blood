@@ -100,7 +100,7 @@ fn get(s: Setup, mut l: Line, path: str, extra: [Header]) -> Reply needs { Wire,
             r.login = l.token.starts_with("gho_")
             return r
         }
-        let Place { host: to, target } = read_place(r.header("location") ?? fail Broken { step: 20 })?
+        let Place { host: to, target } = read_place(absolute(r.header("location") ?? fail Broken { step: 20 }, host, at))?
         if to != API { away = true }
         reuse = to == API && s.socket == ""
         host = to
@@ -237,7 +237,8 @@ fn run_api(words: [str], s: Setup) -> Done needs { Wire, Exec, std.sys.Env, std.
         // Another host doesn't choose what is asked with the token next.
         let onward: Option<str> = try {
             if away { fail Broken { step: 20 } }
-            let Place { host, target } = read_place(url)?
+            // gh puts its own host in front of an address that has none.
+            let Place { host, target } = read_place(if url.contains("://") { url.clone() } else if url.starts_with("/") { "https://$API$url" } else { "https://$API/$url" })?
             if host != API { fail Broken { step: 20 } }
             .Some(target)
         } catch { Broken { .. } => .None }
@@ -389,6 +390,8 @@ fn error_text(body: std.bytes.Bytes, status: u64) -> Result<str, str> fails { Or
         .Obj(_) => {}
         _ => return .Err("${wrong_kind(v)} struct { Message string; Errors jsontext.Value }\n")
     }
+    let said = member(v, "message")
+    if !(said is .Str(_) || said is .Null) { return .Err("json: cannot unmarshal ${if said is .Bool(_) { "bool" } else { kind_name(said) }} into Go struct field .message of type string\n") }
     let message: str = text_in(v, "message")?
     let errors: J = member(v, "errors")
     if errors is .Str(e) { if e != "" { return .Ok(if message != "" { "$e ($message)" } else { e.clone() }) } }

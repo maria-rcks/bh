@@ -45,6 +45,8 @@ Handing over after GitHub has answered would make the original ask again, and bo
 
 There is one exception that it allows. `gh pr diff` looks the number up with GraphQL and then fetches the diff by REST; bh only does the second. For a number that doesn't exist, the original then runs too, so that call costs one REST request more. Outside of the test, a connection that breaks in the middle of a reply also makes the original ask again, and so would a reply that GitHub doesn't send: a redirect to an address with a port, or a number in a text of more than 18 digits that a filter turns into a number.
 
+Four replies that GitHub doesn't send still make the original ask again, with the same output in the end: a number beyond a `float64` under `--jq`, more than ten redirects or one to `?...` alone, and a redirect to an address that names no scheme or another one than https.
+
 ## What gh asks for and bh doesn't
 
 gh makes some requests whose answers don't show. bh leaves them out, so if only such a request fails, gh ends with an error and bh answers:
