@@ -116,6 +116,9 @@ void *bh_tls_open(void *ctx, const char *host, size_t n, int address, int fd) {
     if (!b) { SSL_free(s); return NULL; }
     /* The handshake's last message and the first request go out one after the other. */
     int on = 1; setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &on, sizeof on);
+    /* Room for a long reply from the start. By itself the window grows with what was read, which costs a round trip
+       or two. The kernel makes the room for what the socket should gather, and keeps it. */
+    int room = 1 << 21; setsockopt(fd, SOL_SOCKET, SO_RCVLOWAT, &room, sizeof room); setsockopt(fd, SOL_SOCKET, SO_RCVLOWAT, &on, sizeof on);
     BIO_set_data(b, (void *)(intptr_t)fd); SSL_set_bio(s, b, b); SSL_set_connect_state(s);
     X509_VERIFY_PARAM *p = SSL_get0_param(s);
     X509_VERIFY_PARAM_set_hostflags(p, X509_CHECK_FLAG_NO_PARTIAL_WILDCARDS | X509_CHECK_FLAG_NEVER_CHECK_SUBJECT);
