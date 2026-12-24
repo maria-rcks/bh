@@ -35,7 +35,8 @@ static int sock_read(BIO *b, char *to, int n) {
 static int sock_write(BIO *b, const char *from, int n) {
     ssize_t k; BIO_clear_retry_flags(b);
     do k = send((int)(intptr_t)BIO_get_data(b), from, (size_t)n, MSG_NOSIGNAL); while (k < 0 && errno == EINTR);
-    if (k < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) BIO_set_retry_write(b);
+    /* A socket that is still connecting says EAGAIN on Linux and ENOTCONN on macOS. */
+    if (k < 0 && (errno == EAGAIN || errno == EWOULDBLOCK || errno == ENOTCONN)) BIO_set_retry_write(b);
     return (int)k;
 }
 static long sock_ctrl(BIO *b, int cmd, long x, void *p) { (void)b; (void)x; (void)p; return cmd == BIO_CTRL_FLUSH; }
