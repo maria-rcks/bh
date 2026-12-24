@@ -19,7 +19,7 @@ Fastest in 31 of 44 tests, tied in 11, behind in 2. bh only passes those two on 
 ## Build
 
 ```sh
-./build.sh linux gh        # needs Blood 0.0.20, clang, lld, cmake, ninja and g++
+./build.sh linux gh        # needs Blood 0.0.22, clang, lld, cmake, ninja and g++
 export PATH=$PWD:$PATH     # ahead of the original, which has to stay installed
 ```
 
