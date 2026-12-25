@@ -43,27 +43,74 @@ fn version_text() -> str needs { Outside, Exec, Ground } fails { Original } {
     fail Original {}
 }
 
-/// What `gh config get` says for a setting that isn't in the file. Those that gh leaves empty print nothing.
-const DEFAULTS: [(str, str); 2] = [("git_protocol", "https"), ("prompt", "enabled")]
+/// The settings in gh's display order. An explicitly empty value overrides the default.
+const DEFAULTS: [(str, str); 16] = [
+    ("api_host", ""), ("git_protocol", "https"), ("editor", ""), ("prompt", "enabled"),
+    ("prefer_editor_prompt", "disabled"), ("expiring_credentials", "enabled"), ("refresh_log_path", ""),
+    ("pager", ""), ("http_unix_socket", ""), ("browser", ""), ("clipboard", "enabled"),
+    ("color_labels", "disabled"), ("accessible_colors", "disabled"), ("accessible_prompter", "disabled"),
+    ("spinner", "enabled"), ("telemetry", "enabled"),
+]
 
-/// `gh config get KEY`: the setting for every host. It asks nobody, needs no login and says nothing of one.
-fn setting(key: str) -> str needs { Outside, Exec, Ground } fails { Original } {
+/// List uses gh's default host. Get reads global settings unless the caller names a host.
+fn settings(words: [str], all: bool) -> Done needs { Outside, Exec, Ground } fails { Original } {
+    let a = read_args(words, [Flag { name: "host", short: 'h', kind: .Value }])?
+    if all && !a.rest.is_empty() || !all && a.rest.len() != 1 { fail Original {} }
     plain_call()?
-    let d: [u8] = key
-    for c in d { if !(c >= 'a' && c <= 'z' || c == '_') { fail Original {} } }
     let dir = config_folder()?
     let single = no_gh()
-    if !single { let _ = compared_version()? }
+    let version = if single { "2.108.0" } else { compared_version()? }
     let general: Vec<Setting> = if single && !there("$dir/config.yml")? { [] } else { read_yaml("$dir/config.yml")? }
     hosts_elsewhere(general)?
     if yaml_get(general, "version") != "1" && !single { fail Original {} }
     let telemetry = yaml_get(general, "telemetry")
     if telemetry != "" && telemetry != "enabled" && telemetry != "disabled" { fail Original {} }
-    // gh reads this one, too, before it does anything.
-    if there("$dir/hosts.yml")? { for h in read_yaml("$dir/hosts.yml")? { if h.path.ends_with("\nrefreshable_oauth_token") { fail Original {} } } }
-    for l in general { if l.path == key { return if l.value != "" { l.value.clone() } else { fail Original {} } } }
-    for p in DEFAULTS { if p.0 == key { return p.1.clone() } }
-    fail Original {}
+    let hosts: Vec<Setting> = if there("$dir/hosts.yml")? { read_yaml("$dir/hosts.yml")? } else { [] }
+    let count: u64 = 0
+    for h in hosts {
+        if h.path.ends_with("\nrefreshable_oauth_token") { fail Original {} }
+        if !h.path.contains("\n") { count += 1 }
+    }
+    let host = a.last("host") ?? ""
+    if all && host == "" {
+        host = env_text("GH_HOST")
+        if host == "" { host = if count == 1 { hosts[0].path.clone() } else { "github.com" } }
+    }
+    if host.contains("\n") { fail Original {} }
+    let out = std.bytes.Bytes.new()
+    for (key, fallback) in DEFAULTS {
+        if !all && key != a.rest[0] { continue }
+        if key == "refresh_log_path" && version != "2.108.0" { continue }
+        if key == "expiring_credentials" && version == "2.102.0" { continue }
+        let value = if key == "expiring_credentials" && version == "2.103.3" { "disabled" } else { fallback.clone() }
+        let nested = "$key\n"
+        for l in general {
+            if l.path.starts_with(nested) { fail Original {} }
+            if l.path == key { value = l.value.clone() }
+        }
+        if host != "" {
+            let path = "$host\n$key"
+            let child = "$path\n"
+            for h in hosts {
+                if h.path.starts_with(child) { fail Original {} }
+                if h.path == path { value = h.value.clone() }
+            }
+        }
+        if all { out.push_str("$key=$value\n"); continue }
+        if value != "" { out.push_str("$value\n") }
+        return Done { out, deaf: true }
+    }
+    if !all {
+        // Keep support for plain custom settings, without looking up any login keys.
+        if host != "" { fail Original {} }
+        let key = a.rest[0]
+        let d: [u8] = key
+        for c in d { if !(c >= 'a' && c <= 'z' || c == '_') { fail Original {} } }
+        let value = yaml_get(general, key)
+        if value == "" { fail Original {} }
+        out.push_str("$value\n")
+    }
+    Done { out, deaf: true }
 }
 
 /// Where notes are kept from one call to the next.

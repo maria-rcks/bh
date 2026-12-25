@@ -82,6 +82,7 @@ def measure(b):
     start = {"gh": ["--version"], "hub": ["--version"], "octo": ["--version"], "restish": ["--version"], "cha": ["version"], "gitar": ["--version"], "gcli": ["-V"], "gh-rs": ["--version"], "xh": ["--version"], "github-mcp-server": ["--version"]}
     runs = [("bh", [b.BH, "--version"], dict(env, BLOOD_GH_ORIGINAL=b.GH))] + [(k, [prog.get(k, R + k)] + v, E.get(k, env)) for k, v in start.items()] + [("curl", ["/usr/bin/curl", "--version"], env)]
     b.row("--version", runs, b.a.seconds, {k: lambda o: True for k in list(start) + ["curl"]})
+    b.row("list settings", *b.LOCAL([("bh", b.BH)], "config", "list"))
     b.row("read a setting", *b.SETTING([("bh", b.BH)])); b.row("handed over to gh", *b.HANDED([("bh", b.BH)]))
     if not b.a.only or "mcp" in b.a.only: served(b, P, title, "")
     if not b.a.only or "away" in b.a.only:
