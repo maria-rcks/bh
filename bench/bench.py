@@ -3,7 +3,7 @@
     bench/run.sh [--rivals | --clients] [--second] [--only WORD] [--more NAME=PROGRAM] [--out FILE]
 
 Every program must give the same answer before it is measured. `--second` takes other sizes, contents and
-two processors: look at it to confirm, not while tuning. `--more` adds another build of bh. `--rivals` measures the clients
+two processors: look at it to confirm, not while tuning. `--more` adds another build of bh under a unique name. `--rivals` measures the clients
 that rivals.sh fetched instead. For REST reads, --clients adds the installed hub and wget, with jq for filters.
 """
 import json, os, platform, shlex, shutil, statistics as S, subprocess, sys, tempfile, time
@@ -13,12 +13,26 @@ p = argparse.ArgumentParser()
 clients = p.add_mutually_exclusive_group()
 clients.add_argument("--rivals", action="store_true")
 clients.add_argument("--clients", action="store_true")
-p.add_argument("--second", action="store_true"); p.add_argument("--only", default=""); p.add_argument("--more", action="append", default=[]); p.add_argument("--out"); p.add_argument("--seconds", type=float, default=2.5); a = p.parse_args()
+p.add_argument("--more", action="append", default=[], metavar="NAME=PROGRAM", help="add a bh build under a unique name (incompatible with --rivals)")
+p.add_argument("--second", action="store_true"); p.add_argument("--only", default=""); p.add_argument("--out"); p.add_argument("--seconds", type=float, default=2.5); a = p.parse_args()
+GH = W + "/gh/2.108.0/gh"; BH = W + "/bin/bh"; MARK = W + "/bin/mark-2.108.0"; two = a.second
+# These names allow JSON formatting differences. A bh build must always match gh byte for byte.
+JSON_CLIENTS = {"curl", "xh", "hub", "wget"}
+names = {"bh", "gh"} | JSON_CLIENTS
+ours = [("bh", BH)]
+for spec in a.more:
+    name, _, program = spec.partition("=")
+    if not name or name != name.strip() or not program.strip():
+        p.error("--more expects NAME=PROGRAM")
+    if name in names:
+        p.error("duplicate contender name: %s" % name)
+    names.add(name)
+    ours.append((name, program))
+if a.rivals and a.more: p.error("--more cannot be used with --rivals")
 if a.clients:
     hub, wget = shutil.which("hub"), shutil.which("wget")
     if not hub or not wget: p.error("--clients needs hub and wget on PATH")
 if a.out: a.out = os.path.abspath(a.out)
-GH = W + "/gh/2.108.0/gh"; BH = W + "/bin/bh"; MARK = W + "/bin/mark-2.108.0"; two = a.second
 if two: os.sched_setaffinity(0, sorted(os.sched_getaffinity(0))[-2:])
 d = tempfile.mkdtemp(); os.mkdir(d + "/c"); open(d + "/c/config.yml", "w").write("version: 1\n"); open(d + "/c/hosts.yml", "w").write("github.com:\n    oauth_token: gho_madeup\n    user: ada\n")
 env = {"HOME": d, "GH_CONFIG_DIR": d + "/c", "PATH": "/usr/bin:/bin", "DO_NOT_TRACK": "1", "GH_NO_UPDATE_NOTIFIER": "1", "LC_ALL": "C.UTF-8"}
@@ -44,7 +58,6 @@ ROWS = [  # name, arguments, the same with curl and jq
     ("pr diff, %d KB" % n(300, 500), ["pr", "diff", pr(n(300, 500)), "-R", "o/r"], None),
 ]
 far = {"api, one repository, --jq", "pr view, title and state", "pr view, %d comments" % n(250, 130), "pr checks", "pr diff, %d KB" % n(300, 500), "api, %d pull requests, --jq" % many, "api --paginate, %d pages" % n(10, 7)}
-ours = [("bh", BH)] + [tuple(m.split("=", 1)) for m in a.more]
 
 # The settings and aliases commands ask nobody. Leave alias list as a measure of the handoff.
 LOCAL = lambda ours, *c: ([(k, [x, *c], dict(env, BLOOD_GH_ORIGINAL=GH)) for k, x in ours] + [("gh", [GH, *c], env)], a.seconds)
@@ -74,15 +87,17 @@ def costs(argv, e):
 def row(name, runs, budget, alike=None):
     """Runs the programs in turn until the time is used up, and at least 5 times."""
     if a.only not in name: return
+    got = {k: [] for k, _, _ in runs}
+    if len(got) != len(runs): p.error("%s: duplicate contender name" % name)
     outs = {k: subprocess.run(v, env=e, capture_output=True, stdin=subprocess.DEVNULL) for k, v, e in runs}; g = outs["gh"]
     # Checks can report failed or pending checks with a nonzero exit.
     if g.returncode and not (name.startswith("pr checks") and g.returncode in (1, 8) and g.stdout):
         sys.exit("%s: gh failed: %r" % (name, g.stderr[:200]))
     for k, o in outs.items():
-        match = o.stdout == g.stdout or k in ("curl", "xh", "hub", "wget") and same(o.stdout, g.stdout)
+        match = o.stdout == g.stdout or k in JSON_CLIENTS and same(o.stdout, g.stdout)
         if o.returncode != g.returncode or not (match or alike and k in alike and alike[k](o.stdout)):
             sys.exit("%s: %s differs from gh: exit %d and %d, %d and %d bytes %r %r" % (name, k, o.returncode, g.returncode, len(o.stdout), len(g.stdout), o.stdout[:80], o.stderr[:200]))
-    got = {k: [] for k, _, _ in runs}; t = time.time(); i = 0
+    t = time.time(); i = 0
     while i < 6 or time.time() - t < budget and i < 400:
         for k, v, e in runs if i % 2 else runs[::-1]: got[k].append(once(v, e))
         i += 1
