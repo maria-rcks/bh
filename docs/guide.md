@@ -21,6 +21,18 @@ Use `-R OWNER/REPO` on repository commands or set `GH_REPO`. Otherwise bh tries 
 
 Only a subset of flags and JSON fields is supported. Use a number or URL for pull request writes. Merging requires an explicit method. Repository creation requires explicit visibility. Deletion commands require confirmation with `--yes`.
 
+## Filtering pull requests
+
+List open, non-draft pull requests from a GitHub App and print their numbers and titles.
+
+```sh
+bh pr list -R cli/cli --app dependabot --draft=false --limit 50 --json number,title --jq '.[] | [.number, .title] | @tsv'
+```
+
+Use `--draft` for drafts, `--draft=false` for non-drafts, or omit the flag for both. Give `--app` the app slug without the `app/` prefix. Choose either `--app` or `--author`. These filters require GitHub advanced issue search, which returns at most 1,000 matches per query. Narrow the search for larger result sets.
+
+The default limit is 30. An empty list prints `[]` with `--json` and `0` with `--jq length`. Unsupported options such as `--template` fail locally.
+
 ## Listing your issues
 
 Use `@me` with `--assignee`, `--author` or `--mention`. A direct issue list looks up the signed-in login once and reuses it across filters and pages. With `--label` or `--search`, GitHub search resolves `@me`.

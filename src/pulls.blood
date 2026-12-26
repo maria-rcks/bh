@@ -430,7 +430,7 @@ fn append_at(move v: J, path: [str], i: u64, more: [J]) -> J fails { Original } 
     }
 }
 
-const LIST_FLAGS: [Flag; 12] = [
+const LIST_FLAGS: [Flag; 13] = [
     Flag { name: "repo", short: 'R', kind: .Value },
     Flag { name: "json", kind: .Value },
     Flag { name: "jq", short: 'q', kind: .Value },
@@ -442,7 +442,8 @@ const LIST_FLAGS: [Flag; 12] = [
     Flag { name: "author", short: 'A', kind: .Value },
     Flag { name: "assignee", short: 'a', kind: .Value },
     Flag { name: "search", short: 'S', kind: .Value },
-    Flag { name: "draft", short: 'd', kind: .Switch },
+    Flag { name: "draft", short: 'd', kind: .Boolean },
+    Flag { name: "app", kind: .Value },
 ]
 
 /// Whether the search words name a state themselves, which lifts the default of open ones.
@@ -486,7 +487,12 @@ fn run_pr_list(words: [str], s: Setup) -> Done needs { Wire, Exec } fails { Orig
     if !listed(["open", "closed", "merged", "all"], state) { fail Original {} }
     let search = a.last("search") ?? ""
     let labels = plain_labels(a)?
+    let app = a.last("app") ?? ""
     let author = a.last("author") ?? ""
+    if app != "" {
+        if author != "" { fail Original { said: "specify only `--author` or `--app`\n" } }
+        author = "app/$app"
+    }
     let assignee = a.last("assignee") ?? ""
     let base = a.last("base") ?? ""
     let head = a.last("head") ?? ""
@@ -500,7 +506,7 @@ fn run_pr_list(words: [str], s: Setup) -> Done needs { Wire, Exec } fails { Orig
         qualifier(mut q, "assignee", assignee)?
         qualifier(mut q, "author", author)?
         qualifier(mut q, "base", base)?
-        if a.has("draft") { q.push(" draft:true") }
+        if a.last("draft") is .Some(draft) { q.push(" draft:$draft") }
         qualifier(mut q, "head", head)?
         if st == "merged" { q.push(" is:merged") }
         for t in labels { q.push(t) }
@@ -509,7 +515,7 @@ fn run_pr_list(words: [str], s: Setup) -> Done needs { Wire, Exec } fails { Orig
         q.push(" type:pr")
         let whole = if search == "" { q[1..q.len()].clone() } else { "( $search )$q" }
         vars.push(pair("q", .Str(whole)))
-        // gh first asks which search types exist. If GitHub drops this one, the query fails and gh runs.
+        // gh probes available search types first. bh requires advanced issue search.
         query = "query($$q:String!,$$limit:Int!,$$after:String){search(query:$$q,type:ISSUE_ADVANCED,first:$$limit,after:$$after){nodes{...on PullRequest{$wanted}}pageInfo{hasNextPage endCursor}}}"
     } else {
         let states: str = if state == "open" { "OPEN" } else if state == "closed" { "CLOSED,MERGED" } else if state == "merged" { "MERGED" } else { "OPEN,CLOSED,MERGED" }

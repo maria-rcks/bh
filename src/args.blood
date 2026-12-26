@@ -1,7 +1,7 @@
 /// Flags the way cobra and pflag read them, for the commands covered here.
 namespace bh
 
-@derive(Copy, Eq) enum Kind { Switch, Value }
+@derive(Copy, Eq) enum Kind { Switch, Boolean, Value }
 
 struct Flag { name: str, short: u8 = 0, kind: Kind }
 
@@ -37,6 +37,16 @@ fn read_args(words: [str], known: [Flag]) -> Args fails { Original } {
             if long { if known[k].name == name { at = k } } else if known[k].short == w.byte(1) { at = k }
         }
         if at == known.len() { fail Original {} }
+        // Only flags whose callers inspect the value can accept an explicit false.
+        if known[at].kind is .Boolean {
+            if !long && eq != 2 { fail Original {} }
+            let raw = if eq == w.len() { "true" } else { w[eq + 1..w.len()].clone() }
+            let value = if listed(["1", "t", "T", "TRUE", "true", "True"], raw) { "true" }
+                else if listed(["0", "f", "F", "FALSE", "false", "False"], raw) { "false" }
+                else { fail Original {} }
+            a.flags.push(Given { name: known[at].name.clone(), value })
+            continue
+        }
         if known[at].kind is .Switch {
             if long && eq < w.len() || !long && w.len() > 2 { fail Original {} }
             a.flags.push(Given { name: known[at].name.clone(), value: "true" })
