@@ -1,50 +1,260 @@
-/// `gh api graphql` with fields, for documents that hold only queries.
+/// Request fields, JSON bodies, GraphQL payloads (queries and mutations), and input readers for `gh api`.
 namespace bh
 
-/// The JSON body gh would send, or the original when the document isn't plainly a read or a field
-/// needs more than its own text.
-fn query_body(a: Args) -> str fails { Original } {
+/// Reads all bytes from standard input, up to `BODY_LIMIT`. Standard input can only be read once.
+fn read_stdin_all(mut stdin_used: bool) -> std.bytes.Bytes needs { std.sys.Stdio } fails { Original } {
+    if stdin_used { fail Original { said: "gh: standard input can only be read once\n" } }
+    stdin_used = true
+    let got = try std.sys.Stdio.read_all_bytes(BODY_LIMIT)
+    match move got {
+        .Ok(b) => b
+        .Err(_) => fail Original { said: "gh: failed to read standard input\n" }
+    }
+}
+
+/// Reads all bytes from a file path, up to `BODY_LIMIT`.
+fn read_file_all(path: str) -> std.bytes.Bytes needs { std.sys.Fs } fails { Original } {
+    if path == "" { fail Original { said: "gh: input file path cannot be empty\n" } }
+    let buf = std.bytes.Bytes.new()
+    let got = try std.sys.Fs.read_into(path, mut buf)
+    if got is .Err(_) { fail Original { said: "gh: failed to read file \"$path\"\n" } }
+    if buf.len() > BODY_LIMIT { fail Original { said: "gh: input file \"$path\" exceeds maximum size\n" } }
+    buf
+}
+
+/// Substitutes `{owner}` and `{repo}` in a `-F` field value.
+fn resolve_field_placeholders(t: str, s: Setup) -> str fails { Original } {
+    if t.contains("{branch}") || has_branch_placeholder(t) {
+        fail Original { said: "gh: {branch} placeholder is not supported\n" }
+    }
+    let out = t.clone()
+    let needs_repo = out.contains("{owner}") || out.contains("{repo}")
+    if !needs_repo { return out }
+    let .Some(repo) = s.here else {
+        fail Original { said: "gh: could not resolve {owner}/{repo} placeholder outside a git repository\n" }
+    }
+    out = replace_all_str(out, "{owner}", repo.owner)
+    out = replace_all_str(out, "{repo}", repo.name)
+    out
+}
+
+/// Substitutes `{owner}`, `{repo}`, `:owner`, `:repo` in an endpoint path.
+fn resolve_path_placeholders(p: str, s: Setup) -> str fails { Original } {
+    if p.contains("{branch}") || has_branch_placeholder(p) {
+        fail Original { said: "gh: {branch}/:branch placeholder is not supported\n" }
+    }
+    let out = p.clone()
+    let needs_repo = out.contains("{owner}") || out.contains("{repo}") || has_colon_token(out, ":owner") || has_colon_token(out, ":repo")
+    if !needs_repo { return out }
+    let .Some(repo) = s.here else {
+        fail Original { said: "gh: could not resolve repository placeholder outside a git repository\n" }
+    }
+    out = replace_all_str(out, "{owner}", repo.owner)
+    out = replace_all_str(out, "{repo}", repo.name)
+    out = replace_colon_token(out, ":owner", repo.owner)
+    out = replace_colon_token(out, ":repo", repo.name)
+    out
+}
+
+fn has_branch_placeholder(p: str) -> bool { has_colon_token(p, ":branch") }
+
+fn has_colon_token(p: str, tok: str) -> bool {
+    let at: u64 = 0
+    let d: [u8] = p
+    loop {
+        let hit = std.bytes.find(d, at, d.len(), tok)
+        if hit >= d.len() { return false }
+        let end = hit + tok.len()
+        if end == d.len() || !word_part(d[end]) { return true }
+        at = end
+    }
+}
+
+fn replace_all_str(src: str, needle: str, with: str) -> str {
+    let d: [u8] = src
+    let out = std.bytes.Bytes.new()
+    let at: u64 = 0
+    loop {
+        let hit = std.bytes.find(d, at, d.len(), needle)
+        if hit >= d.len() {
+            out.push_bytes(d[at..d.len()])
+            break
+        }
+        out.push_bytes(d[at..hit])
+        out.push_str(with)
+        at = hit + needle.len()
+    }
+    out.to_str() ?? src.clone()
+}
+
+fn replace_colon_token(src: str, tok: str, with: str) -> str {
+    let d: [u8] = src
+    let out = std.bytes.Bytes.new()
+    let at: u64 = 0
+    loop {
+        let hit = std.bytes.find(d, at, d.len(), tok)
+        if hit >= d.len() {
+            out.push_bytes(d[at..d.len()])
+            break
+        }
+        let end = hit + tok.len()
+        if end == d.len() || !word_part(d[end]) {
+            out.push_bytes(d[at..hit])
+            out.push_str(with)
+            at = end
+        } else {
+            out.push_bytes(d[at..end])
+            at = end
+        }
+    }
+    out.to_str() ?? src.clone()
+}
+
+/// Parses a field key into path segments, e.g. `a[b][c]` -> `["a", "b", "c"]`,
+/// `labels[]` -> `["labels", ""]` (empty trailing segment means array append).
+fn parse_field_path(key: str) -> Vec<str> fails { Original } {
+    if key == "" { fail Original { said: "gh: field key cannot be empty\n" } }
+    let d: [u8] = key
+    let segs: Vec<str> = []
+    let i: u64 = 0
+    while i < d.len() && d[i] != '[' && d[i] != ']' { i += 1 }
+    if i == 0 || (i < d.len() && d[i] == ']') {
+        fail Original { said: "gh: invalid field key \"$key\"\n" }
+    }
+    segs.push(key[0..i].clone())
+    while i < d.len() {
+        if d[i] != '[' { fail Original { said: "gh: invalid field key \"$key\"\n" } }
+        i += 1
+        let start = i
+        while i < d.len() && d[i] != ']' && d[i] != '[' { i += 1 }
+        if i >= d.len() || d[i] != ']' { fail Original { said: "gh: invalid field key \"$key\"\n" } }
+        let seg = key[start..i].clone()
+        i += 1
+        if seg == "" && i < d.len() {
+            fail Original { said: "gh: nested fields inside array elements are not supported (\"$key\")\n" }
+        }
+        segs.push(seg)
+        if segs.len() > 32 { fail Original { said: "gh: field key nested too deeply (\"$key\")\n" } }
+    }
+    segs
+}
+
+/// Inserts `val` at `segs[idx..]` inside `pairs`.
+fn insert_path(move pairs: Vec<Pair>, segs: [str], idx: u64, val: J) -> Vec<Pair> fails { Original } {
+    let key = segs[idx].clone()
+    let is_leaf = idx + 1 == segs.len()
+    let is_arr_push = idx + 2 == segs.len() && segs[idx + 1] == ""
+    let out: Vec<Pair> = []
+    let found = false
+    for p in pairs {
+        if p.key != key {
+            out.push(Pair { key: p.key.clone(), val: p.val.clone() })
+            continue
+        }
+        found = true
+        if is_leaf {
+            if p.val is .Obj(_) || p.val is .Arr(_) {
+                fail Original { said: "gh: field \"$key\" conflicts with nested object or array\n" }
+            }
+            out.push(Pair { key: p.key.clone(), val: val.clone() })
+        } else if is_arr_push {
+            match p.val {
+                .Arr(xs) => {
+                    let next = xs.clone()
+                    next.push(val.clone())
+                    out.push(Pair { key: p.key.clone(), val: .Arr(next) })
+                }
+                _ => fail Original { said: "gh: field \"$key\" conflicts with non-array value\n" }
+            }
+        } else {
+            match p.val {
+                .Obj(sub) => {
+                    let next = insert_path(sub.clone(), segs, idx + 1, val.clone())?
+                    out.push(Pair { key: p.key.clone(), val: .Obj(next) })
+                }
+                _ => fail Original { said: "gh: field \"$key\" conflicts with non-object value\n" }
+            }
+        }
+    }
+    if !found {
+        if is_leaf {
+            out.push(Pair { key, val: val.clone() })
+        } else if is_arr_push {
+            out.push(Pair { key, val: .Arr([val.clone()]) })
+        } else {
+            let sub: Vec<Pair> = []
+            let next = insert_path(move sub, segs, idx + 1, val)?
+            out.push(Pair { key, val: .Obj(next) })
+        }
+    }
+    out
+}
+
+/// Builds the JSON object body for REST POST/PUT/PATCH/DELETE from `-f`/`-F` fields.
+fn rest_json_body(a: Args, s: Setup, mut stdin_used: bool) -> str needs { std.sys.Fs, std.sys.Stdio } fails { Original } {
     let top: Vec<Pair> = []
-    let vars: Vec<Pair> = []
     for g in a.flags {
         let typed = g.name == "field"
         if !typed && g.name != "raw-field" { continue }
-        let cut = g.value.find("=") ?? fail Original {}
+        let cut = g.value.find("=") ?? fail Original { said: "gh: field \"${g.value}\" must be in key=value format\n" }
         let key = g.value[0..cut].clone()
-        if key == "" || key.contains("[") || key.contains("]") { fail Original {} }
         let text = g.value[cut + 1..g.value.len()].clone()
-        let val: J = if typed { typed_value(text)? } else { .Str(text) }
-        let to_top = key == "query" || key == "operationName"
-        // Given twice is an error, which gh words.
-        for p in top { if p.key == key { fail Original {} } }
-        for p in vars { if p.key == key { fail Original {} } }
-        if to_top {
-            if !(val is .Str(_)) { fail Original {} }
-            top.push(Pair { key, val })
-        } else { vars.push(Pair { key, val }) }
+        let segs = parse_field_path(key)?
+        let val: J = if typed { typed_value_with(text, s, mut stdin_used)? } else { .Str(text) }
+        top = insert_path(move top, segs, 0, val)?
     }
-    let document: Option<str> = .None
-    for p in top { if p.key == "query" { if p.val is .Str(q) { document = .Some(q.clone()) } } }
-    let .Some(q) = document else { fail Original {} }
-    if !only_queries(q) { fail Original {} }
-    if vars.len() > 0 { top.push(Pair { key: "variables", val: .Obj(sort_pairs(move vars)) }) }
     let b = std.bytes.Bytes.new()
-    write_json(.Obj(sort_pairs(move top)), .Html, mut b)
-    b.to_str() ?? fail Original {}
+    write_json(sorted_json(.Obj(top)), .Html, mut b)
+    b.to_str() ?? fail Original { said: "gh: failed to encode JSON request body\n" }
 }
 
-/// The fields as the query of a GET, in the order and spelling that Go's `url.Values` gives them.
-fn field_query(a: Args) -> str fails { Original } {
+/// Builds the JSON body for `gh api graphql` from `-f`/`-F` fields, supporting both queries and mutations.
+fn graphql_body(a: Args, s: Setup, mut stdin_used: bool) -> str needs { std.sys.Fs, std.sys.Stdio } fails { Original } {
+    let top: Vec<Pair> = []
+    let vars: Vec<Pair> = []
+    let has_query = false
+    let has_op = false
+    for g in a.flags {
+        let typed = g.name == "field"
+        if !typed && g.name != "raw-field" { continue }
+        let cut = g.value.find("=") ?? fail Original { said: "gh: field \"${g.value}\" must be in key=value format\n" }
+        let key = g.value[0..cut].clone()
+        let text = g.value[cut + 1..g.value.len()].clone()
+        let val: J = if typed { typed_value_with(text, s, mut stdin_used)? } else { .Str(text) }
+        if key == "query" {
+            if has_query { fail Original { said: "gh: duplicate \"query\" field\n" } }
+            if !(val is .Str(_)) { fail Original { said: "gh: \"query\" field must be a string\n" } }
+            has_query = true
+            top.push(Pair { key, val })
+        } else if key == "operationName" {
+            if has_op { fail Original { said: "gh: duplicate \"operationName\" field\n" } }
+            if !(val is .Str(_)) { fail Original { said: "gh: \"operationName\" field must be a string\n" } }
+            has_op = true
+            top.push(Pair { key, val })
+        } else {
+            let segs = parse_field_path(key)?
+            vars = insert_path(move vars, segs, 0, val)?
+        }
+    }
+    if !has_query { fail Original { said: "gh: graphql request requires a \"query\" field or --input\n" } }
+    if vars.len() > 0 { top.push(Pair { key: "variables", val: .Obj(vars) }) }
+    let b = std.bytes.Bytes.new()
+    write_json(sorted_json(.Obj(top)), .Html, mut b)
+    b.to_str() ?? fail Original { said: "gh: failed to encode GraphQL JSON body\n" }
+}
+
+/// The fields as the query of a GET/HEAD or alongside `--input`, in Go's `url.Values` order and spelling.
+fn field_query_with(a: Args, s: Setup, mut stdin_used: bool) -> str needs { std.sys.Fs, std.sys.Stdio } fails { Original } {
     let all: Vec<Pair> = []
     for g in a.flags {
         let typed = g.name == "field"
         if !typed && g.name != "raw-field" { continue }
-        let cut = g.value.find("=") ?? fail Original {}
+        let cut = g.value.find("=") ?? fail Original { said: "gh: field \"${g.value}\" must be in key=value format\n" }
         let key = g.value[0..cut].clone()
-        if key == "" || key.contains("[") || key.contains("]") { fail Original {} }
-        for p in all { if p.key == key { fail Original {} } }
+        if key == "" { fail Original { said: "gh: field key cannot be empty\n" } }
         let text = g.value[cut + 1..g.value.len()].clone()
-        all.push(Pair { key, val: if typed { typed_value(text)? } else { .Str(text) } })
+        let val: J = if typed { typed_value_with(text, s, mut stdin_used)? } else { .Str(text) }
+        all.push(Pair { key, val })
     }
     let out: str = ""
     for p in sort_pairs(move all) {
@@ -74,30 +284,29 @@ fn query_part(s: str) -> str {
     b.to_str() ?? ""
 }
 
-/// `-F`: whole numbers, true, false and null have their own type, the rest is text.
-fn typed_value(t: str) -> J fails { Original } {
-    // A file, or a stand-in for the checkout's repository.
-    if t.starts_with("@") || has_placeholder(t) { fail Original {} }
-    for w in ["{owner}", "{repo}", "{branch}"] { if t.contains(w) { fail Original {} } }
-    if t == "true" { return .Bool(true) }
-    if t == "false" { return .Bool(false) }
-    if t == "null" { return .Null }
-    let d: [u8] = t
+/// `-F`: `@file`/`@-` reads text from file or stdin; `{owner}`/`{repo}` expand; whole numbers, true, false and null have their own type; the rest is text.
+fn typed_value_with(t: str, s: Setup, mut stdin_used: bool) -> J needs { std.sys.Fs, std.sys.Stdio } fails { Original } {
+    if t.starts_with("@") {
+        let src = t[1..t.len()].clone()
+        let raw = if src == "-" { read_stdin_all(mut stdin_used)? } else { read_file_all(src)? }
+        let txt = raw.to_str() ?? fail Original { said: "gh: field value from \"$src\" is not valid UTF-8\n" }
+        return .Str(txt)
+    }
+    let resolved = resolve_field_placeholders(t, s)?
+    if resolved == "true" { return .Bool(true) }
+    if resolved == "false" { return .Bool(false) }
+    if resolved == "null" { return .Null }
+    let d: [u8] = resolved
     let from: u64 = if d.len() > 0 && (d[0] == '-' || d[0] == '+') { 1 } else { 0 }
     let i = from
     while digit(d, i) { i += 1 }
-    if i == d.len() && i > from {
-        if i - from > 18 { fail Original {} }
-        let n = std.num.parse_i64(t[from..i]) ?? fail Original {}
-        return .Int(if d[0] == '-' { 0 - n } else { n })
+    if i == d.len() && i > from && i - from <= 18 {
+        let parsed: Option<i64> = try std.num.parse_i64(resolved[from..i])
+        if parsed is .Some(n) {
+            return .Int(if d[0] == '-' { 0 - n } else { n })
+        }
     }
-    .Str(t.clone())
-}
-
-fn post_query(s: Setup, mut l: Line, body: str, extra: [Header]) -> Reply needs { Wire } fails { Broken } {
-    let headers = base_headers(s)
-    for h in extra { headers.push(Header { name: h.name.clone(), value: h.value.clone() }) }
-    l.ask(Ask { host: API, path: "/graphql", body: body.clone(), headers, token: l.token.clone() })?
+    .Str(resolved)
 }
 
 /// The document says something other than what the GraphQL grammar allows a query to say.

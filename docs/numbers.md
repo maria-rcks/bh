@@ -1,5 +1,7 @@
 # Numbers
 
+These measurements describe the earlier read-only build. Its fallback paths no longer exist in the standalone client.
+
 Measured with `bench/run.sh --rivals` and `bench/run.sh --rivals --second`, which fetch and build the other clients first (`bench/rivals.sh` says what that needs); `bench/publish.py` writes them here and draws the README's picture. bench/results has the files, also those of the comparison between versions of bh.
 
 <!-- numbers -->

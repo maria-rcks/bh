@@ -23,7 +23,7 @@ fn worded_trouble(s: Setup, r: Reply, path: str, instead: str) -> str fails { Or
         rest = message[i..message.len()].clone()
     }
     let text = if message == "" { "HTTP ${r.status} ($at)\n" } else { "HTTP ${r.status}: $first ($at)$rest\n" }
-    if r.status == 401 { return "${text}Try authenticating with:  gh auth ${if s.renewable && r.login { "refresh" } else { "login" }} -h github.com\n" }
+    if r.status == 401 { return "${text}Set GH_TOKEN or GITHUB_TOKEN to a valid GitHub token.\n" }
     let sso = sso_note(r)
     if sso != "" { return "$text$sso" }
     if missing_scope(r) is .Some(w) { return "$text${scope_note(w)}\n" }
@@ -147,7 +147,7 @@ fn missing_scope(r: Reply) -> Option<str> {
     .None
 }
 
-fn scope_note(w: str) -> str { "This API operation needs the \"$w\" scope. To request it, run:  gh auth refresh -h github.com -s $w" }
+fn scope_note(w: str) -> str { "This API operation needs the \"$w\" scope. Use a token with that scope." }
 
 /// Go's guess whether bytes are text, from the first 512. `.None` for text that starts like a known kind
 /// of file, which Go may take for one.

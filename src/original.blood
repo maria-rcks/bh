@@ -1,79 +1,10 @@
-/// Handing a call to the original `gh`.
 namespace bh
 
-/// The end of a call that has printed nothing. With `said` empty the original runs it instead, which is
-/// safe since only reading calls get here. After GitHub has answered, that would ask and count twice, so
-/// what gh would have said goes into `said`: the whole of standard error, with `code` as the exit status.
+/// A command error. An empty message means the requested syntax is unsupported.
 pub struct Original { said: str = "", code: u8 = 1 }
 
 extern service Exec {
-    fn execv(@ptr path: [u8], @ptr argv: [u64]) -> i32 fails { std.os.Errno } = "execv";
-    /// Finds a text's own first byte, so this is where the text lies.
-    fn place(@ptr text: [u8], first: i32) -> u64 = "strchr";
     fn fcntl(fd: i32, cmd: i32) -> i32 = "fcntl";
 }
 
-/// Always absolute, so a replacement named `gh` on `PATH` can never find itself.
-const ORIGINALS: [str; 4] = ["/usr/bin/gh", "/opt/homebrew/bin/gh", "/usr/local/bin/gh", "/home/linuxbrew/.linuxbrew/bin/gh"]
-
-fn file_id(path: str) -> Option<std.sys.FileId> needs { std.sys.Fs } {
-    try { std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(path))?.file_id() } catch { std.sys.IoError { .. } => .None }
-}
-
-/// `BLOOD_GH_ORIGINAL` when it is an absolute path, else the first candidate that isn't this program.
-fn original_path() -> Option<str> needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
-    // One that can't be read as it is means some gh, and no other may take its place.
-    if std.sys.Env.var_bytes("BLOOD_GH_ORIGINAL") is .Some(v) { if !is_utf8(v.view_of()) { return .None } }
-    if std.sys.Env.var("BLOOD_GH_ORIGINAL") is .Some(p) {
-        if p.starts_with("/") { return .Some(p.clone()) }
-    }
-    let own: Option<std.sys.FileId> = try { file_id(std.sys.Process.self_path()?) } catch { std.sys.IoError { .. } => .None }
-    for p in ORIGINALS {
-        let id = file_id(p)
-        if id is .None || id == own { continue }
-        return .Some(p.clone())
-    }
-    .None
-}
-
-/// Whether this machine has no other gh at all. Then bh stands in for gh 2.108.0 and says what it can't do.
-fn no_gh() -> bool needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
-    if std.sys.Env.var_bytes("BLOOD_GH_ORIGINAL") is .Some(v) { if v.len() > 0 { return false } }
-    original_path() is .None
-}
-
-const NOT_HERE: str = "gh: this needs GitHub's own gh, which isn't installed here: https://cli.github.com\nbh, which stands in for it, answers most reads, some only with --json, and changes nothing on GitHub: https://github.com/maria-rcks/bh#what-it-answers\n"
-
-/// Becomes the original with the same arguments, byte for byte. Returns only when that failed.
-fn run_original() -> u8 needs { Exec, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } {
-    let path = std.bytes.Bytes.new()
-    // A path is bytes, whether they are text or not.
-    if std.sys.Env.var_bytes("BLOOD_GH_ORIGINAL") is .Some(v) { if v.len() > 0 && v.view_of()[0] == '/' { path.push_bytes(v) } }
-    if path.len() == 0 { if original_path() is .Some(p) { path.push_str(p) } }
-    if path.len() == 0 {
-        std.sys.Stdio.eprintln("gh: the original gh was not found; set BLOOD_GH_ORIGINAL to its absolute path")
-        return 127
-    }
-    // The path and all words in one buffer, each with a zero at its end. `argv` points into it, so it must
-    // not grow after that.
-    let text = std.bytes.Bytes.new()
-    text.push_bytes(path.view_of())
-    text.push_byte(0)
-    let starts: Vec<u64> = [text.len()]
-    text.push_str("gh\0")
-    let i: u64 = 0
-    while std.sys.Env.arg_bytes(i) is .Some(a) {
-        starts.push(text.len())
-        text.push_bytes(a)
-        text.push_byte(0)
-        i += 1
-    }
-    let all = text.view_of()
-    let argv: Vec<u64> = []
-    for s in starts { argv.push(Exec.place(all[s..], all[s].to_i32())) }
-    argv.push(0u64)
-    try { let _ = Exec.execv(all, argv)? } catch {
-        std.os.Errno { code } => std.sys.Stdio.eprintln("gh: cannot run ${std.text.from_utf8_lossy(path.view_of())}: ${std.sys.io_of(code, "")}")
-    }
-    127
-}
+const NOT_HERE: str = "bh: unsupported command, options or configuration. See bh --help.\n"

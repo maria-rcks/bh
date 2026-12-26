@@ -225,8 +225,7 @@ fn run_run_view(words: [str], s: Setup) -> Done needs { Wire, Exec, Ground, std.
     if s.newer() && s.agent != "" && text_at(run, "status")? != "completed" {
         let n = pull_of_run(s, mut line, repo, run)
         if n > 0 {
-            next_line(s, mut line)?
-            done.before = checks_hint(s, mut line, "https://github.com/${repo.owner}/${repo.name}/pull/$n")
+            done.before = checks_hint("https://github.com/${repo.owner}/${repo.name}/pull/$n")
         }
     }
     done
@@ -265,4 +264,454 @@ fn pull_of_run(s: Setup, mut l: Line, repo: Repo, run: J) -> i64 needs { Wire, E
         Broken { .. } => 0
     }
     got
+}
+
+const RUN_RERUN_FLAGS: [Flag; 4] = [
+    Flag { name: "repo", short: 'R', kind: .Value },
+    Flag { name: "debug", short: 'd', kind: .Switch },
+    Flag { name: "failed", kind: .Switch },
+    Flag { name: "job", short: 'j', kind: .Value },
+]
+
+const RUN_CANCEL_FLAGS: [Flag; 2] = [
+    Flag { name: "repo", short: 'R', kind: .Value },
+    Flag { name: "force", kind: .Switch },
+]
+
+const RUN_DELETE_FLAGS: [Flag; 2] = [
+    Flag { name: "repo", short: 'R', kind: .Value },
+    Flag { name: "yes", short: 'y', kind: .Switch },
+]
+
+const WORKFLOW_FIELDS: [str; 4] = ["id", "name", "path", "state"]
+
+const WORKFLOW_LIST_FLAGS: [Flag; 5] = [
+    Flag { name: "repo", short: 'R', kind: .Value },
+    Flag { name: "all", short: 'a', kind: .Switch },
+    Flag { name: "limit", short: 'L', kind: .Value },
+    Flag { name: "json", kind: .Value },
+    Flag { name: "jq", short: 'q', kind: .Value },
+]
+
+const WORKFLOW_VIEW_FLAGS: [Flag; 3] = [
+    Flag { name: "repo", short: 'R', kind: .Value },
+    Flag { name: "ref", short: 'r', kind: .Value },
+    Flag { name: "yaml", short: 'y', kind: .Switch },
+]
+
+const WORKFLOW_RUN_FLAGS: [Flag; 5] = [
+    Flag { name: "repo", short: 'R', kind: .Value },
+    Flag { name: "ref", short: 'r', kind: .Value },
+    Flag { name: "field", short: 'F', kind: .Value },
+    Flag { name: "raw-field", short: 'f', kind: .Value },
+    Flag { name: "json", kind: .Switch },
+]
+
+const WORKFLOW_TOGGLE_FLAGS: [Flag; 1] = [
+    Flag { name: "repo", short: 'R', kind: .Value },
+]
+
+const STDIN_LIMIT: u64 = 1_048_576
+
+/// Native GitHub Actions commands (`run rerun/cancel/delete`, `workflow list/ls/view/run/enable/disable`).
+/// Always fails closed with an error message rather than falling back to `gh`.
+fn actions_command(group: str, verb: str, words: [str], s: Setup) -> Done needs { Wire, Outside, Exec, Ground } fails { Original, Broken } {
+    try {
+        actions_dispatch(group, verb, words, s)?
+    } catch {
+        Original { said, code } => {
+            if said != "" { fail Original { said, code } }
+            fail Original { said: "gh $group $verb: unsupported arguments or unexpected response\n", code }
+        }
+        Broken { step } => fail Broken { step }
+    }
+}
+
+fn actions_dispatch(group: str, verb: str, words: [str], s: Setup) -> Done needs { Wire, Outside, Exec, Ground } fails { Original, Broken } {
+    if group == "run" {
+        if verb == "rerun" { return run_run_rerun(words, s)? }
+        if verb == "cancel" { return run_run_cancel(words, s)? }
+        if verb == "delete" { return run_run_delete(words, s)? }
+        fail Original { said: "gh run $verb: unsupported subcommand\n" }
+    }
+    if group == "workflow" {
+        if verb == "list" || verb == "ls" { return run_workflow_list(words, s)? }
+        if verb == "view" { return run_workflow_view(words, s)? }
+        if verb == "run" { return run_workflow_run(words, s)? }
+        if verb == "enable" { return run_workflow_toggle(words, s, true)? }
+        if verb == "disable" { return run_workflow_toggle(words, s, false)? }
+        fail Original { said: "gh workflow $verb: unsupported subcommand\n" }
+    }
+    fail Original { said: "gh $group $verb: unsupported command\n" }
+}
+
+fn actions_args(words: [str], known: [Flag], label: str) -> Args fails { Original } {
+    try { read_args(words, known)? } catch {
+        Original { said, code } => {
+            if said != "" { fail Original { said, code } }
+            fail Original { said: "$label: unsupported flag or invalid arguments\n", code }
+        }
+    }
+}
+
+fn actions_repo(a: Args, s: Setup, label: str) -> Repo fails { Original } {
+    try { repo_flag(a, s)? } catch {
+        Original { said, code } => {
+            if said != "" { fail Original { said, code } }
+            if a.has("repo") { fail Original { said: "$label: invalid repository; expected OWNER/REPO\n", code } }
+            fail Original { said: "gh: can't tell which repository on GitHub this folder belongs to. Name it with -R OWNER/REPO.\n", code }
+        }
+    }
+}
+
+fn actions_id(raw: str, kind: str, label: str) -> str fails { Original } {
+    try { plain_id(raw)? } catch {
+        Original { said, code } => {
+            if said != "" { fail Original { said, code } }
+            fail Original { said: "$label: invalid $kind '$raw'\n", code }
+        }
+    }
+}
+
+fn actions_done(text: str) -> Done {
+    let out = std.bytes.Bytes.new()
+    out.push_str(text)
+    Done { out, deaf: true }
+}
+
+
+fn path_encode(path: str) -> str {
+    let b = std.bytes.Bytes.new()
+    let d: [u8] = path
+    for c in d {
+        if word_part(c) || c == '-' || c == '.' || c == '~' || c == '/' {
+            b.push_byte(c)
+        } else {
+            b.push_byte('%')
+            b.push_byte(UPPER_HEX.byte((c >> 4).to_u64()))
+            b.push_byte(UPPER_HEX.byte((c & 15).to_u64()))
+        }
+    }
+    b.to_str() ?? ""
+}
+
+fn workflow_file_name(path: str) -> str {
+    if path == "" { return "" }
+    let parts = path.split("/")
+    parts[parts.len() - 1].clone()
+}
+
+fn is_workflow_file_or_id(w: str) -> bool {
+    let d: [u8] = w
+    if d.len() == 0 { return false }
+    let digits = true
+    for i in 0..d.len() {
+        if d[i] >= 0x80 { return false }
+        if !digit(d, i) { digits = false }
+    }
+    if digits { return d.len() <= 18 }
+    let low = std.text.ascii_lower_str(w)
+    if !(low.ends_with(".yml") || low.ends_with(".yaml")) { return false }
+    for c in d { if !(word_part(c) || c == '-' || c == '.' || c == '~') { return false } }
+    true
+}
+
+fn resolve_workflow(s: Setup, mut l: Line, repo: Repo, wanted: str, all: bool, label: str) -> J needs { Wire, Exec } fails { Original, Broken } {
+    if wanted == "" { fail Original { said: "$label: workflow ID, filename, or name is required\n" } }
+    let base = "/repos/${repo.owner}/${repo.name}/actions"
+    let prefix = ".github/workflows/"
+    if wanted.starts_with(prefix) {
+        let tail = wanted[prefix.len()..wanted.len()].clone()
+        if !tail.contains("/") && is_workflow_file_or_id(tail) {
+            return workflow_by_id(s, mut l, base, tail)?
+        }
+    }
+    if is_workflow_file_or_id(wanted) {
+        return workflow_by_id(s, mut l, base, wanted)?
+    }
+    workflow_by_name(s, mut l, base, repo, wanted, all)?
+}
+
+fn read_workflow_stdin(label: str) -> std.bytes.Bytes needs { std.sys.Stdio } fails { Original } {
+    let buf = std.bytes.Bytes.new()
+    loop {
+        let n = try { std.sys.Stdio.read_in(mut buf)? } catch {
+            std.sys.IoError { .. } => fail Original { said: "$label: failed to read standard input\n" }
+        }
+        if n == 0 { return buf }
+        if buf.len() > STDIN_LIMIT { fail Original { said: "$label: standard input exceeds 1 MiB limit\n" } }
+    }
+}
+
+fn run_run_rerun(words: [str], s: Setup) -> Done needs { Wire, Exec } fails { Original, Broken } {
+    let label = "gh run rerun"
+    let a = actions_args(words, RUN_RERUN_FLAGS, label)?
+    if a.has("failed") && a.has("job") {
+        fail Original { said: "$label: cannot use --failed and --job together\n" }
+    }
+    let body: str = if a.has("debug") { "{\"enable_debug_logging\":true}" } else { "" }
+    if a.has("job") {
+        if a.rest.len() != 0 { fail Original { said: "$label: cannot specify both a run ID and --job\n" } }
+        let job_id = actions_id(a.last("job") ?? "", "job ID", label)?
+        let repo = actions_repo(a, s, label)?
+        let _ = send_json(s, "POST", "/repos/${repo.owner}/${repo.name}/actions/jobs/$job_id/rerun", body)?
+        return actions_done("Requested rerun of job $job_id\n")
+    }
+    if a.rest.len() == 0 { fail Original { said: "$label: run ID or --job is required\n" } }
+    if a.rest.len() > 1 { fail Original { said: "$label: too many arguments\n" } }
+    let run_id = actions_id(a.rest[0], "run ID", label)?
+    let repo = actions_repo(a, s, label)?
+    let suffix = if a.has("failed") { "rerun-failed-jobs" } else { "rerun" }
+    let _ = send_json(s, "POST", "/repos/${repo.owner}/${repo.name}/actions/runs/$run_id/$suffix", body)?
+    if a.has("failed") { return actions_done("Requested rerun of failed jobs for run $run_id\n") }
+    actions_done("Requested rerun of run $run_id\n")
+}
+
+fn run_run_cancel(words: [str], s: Setup) -> Done needs { Wire, Exec } fails { Original, Broken } {
+    let label = "gh run cancel"
+    let a = actions_args(words, RUN_CANCEL_FLAGS, label)?
+    if a.rest.len() == 0 { fail Original { said: "$label: run ID is required\n" } }
+    if a.rest.len() > 1 { fail Original { said: "$label: too many arguments\n" } }
+    let run_id = actions_id(a.rest[0], "run ID", label)?
+    let repo = actions_repo(a, s, label)?
+    let suffix = if a.has("force") { "force-cancel" } else { "cancel" }
+    let _ = send_json(s, "POST", "/repos/${repo.owner}/${repo.name}/actions/runs/$run_id/$suffix", "")?
+    actions_done("Request to cancel workflow $run_id submitted.\n")
+}
+
+fn run_run_delete(words: [str], s: Setup) -> Done needs { Wire, Exec } fails { Original, Broken } {
+    let label = "gh run delete"
+    let a = actions_args(words, RUN_DELETE_FLAGS, label)?
+    if a.rest.len() == 0 { fail Original { said: "$label: run ID is required\n" } }
+    if a.rest.len() > 1 { fail Original { said: "$label: too many arguments\n" } }
+    let run_id = actions_id(a.rest[0], "run ID", label)?
+    let repo = actions_repo(a, s, label)?
+    if !a.has("yes") {
+        fail Original { said: "$label: pass --yes to confirm deleting workflow run $run_id\n" }
+    }
+    let _ = send_json(s, "DELETE", "/repos/${repo.owner}/${repo.name}/actions/runs/$run_id", "")?
+    actions_done("Deleted workflow run $run_id\n")
+}
+
+fn export_workflow(w: J, fields: [str]) -> J fails { Original } {
+    let out: Vec<Pair> = []
+    for f in fields {
+        let v: J = match f {
+            "id" => int_of(w, "id")?
+            _ => str_of(w, f)?
+        }
+        out.push(Pair { key: f.clone(), val: v })
+    }
+    .Obj(sort_pairs(move out))
+}
+
+fn run_workflow_list(words: [str], s: Setup) -> Done needs { Wire, Exec } fails { Original, Broken } {
+    let label = "gh workflow list"
+    let a = actions_args(words, WORKFLOW_LIST_FLAGS, label)?
+    if a.rest.len() != 0 { fail Original { said: "$label: unexpected arguments\n" } }
+    let export = a.has("json")
+    if a.has("jq") && !export { fail Original { said: "$label: --jq requires --json\n" } }
+    let fields: Vec<str> = if export {
+        try { json_fields(a, WORKFLOW_FIELDS)? } catch {
+            Original { said, code } => {
+                if said != "" { fail Original { said, code } }
+                fail Original { said: "$label: invalid --json field; allowed: id, name, path, state\n", code }
+            }
+        }
+    } else { [] }
+    if export {
+        try { check_filter(a, s)? } catch {
+            Original { said, code } => {
+                if said != "" { fail Original { said, code } }
+                fail Original { said: "$label: unsupported --jq expression\n", code }
+            }
+        }
+    }
+    let limit = try { read_number(a.last("limit") ?? "50")? } catch {
+        Original { said, code } => {
+            if said != "" { fail Original { said, code } }
+            fail Original { said: "$label: invalid --limit value\n", code }
+        }
+    }
+    let repo = actions_repo(a, s, label)?
+    let base = "/repos/${repo.owner}/${repo.name}/actions"
+    let line = open_line(s, API)?
+    defer close_line(move line)
+    let all = a.has("all")
+    let kept: Vec<J> = []
+    for w in all_workflows(s, mut line, base, "failed to get workflows: ")? {
+        if kept.len().to_i64() >= limit { break }
+        if text_at(w, "path")? == "" { continue }
+        let state = text_at(w, "state")?
+        if state == "active" || (all && (state == "disabled_manually" || state == "disabled_inactivity")) {
+            kept.push(w.clone())
+        }
+    }
+    if export {
+        let out: Vec<J> = []
+        for w in kept { out.push(export_workflow(w, fields)?) }
+        return print_export(.Arr(out), a, s)?
+    }
+    let d = Done { out: std.bytes.Bytes.new(), deaf: true }
+    for w in kept {
+        d.out.push_str("${text_at(w, "name")?}\t${text_at(w, "state")?}\t${whole_at(w, "id")?}\n")
+    }
+    d
+}
+
+fn run_workflow_view(words: [str], s: Setup) -> Done needs { Wire, Exec } fails { Original, Broken } {
+    let label = "gh workflow view"
+    let a = actions_args(words, WORKFLOW_VIEW_FLAGS, label)?
+    if a.rest.len() == 0 { fail Original { said: "$label: workflow ID, filename, or name is required\n" } }
+    if a.rest.len() > 1 { fail Original { said: "$label: too many arguments\n" } }
+    let yaml = a.has("yaml")
+    if a.has("ref") && !yaml { fail Original { said: "$label: --ref requires --yaml\n" } }
+    let ref_name = a.last("ref") ?? ""
+    if a.has("ref") && ref_name == "" { fail Original { said: "$label: --ref cannot be empty\n" } }
+    let repo = actions_repo(a, s, label)?
+    let base = "/repos/${repo.owner}/${repo.name}/actions"
+    let line = open_line(s, API)?
+    defer close_line(move line)
+    let w = resolve_workflow(s, mut line, repo, a.rest[0], true, label)?
+    let wf_path = text_at(w, "path")?
+    if yaml {
+        if wf_path == "" { fail Original { said: "$label: workflow has no file path\n" } }
+        next_line(s, mut line)?
+        let ref_q = if ref_name == "" { "" } else { "?ref=${query_part(ref_name)}" }
+        let file = rest(s, mut line, "/repos/${repo.owner}/${repo.name}/contents/${path_encode(wf_path)}$ref_q", "failed to get workflow file: ")?
+        let enc = text_at(file, "encoding")?
+        if enc != "base64" { fail Original { said: "$label: unexpected workflow file encoding '$enc'\n" } }
+        let packed = std.bytes.Bytes.new()
+        let content = text_at(file, "content")?
+        let raw: [u8] = content
+        for c in raw { if c != 10 && c != 13 { packed.push_byte(c) } }
+        let plain = std.enc.base64_decode_vec(packed.view_of(), .Standard) ?? fail Original { said: "$label: invalid base64 in workflow file\n" }
+        return Done { out: std.bytes.Bytes.from_vec(move plain), deaf: true }
+    }
+    let wf_id = whole_at(w, "id")?
+    let wf_name = text_at(w, "name")?
+    let wf_file = workflow_file_name(wf_path)
+    next_line(s, mut line)?
+    let runs_doc = rest(s, mut line, "$base/workflows/$wf_id/runs?per_page=5&exclude_pull_requests=true", "failed to get workflow runs: ")?
+    let total = whole_at(runs_doc, "total_count")?
+    let runs = list_at(runs_doc, "workflow_runs")?
+    let d = Done { out: std.bytes.Bytes.new(), deaf: true }
+    d.out.push_str("$wf_name - $wf_file\nID: $wf_id\n\nTotal runs $total\n")
+    if runs.len() > 0 {
+        d.out.push_str("Recent runs\n")
+        for r in runs {
+            let status = text_at(r, "status")?
+            let state = if status == "completed" { text_at(r, "conclusion")? } else { status }
+            let title = text_at(r, "display_title")?
+            if title == "" { title = text_at(r, "name")? }
+            d.out.push_str("$state\t$title\t$wf_name\t${text_at(r, "head_branch")?}\t${text_at(r, "event")?}\t${whole_at(r, "id")?}\n")
+        }
+    }
+    if wf_file != "" {
+        d.out.push_str("\nTo see more runs for this workflow, try: gh run list --workflow=$wf_file\n")
+        d.out.push_str("To see the YAML for this workflow, try: gh workflow view $wf_file --yaml\n")
+    }
+    d
+}
+
+fn parse_workflow_inputs(a: Args, label: str) -> Option<J> needs { Outside } fails { Original } {
+    if a.has("json") {
+        let raw = read_workflow_stdin(label)?
+        let parsed = try { parse_json(raw.view_of(), true)? } catch {
+            BadJson { .. } => fail Original { said: "$label: invalid JSON on standard input\n" }
+        }
+        let .Obj(_) = parsed else { fail Original { said: "$label: JSON input must be an object\n" } }
+        return .Some(parsed)
+    }
+    let pairs: Vec<Pair> = []
+    let read_stdin = false
+    for g in a.flags {
+        let from_file = g.name == "field"
+        if !from_file && g.name != "raw-field" { continue }
+        let cut = g.value.find("=") ?? fail Original { said: "$label: field '${g.value}' must be in key=value format\n" }
+        let key = g.value[0..cut].clone()
+        if key == "" { fail Original { said: "$label: field key cannot be empty\n" } }
+        let raw_val = g.value[cut + 1..g.value.len()].clone()
+        let val: str = if from_file && raw_val.starts_with("@") {
+            let src = raw_val[1..raw_val.len()].clone()
+            if src == "-" {
+                if read_stdin { fail Original { said: "$label: cannot read standard input more than once\n" } }
+                read_stdin = true
+                let bytes = read_workflow_stdin(label)?
+                bytes.to_str() ?? fail Original { said: "$label: standard input is not valid UTF-8\n" }
+            } else {
+                if src == "" { fail Original { said: "$label: file path after @ cannot be empty\n" } }
+                std.sys.Fs.read_text(src) ?? fail Original { said: "$label: failed to read file '$src'\n" }
+            }
+        } else { raw_val }
+        pairs.push(Pair { key, val: .Str(val) })
+    }
+    if pairs.len() == 0 { return .None }
+    .Some(.Obj(sort_pairs(move pairs)))
+}
+
+struct WorkflowTarget { id: i64, name: str, path: str, state: str, ref_name: str }
+
+fn fetch_workflow_target(s: Setup, repo: Repo, wanted: str, all: bool, ref_name: str, need_ref: bool, label: str) -> WorkflowTarget needs { Wire, Exec } fails { Original, Broken } {
+    let line = open_line(s, API)?
+    defer close_line(move line)
+    let w = resolve_workflow(s, mut line, repo, wanted, all, label)?
+    let id = whole_at(w, "id")?
+    let name = text_at(w, "name")?
+    let path = text_at(w, "path")?
+    let state = text_at(w, "state")?
+    let resolved_ref = ref_name.clone()
+    if need_ref && resolved_ref == "" {
+        if state == "disabled_manually" || state == "disabled_inactivity" {
+            fail Original { said: "$label: workflow '$name' is disabled\n" }
+        }
+        next_line(s, mut line)?
+        let repo_doc = rest(s, mut line, "/repos/${repo.owner}/${repo.name}", "failed to get repository: ")?
+        resolved_ref = text_at(repo_doc, "default_branch")?
+        if resolved_ref == "" {
+            fail Original { said: "$label: could not determine default branch; pass --ref\n" }
+        }
+    }
+    WorkflowTarget { id, name, path, state, ref_name: resolved_ref }
+}
+
+fn run_workflow_run(words: [str], s: Setup) -> Done needs { Wire, Outside, Exec } fails { Original, Broken } {
+    let label = "gh workflow run"
+    let a = actions_args(words, WORKFLOW_RUN_FLAGS, label)?
+    if a.rest.len() == 0 { fail Original { said: "$label: workflow ID, filename, or name is required\n" } }
+    if a.rest.len() > 1 { fail Original { said: "$label: too many arguments\n" } }
+    if a.has("json") && (a.has("field") || a.has("raw-field")) {
+        fail Original { said: "$label: cannot use --json with -f/--raw-field or -F/--field\n" }
+    }
+    let ref_name = a.last("ref") ?? ""
+    if a.has("ref") && ref_name == "" { fail Original { said: "$label: --ref cannot be empty\n" } }
+    let repo = actions_repo(a, s, label)?
+    let inputs = parse_workflow_inputs(a, label)?
+    let wf = fetch_workflow_target(s, repo, a.rest[0], false, ref_name, true, label)?
+    if wf.state == "disabled_manually" || wf.state == "disabled_inactivity" {
+        fail Original { said: "$label: workflow '${wf.name}' is disabled\n" }
+    }
+    let payload: Vec<Pair> = [pair("ref", .Str(wf.ref_name.clone()))]
+    if inputs is .Some(v) { payload.push(pair("inputs", v)) }
+    let body = encode_json(.Obj(sort_pairs(move payload)))?
+    let res = send_json(s, "POST", "/repos/${repo.owner}/${repo.name}/actions/workflows/${wf.id}/dispatches", body)?
+    let target = workflow_file_name(wf.path)
+    if target == "" { target = wf.name }
+    let msg = "Created workflow_dispatch event for $target at ${wf.ref_name}\n"
+    if res.get("html_url") is .Some(.Str(u)) {
+        if u != "" { msg.push("$u\n") }
+    }
+    actions_done(msg)
+}
+
+fn run_workflow_toggle(words: [str], s: Setup, enable: bool) -> Done needs { Wire, Exec } fails { Original, Broken } {
+    let label = if enable { "gh workflow enable" } else { "gh workflow disable" }
+    let a = actions_args(words, WORKFLOW_TOGGLE_FLAGS, label)?
+    if a.rest.len() == 0 { fail Original { said: "$label: workflow ID, filename, or name is required\n" } }
+    if a.rest.len() > 1 { fail Original { said: "$label: too many arguments\n" } }
+    let repo = actions_repo(a, s, label)?
+    let wf = fetch_workflow_target(s, repo, a.rest[0], enable, "", false, label)?
+    let action = if enable { "enable" } else { "disable" }
+    let _ = send_json(s, "PUT", "/repos/${repo.owner}/${repo.name}/actions/workflows/${wf.id}/$action", "")?
+    actions_done("${if enable { "Enabled" } else { "Disabled" }} ${wf.name}\n")
 }

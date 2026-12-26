@@ -125,8 +125,7 @@ fn plain_view(a: Args, s: Setup, issue: bool) -> Done needs { Wire, Exec, std.sy
     load_pages(s, mut line, mut it, long)?
     let d = Done { out: std.bytes.Bytes.new(), deaf: true }
     if !issue && s.agent != "" && s.newer() && !listed(["MERGED", "CLOSED"], text_at(it, "state")?) {
-        next_line(s, mut line)?
-        d.before = listen_hint(s, mut line, text_at(it, "url")?)
+        d.before = listen_hint(text_at(it, "url")?)
     }
     if talk { talk_text(it, mut d.out)? } else if issue { print_issue(it, projects, mut d.out)? } else { print_pull(it, projects, mut d.out)? }
     d
@@ -320,8 +319,7 @@ fn run_plain(a: Args, s: Setup) -> Done needs { Wire, Exec, std.sys.Env } fails 
     let hint = ""
     let number = pull_of_run(s, mut line, repo, run)
     if number > 0 && s.newer() && s.agent != "" && text_at(run, "status")? != "completed" {
-        next_line(s, mut line)?
-        hint = checks_hint(s, mut line, "https://github.com/${repo.owner}/${repo.name}/pull/$number")
+        hint = checks_hint("https://github.com/${repo.owner}/${repo.name}/pull/$number")
     }
     // gh has printed the hint by now, whatever comes next.
     let d = try { shown_run(a, s, mut line, repo, run, jobs, wanted, workflow, number)? } catch {

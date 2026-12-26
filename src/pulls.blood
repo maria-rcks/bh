@@ -298,6 +298,12 @@ fn read_target(a: Args, s: Setup, issue: bool) -> (Repo, i64) fails { Original }
         // What may follow the number doesn't change it, but keep to the plain forms.
         if parts.len() > 5 || (parts.len() == 5 && !listed(["", "files", "commits", "checks", "changes"], parts[4])) { fail Original {} }
         if !repo_part(parts[0]) || !repo_part(parts[1]) { fail Original {} }
+        if a.last("repo") is .Some(explicit) {
+            let repo = read_repo(explicit)?
+            if !std.text.eq_ignore_ascii_case(repo.owner, parts[0]) || !std.text.eq_ignore_ascii_case(repo.name, parts[1]) {
+                fail Original { said: "bh: repository in the URL conflicts with --repo\n" }
+            }
+        }
         return (Repo { owner: parts[0].clone(), name: parts[1].clone() }, n)
     }
     let n = read_number(t[(if t.starts_with("#") { 1 } else { 0 })..t.len()])?
@@ -342,8 +348,7 @@ fn run_view(words: [str], s: Setup, issue: bool) -> Done needs { Wire, Exec, std
     if hints && !listed(["MERGED", "CLOSED"], text_at(it, "state")?) {
         let url: str = if fields.contains("url") { text_at(it, "url")? } else { "" }
         if url == "" { url = "https://github.com/${repo.owner}/${repo.name}/pull/$number" }
-        next_line(s, mut line)?
-        done.before = listen_hint(s, mut line, url)
+        done.before = listen_hint(url)
     }
     done
 }
@@ -563,4 +568,563 @@ fn run_pr_list(words: [str], s: Setup) -> Done needs { Wire, Exec } fails { Orig
         d.out.push_str("${whole_at(n, "number")?}\t${one_space(text_at(n, "title")?)}\t$branch\t$now\t${time_text(n, "createdAt")?}\n")
     }
     d
+}
+
+// --- Native pull request write actions ---
+
+fn pr_refuse(verb: str, why: str) -> Original {
+    Original { said: "gh pr $verb: $why\n", code: 1 }
+}
+
+fn pr_done_line(line: str) -> Done {
+    let out = std.bytes.Bytes.new()
+    out.push_str(line)
+    if !line.ends_with("\n") { out.push_byte(10) }
+    Done { out }
+}
+
+fn pr_url(repo: Repo, number: i64) -> str {
+    "https://github.com/${repo.owner}/${repo.name}/pull/$number"
+}
+
+fn pr_json_str(v: J, key: str) -> str {
+    if v.get(key) is .Some(val) {
+        if val is .Str(s) { return s.clone() }
+    }
+    ""
+}
+
+fn pr_json_int(v: J, key: str) -> i64 {
+    if v.get(key) is .Some(val) {
+        match val {
+            .Int(n) => return n
+            .Num(x) => if x == x.trunc() && x <= 9007199254740991.0 && x >= -9007199254740991.0 { return x.to_i64() }
+            _ => ()
+        }
+    }
+    0
+}
+
+fn pr_json_bool(v: J, key: str, fallback: bool) -> bool {
+    if v.get(key) is .Some(val) {
+        if val is .Bool(b) { return b }
+    }
+    fallback
+}
+
+fn pr_json_body(move ps: Vec<Pair>) -> str fails { Original } {
+    let b = std.bytes.Bytes.new()
+    write_json(.Obj(ps), .Plain, mut b)
+    b.to_str() ?? fail Original { said: "gh pr: failed to encode JSON request body\n", code: 1 }
+}
+
+fn pr_str_arr(xs: [str]) -> J {
+    .Arr([J.Str(x.clone()) for x in xs])
+}
+
+const PR_HEX_UP: str = "0123456789ABCDEF"
+
+/// Percent-encodes a single REST path segment (RFC 3986 unreserved characters pass through).
+fn pr_path_part(s: str) -> str {
+    let d: [u8] = s
+    let b = std.bytes.Bytes.new()
+    for c in d {
+        if (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-' || c == '.' || c == '_' || c == '~' {
+            b.push_byte(c)
+        } else {
+            b.push_byte('%')
+            b.push_byte(PR_HEX_UP.byte((c >> 4).to_u64()))
+            b.push_byte(PR_HEX_UP.byte((c & 15).to_u64()))
+        }
+    }
+    b.to_str() ?? ""
+}
+
+fn pr_parse_args(verb: str, words: [str], known: [Flag]) -> Args fails { Original } {
+    try {
+        read_args(words, known)?
+    } catch {
+        Original { said, code } => {
+            if said != "" { fail Original { said, code } }
+            fail pr_refuse(verb, "unsupported or malformed flags")
+        }
+    }
+}
+
+fn pr_repo(verb: str, a: Args, s: Setup) -> Repo fails { Original } {
+    try {
+        repo_flag(a, s)?
+    } catch {
+        Original { said, code } => {
+            if said != "" { fail Original { said, code } }
+            if a.has("repo") { fail pr_refuse(verb, "invalid repository format; expected OWNER/REPO") }
+            fail pr_refuse(verb, "cannot determine repository; pass -R OWNER/REPO")
+        }
+    }
+}
+
+fn pr_target(verb: str, a: Args, s: Setup) -> (Repo, i64) fails { Original } {
+    if a.rest.len() == 0 { fail pr_refuse(verb, "pull request number or URL is required") }
+    if a.rest.len() > 1 { fail pr_refuse(verb, "expected a single pull request number or URL") }
+    let (repo, number) = try {
+        read_target(a, s, false)?
+    } catch {
+        Original { said, code } => {
+            if said != "" { fail Original { said, code } }
+            if a.rest[0].starts_with("https://github.com/") { fail pr_refuse(verb, "invalid pull request URL") }
+            if !a.has("repo") && s.here is .None { fail pr_refuse(verb, "cannot determine repository; pass -R OWNER/REPO") }
+            fail pr_refuse(verb, "invalid pull request number or repository")
+        }
+    }
+    if a.rest[0].starts_with("https://github.com/") && a.has("repo") {
+        let explicit = pr_repo(verb, a, s)?
+        if !explicit.owner.eq_ignore_ascii_case(repo.owner) || !explicit.name.eq_ignore_ascii_case(repo.name) {
+            fail pr_refuse(verb, "-R repository conflicts with pull request URL")
+        }
+    }
+    (repo, number)
+}
+
+const PR_BODY_MAX: u64 = 10_485_760
+
+fn pr_read_stdin(verb: str) -> str needs { std.sys.Stdio } fails { Original } {
+    let buf = std.bytes.Bytes.new()
+    loop {
+        let n = try {
+            std.sys.Stdio.read_in(mut buf)?
+        } catch {
+            std.sys.IoError { .. } => fail pr_refuse(verb, "failed to read body from stdin")
+        }
+        if n == 0 { break }
+        if buf.len() > PR_BODY_MAX { fail pr_refuse(verb, "body from stdin exceeds size limit") }
+    }
+    buf.to_str() ?? fail pr_refuse(verb, "body from stdin is not valid UTF-8")
+}
+
+fn pr_body(verb: str, a: Args) -> Option<str> needs { Outside } fails { Original } {
+    if a.has("body") && a.has("body-file") {
+        fail pr_refuse(verb, "specify only one of --body or --body-file")
+    }
+    if a.last("body") is .Some(b) { return .Some(b) }
+    if a.last("body-file") is .Some(path) {
+        if path == "" { fail pr_refuse(verb, "--body-file cannot be empty") }
+        if path == "-" { return .Some(pr_read_stdin(verb)?) }
+        let text = std.sys.Fs.read_text(path) ?? fail pr_refuse(verb, "cannot read --body-file '$path'")
+        return .Some(text)
+    }
+    .None
+}
+
+fn pr_csv(verb: str, flag: str, vals: [str]) -> Vec<str> fails { Original } {
+    let out: Vec<str> = []
+    for v in vals {
+        let any = false
+        for raw in v.split(",") {
+            let item = raw.trim().clone()
+            if item == "" { fail pr_refuse(verb, "--$flag contains an empty value") }
+            any = true
+            if !out.contains(item) { out.push(item) }
+        }
+        if !any { fail pr_refuse(verb, "--$flag requires a non-empty value") }
+    }
+    out
+}
+
+fn pr_resolve_assignees(verb: str, s: Setup, names: [str]) -> Vec<str> needs { Wire, Exec } fails { Original, Broken } {
+    let me: str = ""
+    let out: Vec<str> = []
+    for n in names {
+        let who = n.clone()
+        if who == "@me" {
+            if me == "" {
+                let u = send_json(s, "GET", "/user", "")?
+                me = pr_json_str(u, "login")
+                if me == "" { fail pr_refuse(verb, "could not resolve @me from /user") }
+            }
+            who = me.clone()
+        }
+        if !out.contains(who) { out.push(who) }
+    }
+    out
+}
+
+fn pr_split_reviewers(verb: str, flag: str, names: [str]) -> (Vec<str>, Vec<str>) fails { Original } {
+    let users: Vec<str> = []
+    let teams: Vec<str> = []
+    for n in names {
+        if n == "@me" { fail pr_refuse(verb, "--$flag does not accept @me") }
+        if n.contains("/") {
+            let parts = n.split("/")
+            if parts.len() != 2 || parts[0] == "" || parts[1] == "" {
+                fail pr_refuse(verb, "invalid team reviewer '$n'; expected ORG/TEAM")
+            }
+            let slug = parts[1].clone()
+            if !teams.contains(slug) { teams.push(slug) }
+        } else {
+            if !users.contains(n) { users.push(n.clone()) }
+        }
+    }
+    (users, teams)
+}
+
+fn pr_resolve_milestone(verb: str, s: Setup, repo: Repo, raw: str) -> i64 needs { Wire, Exec } fails { Original, Broken } {
+    if raw == "" { fail pr_refuse(verb, "--milestone cannot be empty") }
+    if (try read_number(raw)) is .Ok(n) { return n }
+    let list = send_json(s, "GET", "/repos/${repo.owner}/${repo.name}/milestones?state=all&per_page=100", "")?
+    if list is .Arr(ms) {
+        for m in ms {
+            if pr_json_str(m, "title") == raw {
+                let n = pr_json_int(m, "number")
+                if n > 0 { return n }
+            }
+        }
+    }
+    fail pr_refuse(verb, "milestone '$raw' not found")
+}
+
+fn pr_graphql_check(verb: str, resp: J) fails { Original } {
+    if resp.get("errors") is .Some(errs) {
+        if errs is .Arr(es) {
+            if es.len() > 0 {
+                let msgs: Vec<str> = []
+                for e in es {
+                    let m = pr_json_str(e, "message")
+                    msgs.push(if m == "" { "GraphQL error" } else { m })
+                }
+                fail pr_refuse(verb, std.text.join(msgs, "; "))
+            }
+        }
+    }
+    let .Some(data) = resp.get("data") else { fail pr_refuse(verb, "unexpected GraphQL response") }
+    if data is .Null { fail pr_refuse(verb, "unexpected GraphQL response") }
+}
+
+const PR_CREATE_FLAGS: [Flag; 12] = [
+    Flag { name: "repo", short: 'R', kind: .Value },
+    Flag { name: "title", short: 't', kind: .Value },
+    Flag { name: "body", short: 'b', kind: .Value },
+    Flag { name: "body-file", short: 'F', kind: .Value },
+    Flag { name: "base", short: 'B', kind: .Value },
+    Flag { name: "head", short: 'H', kind: .Value },
+    Flag { name: "draft", short: 'd', kind: .Switch },
+    Flag { name: "assignee", short: 'a', kind: .Value },
+    Flag { name: "label", short: 'l', kind: .Value },
+    Flag { name: "reviewer", short: 'r', kind: .Value },
+    Flag { name: "milestone", short: 'm', kind: .Value },
+    Flag { name: "no-maintainer-edit", kind: .Switch },
+]
+
+fn run_pr_create(words: [str], s: Setup) -> Done needs { Wire, Outside, Exec, Ground } fails { Original, Broken } {
+    let a = pr_parse_args("create", words, PR_CREATE_FLAGS)?
+    if a.rest.len() != 0 { fail pr_refuse("create", "unexpected positional arguments") }
+    let title = a.last("title") ?? ""
+    if title == "" { fail pr_refuse("create", "--title is required") }
+    let body = pr_body("create", a)? ?? ""
+    let labels = pr_csv("create", "label", a.all("label"))?
+    let raw_assignees = pr_csv("create", "assignee", a.all("assignee"))?
+    let raw_reviewers = pr_csv("create", "reviewer", a.all("reviewer"))?
+    let (rev_users, rev_teams) = pr_split_reviewers("create", "reviewer", raw_reviewers)?
+    let repo = pr_repo("create", a, s)?
+    let head: str = if a.last("head") is .Some(h) {
+        if h == "" { fail pr_refuse("create", "--head cannot be empty") }
+        h
+    } else {
+        let mine = try {
+            current(repo)?
+        } catch {
+            Original { .. } => fail pr_refuse("create", "cannot determine head branch; pass --head BRANCH")
+        }
+        if mine.head == "" || mine.number != 0 {
+            fail pr_refuse("create", "cannot determine head branch; pass --head BRANCH")
+        }
+        mine.head
+    }
+    let base: str = if a.last("base") is .Some(b) {
+        if b == "" { fail pr_refuse("create", "--base cannot be empty") }
+        b
+    } else {
+        let info = send_json(s, "GET", "/repos/${repo.owner}/${repo.name}", "")?
+        let def = pr_json_str(info, "default_branch")
+        if def == "" { fail pr_refuse("create", "cannot determine default base branch; pass --base BRANCH") }
+        def
+    }
+    if head == base { fail pr_refuse("create", "head branch cannot be the same as base branch") }
+    let milestone_num: i64 = if a.last("milestone") is .Some(m) {
+        pr_resolve_milestone("create", s, repo, m)?
+    } else { 0 }
+    let assignees = pr_resolve_assignees("create", s, raw_assignees)?
+    let payload: Vec<Pair> = [
+        pair("title", .Str(title)),
+        pair("head", .Str(head)),
+        pair("base", .Str(base)),
+        pair("body", .Str(body)),
+    ]
+    if a.has("draft") { payload.push(pair("draft", .Bool(true))) }
+    if a.has("no-maintainer-edit") { payload.push(pair("maintainer_can_modify", .Bool(false))) }
+    let created = send_json(s, "POST", "/repos/${repo.owner}/${repo.name}/pulls", pr_json_body(move payload)?)?
+    let number = pr_json_int(created, "number")
+    let url = pr_json_str(created, "html_url")
+    if number > 0 {
+        let meta: Vec<Pair> = []
+        if assignees.len() > 0 { meta.push(pair("assignees", pr_str_arr(assignees))) }
+        if labels.len() > 0 { meta.push(pair("labels", pr_str_arr(labels))) }
+        if milestone_num > 0 { meta.push(pair("milestone", .Int(milestone_num))) }
+        if meta.len() > 0 {
+            let _ = send_json(s, "PATCH", "/repos/${repo.owner}/${repo.name}/issues/$number", pr_json_body(move meta)?)?
+        }
+        if rev_users.len() > 0 || rev_teams.len() > 0 {
+            let rev: Vec<Pair> = []
+            if rev_users.len() > 0 { rev.push(pair("reviewers", pr_str_arr(rev_users))) }
+            if rev_teams.len() > 0 { rev.push(pair("team_reviewers", pr_str_arr(rev_teams))) }
+            let _ = send_json(s, "POST", "/repos/${repo.owner}/${repo.name}/pulls/$number/requested_reviewers", pr_json_body(move rev)?)?
+        }
+    }
+    pr_done_line(if url != "" { url } else if number > 0 { pr_url(repo, number) } else { "Created pull request" })
+}
+
+const PR_COMMENT_FLAGS: [Flag; 3] = [
+    Flag { name: "repo", short: 'R', kind: .Value },
+    Flag { name: "body", short: 'b', kind: .Value },
+    Flag { name: "body-file", short: 'F', kind: .Value },
+]
+
+fn run_pr_comment(words: [str], s: Setup) -> Done needs { Wire, Outside, Exec, Ground } fails { Original, Broken } {
+    let a = pr_parse_args("comment", words, PR_COMMENT_FLAGS)?
+    let (repo, number) = pr_target("comment", a, s)?
+    let body = pr_body("comment", a)? ?? ""
+    if body == "" { fail pr_refuse("comment", "--body or --body-file is required") }
+    let payload: Vec<Pair> = [pair("body", .Str(body))]
+    let resp = send_json(s, "POST", "/repos/${repo.owner}/${repo.name}/issues/$number/comments", pr_json_body(move payload)?)?
+    let url = pr_json_str(resp, "html_url")
+    pr_done_line(if url != "" { url } else { pr_url(repo, number) })
+}
+
+const PR_EDIT_FLAGS: [Flag; 13] = [
+    Flag { name: "repo", short: 'R', kind: .Value },
+    Flag { name: "title", short: 't', kind: .Value },
+    Flag { name: "body", short: 'b', kind: .Value },
+    Flag { name: "body-file", short: 'F', kind: .Value },
+    Flag { name: "base", short: 'B', kind: .Value },
+    Flag { name: "add-label", kind: .Value },
+    Flag { name: "remove-label", kind: .Value },
+    Flag { name: "add-assignee", kind: .Value },
+    Flag { name: "remove-assignee", kind: .Value },
+    Flag { name: "add-reviewer", kind: .Value },
+    Flag { name: "remove-reviewer", kind: .Value },
+    Flag { name: "milestone", short: 'm', kind: .Value },
+    Flag { name: "remove-milestone", kind: .Switch },
+]
+
+fn run_pr_edit(words: [str], s: Setup) -> Done needs { Wire, Outside, Exec, Ground } fails { Original, Broken } {
+    let a = pr_parse_args("edit", words, PR_EDIT_FLAGS)?
+    let (repo, number) = pr_target("edit", a, s)?
+    if a.has("milestone") && a.has("remove-milestone") {
+        fail pr_refuse("edit", "specify only one of --milestone or --remove-milestone")
+    }
+    let body_opt = pr_body("edit", a)?
+    let title_opt = a.last("title")
+    if title_opt is .Some(t) { if t == "" { fail pr_refuse("edit", "--title cannot be empty") } }
+    let base_opt = a.last("base")
+    if base_opt is .Some(b) { if b == "" { fail pr_refuse("edit", "--base cannot be empty") } }
+    let add_labels = pr_csv("edit", "add-label", a.all("add-label"))?
+    let rem_labels = pr_csv("edit", "remove-label", a.all("remove-label"))?
+    let raw_add_assignees = pr_csv("edit", "add-assignee", a.all("add-assignee"))?
+    let raw_rem_assignees = pr_csv("edit", "remove-assignee", a.all("remove-assignee"))?
+    let (add_rev_u, add_rev_t) = pr_split_reviewers("edit", "add-reviewer", pr_csv("edit", "add-reviewer", a.all("add-reviewer"))?)?
+    let (rem_rev_u, rem_rev_t) = pr_split_reviewers("edit", "remove-reviewer", pr_csv("edit", "remove-reviewer", a.all("remove-reviewer"))?)?
+    let has_milestone = a.has("milestone") || a.has("remove-milestone")
+    let any_edit = title_opt is .Some(_) || body_opt is .Some(_) || base_opt is .Some(_) || has_milestone || add_labels.len() > 0 || rem_labels.len() > 0 || raw_add_assignees.len() > 0 || raw_rem_assignees.len() > 0 || add_rev_u.len() > 0 || add_rev_t.len() > 0 || rem_rev_u.len() > 0 || rem_rev_t.len() > 0
+    if !any_edit { fail pr_refuse("edit", "specify at least one edit flag") }
+    let milestone_num: i64 = if a.last("milestone") is .Some(m) {
+        pr_resolve_milestone("edit", s, repo, m)?
+    } else { 0 }
+    let add_assignees = pr_resolve_assignees("edit", s, raw_add_assignees)?
+    let rem_assignees = pr_resolve_assignees("edit", s, raw_rem_assignees)?
+    let out_url = pr_url(repo, number)
+    let pr_patch: Vec<Pair> = []
+    if title_opt is .Some(t) { pr_patch.push(pair("title", .Str(t))) }
+    if body_opt is .Some(b) { pr_patch.push(pair("body", .Str(b))) }
+    if base_opt is .Some(b) { pr_patch.push(pair("base", .Str(b))) }
+    if pr_patch.len() > 0 {
+        let resp = send_json(s, "PATCH", "/repos/${repo.owner}/${repo.name}/pulls/$number", pr_json_body(move pr_patch)?)?
+        let u = pr_json_str(resp, "html_url")
+        if u != "" { out_url = u }
+    }
+    if has_milestone {
+        let mp: Vec<Pair> = [pair("milestone", if a.has("remove-milestone") { .Null } else { .Int(milestone_num) })]
+        let _ = send_json(s, "PATCH", "/repos/${repo.owner}/${repo.name}/issues/$number", pr_json_body(move mp)?)?
+    }
+    if add_labels.len() > 0 {
+        let lp: Vec<Pair> = [pair("labels", pr_str_arr(add_labels))]
+        let _ = send_json(s, "POST", "/repos/${repo.owner}/${repo.name}/issues/$number/labels", pr_json_body(move lp)?)?
+    }
+    for lbl in rem_labels {
+        let _ = send_json(s, "DELETE", "/repos/${repo.owner}/${repo.name}/issues/$number/labels/${pr_path_part(lbl)}", "")?
+    }
+    if add_assignees.len() > 0 {
+        let ap: Vec<Pair> = [pair("assignees", pr_str_arr(add_assignees))]
+        let _ = send_json(s, "POST", "/repos/${repo.owner}/${repo.name}/issues/$number/assignees", pr_json_body(move ap)?)?
+    }
+    if rem_assignees.len() > 0 {
+        let ap: Vec<Pair> = [pair("assignees", pr_str_arr(rem_assignees))]
+        let _ = send_json(s, "DELETE", "/repos/${repo.owner}/${repo.name}/issues/$number/assignees", pr_json_body(move ap)?)?
+    }
+    if add_rev_u.len() > 0 || add_rev_t.len() > 0 {
+        let rp: Vec<Pair> = []
+        if add_rev_u.len() > 0 { rp.push(pair("reviewers", pr_str_arr(add_rev_u))) }
+        if add_rev_t.len() > 0 { rp.push(pair("team_reviewers", pr_str_arr(add_rev_t))) }
+        let _ = send_json(s, "POST", "/repos/${repo.owner}/${repo.name}/pulls/$number/requested_reviewers", pr_json_body(move rp)?)?
+    }
+    if rem_rev_u.len() > 0 || rem_rev_t.len() > 0 {
+        let rp: Vec<Pair> = []
+        if rem_rev_u.len() > 0 { rp.push(pair("reviewers", pr_str_arr(rem_rev_u))) }
+        if rem_rev_t.len() > 0 { rp.push(pair("team_reviewers", pr_str_arr(rem_rev_t))) }
+        let _ = send_json(s, "DELETE", "/repos/${repo.owner}/${repo.name}/pulls/$number/requested_reviewers", pr_json_body(move rp)?)?
+    }
+    pr_done_line(out_url)
+}
+
+const PR_STATE_FLAGS: [Flag; 2] = [
+    Flag { name: "repo", short: 'R', kind: .Value },
+    Flag { name: "comment", short: 'c', kind: .Value },
+]
+
+fn run_pr_state(verb: str, state: str, words: [str], s: Setup) -> Done needs { Wire, Outside, Exec, Ground } fails { Original, Broken } {
+    let a = pr_parse_args(verb, words, PR_STATE_FLAGS)?
+    let (repo, number) = pr_target(verb, a, s)?
+    if a.last("comment") is .Some(c) {
+        if c == "" { fail pr_refuse(verb, "--comment cannot be empty") }
+        let cp: Vec<Pair> = [pair("body", .Str(c))]
+        let _ = send_json(s, "POST", "/repos/${repo.owner}/${repo.name}/issues/$number/comments", pr_json_body(move cp)?)?
+    }
+    let sp: Vec<Pair> = [pair("state", .Str(state.clone()))]
+    let resp = send_json(s, "PATCH", "/repos/${repo.owner}/${repo.name}/pulls/$number", pr_json_body(move sp)?)?
+    let url = pr_json_str(resp, "html_url")
+    pr_done_line(if url != "" { url } else { pr_url(repo, number) })
+}
+
+const PR_READY_FLAGS: [Flag; 2] = [
+    Flag { name: "repo", short: 'R', kind: .Value },
+    Flag { name: "undo", kind: .Switch },
+]
+
+fn run_pr_ready(words: [str], s: Setup) -> Done needs { Wire, Outside, Exec, Ground } fails { Original, Broken } {
+    let a = pr_parse_args("ready", words, PR_READY_FLAGS)?
+    let (repo, number) = pr_target("ready", a, s)?
+    let pr = send_json(s, "GET", "/repos/${repo.owner}/${repo.name}/pulls/$number", "")?
+    let node_id = pr_json_str(pr, "node_id")
+    if node_id == "" { fail pr_refuse("ready", "pull request response missing node_id") }
+    let undo = a.has("undo")
+    let query: str = if undo {
+        "mutation($$id:ID!){convertPullRequestToDraft(input:{pullRequestId:$$id}){pullRequest{id isDraft url}}}"
+    } else {
+        "mutation($$id:ID!){markPullRequestReadyForReview(input:{pullRequestId:$$id}){pullRequest{id isDraft url}}}"
+    }
+    let gp: Vec<Pair> = [
+        pair("query", .Str(query)),
+        pair("variables", .Obj([pair("id", .Str(node_id))])),
+    ]
+    let body = pr_json_body(move gp)?
+    let resp = send_json(s, "POST", "/graphql", body)?
+    pr_graphql_check("ready", resp)?
+    let field = if undo { "convertPullRequestToDraft" } else { "markPullRequestReadyForReview" }
+    let url: str = ""
+    if resp.get("data") is .Some(data) {
+        if data.get(field) is .Some(res) {
+            if res.get("pullRequest") is .Some(p) {
+                url = pr_json_str(p, "url")
+            }
+        }
+    }
+    if url == "" { url = pr_json_str(pr, "html_url") }
+    pr_done_line(if url != "" { url } else { pr_url(repo, number) })
+}
+
+const PR_REVIEW_FLAGS: [Flag; 6] = [
+    Flag { name: "repo", short: 'R', kind: .Value },
+    Flag { name: "approve", short: 'a', kind: .Switch },
+    Flag { name: "comment", short: 'c', kind: .Switch },
+    Flag { name: "request-changes", short: 'r', kind: .Switch },
+    Flag { name: "body", short: 'b', kind: .Value },
+    Flag { name: "body-file", short: 'F', kind: .Value },
+]
+
+fn run_pr_review(words: [str], s: Setup) -> Done needs { Wire, Outside, Exec, Ground } fails { Original, Broken } {
+    let a = pr_parse_args("review", words, PR_REVIEW_FLAGS)?
+    let (repo, number) = pr_target("review", a, s)?
+    let count: i64 = (if a.has("approve") { 1 } else { 0 }) + (if a.has("comment") { 1 } else { 0 }) + (if a.has("request-changes") { 1 } else { 0 })
+    if count == 0 { fail pr_refuse("review", "specify one of --approve, --comment, or --request-changes") }
+    if count > 1 { fail pr_refuse("review", "specify only one of --approve, --comment, or --request-changes") }
+    let event: str = if a.has("approve") { "APPROVE" } else if a.has("comment") { "COMMENT" } else { "REQUEST_CHANGES" }
+    let body_opt = pr_body("review", a)?
+    let body = body_opt ?? ""
+    if event != "APPROVE" && body == "" {
+        fail pr_refuse("review", "--body or --body-file is required for --comment and --request-changes")
+    }
+    let payload: Vec<Pair> = [pair("event", .Str(event))]
+    if body != "" { payload.push(pair("body", .Str(body))) }
+    let resp = send_json(s, "POST", "/repos/${repo.owner}/${repo.name}/pulls/$number/reviews", pr_json_body(move payload)?)?
+    let url = pr_json_str(resp, "html_url")
+    pr_done_line(if url != "" { url } else { pr_url(repo, number) })
+}
+
+const PR_MERGE_FLAGS: [Flag; 8] = [
+    Flag { name: "repo", short: 'R', kind: .Value },
+    Flag { name: "merge", short: 'm', kind: .Switch },
+    Flag { name: "squash", short: 's', kind: .Switch },
+    Flag { name: "rebase", short: 'r', kind: .Switch },
+    Flag { name: "subject", short: 't', kind: .Value },
+    Flag { name: "body", short: 'b', kind: .Value },
+    Flag { name: "body-file", short: 'F', kind: .Value },
+    Flag { name: "match-head-commit", kind: .Value },
+]
+
+fn pr_is_sha40(s: str) -> bool {
+    let d: [u8] = s
+    if d.len() != 40 { return false }
+    for i in 0..40 { if !hex_byte(d, i) { return false } }
+    true
+}
+
+fn run_pr_merge(words: [str], s: Setup) -> Done needs { Wire, Outside, Exec, Ground } fails { Original, Broken } {
+    let a = pr_parse_args("merge", words, PR_MERGE_FLAGS)?
+    let (repo, number) = pr_target("merge", a, s)?
+    let count: i64 = (if a.has("merge") { 1 } else { 0 }) + (if a.has("squash") { 1 } else { 0 }) + (if a.has("rebase") { 1 } else { 0 })
+    if count == 0 { fail pr_refuse("merge", "specify one of --merge, --squash, or --rebase") }
+    if count > 1 { fail pr_refuse("merge", "specify only one of --merge, --squash, or --rebase") }
+    let method: str = if a.has("merge") { "merge" } else if a.has("squash") { "squash" } else { "rebase" }
+    let body_opt = pr_body("merge", a)?
+    let subject_opt = a.last("subject")
+    if subject_opt is .Some(t) { if t == "" { fail pr_refuse("merge", "--subject cannot be empty") } }
+    let sha_opt = a.last("match-head-commit")
+    if sha_opt is .Some(sha) {
+        if !pr_is_sha40(sha) { fail pr_refuse("merge", "--match-head-commit must be a 40-character hex commit SHA") }
+    }
+    let payload: Vec<Pair> = [pair("merge_method", .Str(method))]
+    if subject_opt is .Some(t) { payload.push(pair("commit_title", .Str(t))) }
+    if body_opt is .Some(b) { payload.push(pair("commit_message", .Str(b))) }
+    if sha_opt is .Some(sha) { payload.push(pair("sha", .Str(sha))) }
+    let resp = send_json(s, "PUT", "/repos/${repo.owner}/${repo.name}/pulls/$number/merge", pr_json_body(move payload)?)?
+    if !pr_json_bool(resp, "merged", true) {
+        let msg = pr_json_str(resp, "message")
+        fail pr_refuse("merge", if msg != "" { msg } else { "pull request was not merged" })
+    }
+    let sha = pr_json_str(resp, "sha")
+    if sha != "" {
+        pr_done_line("Merged pull request ${repo.owner}/${repo.name}#$number ($sha)")
+    } else {
+        pr_done_line("Merged pull request ${repo.owner}/${repo.name}#$number")
+    }
+}
+
+fn pr_action(verb: str, words: [str], s: Setup) -> Done needs { Wire, Outside, Exec, Ground } fails { Original, Broken } {
+    if verb == "create" { return run_pr_create(words, s)? }
+    if verb == "comment" { return run_pr_comment(words, s)? }
+    if verb == "edit" { return run_pr_edit(words, s)? }
+    if verb == "close" { return run_pr_state("close", "closed", words, s)? }
+    if verb == "reopen" { return run_pr_state("reopen", "open", words, s)? }
+    if verb == "ready" { return run_pr_ready(words, s)? }
+    if verb == "review" { return run_pr_review(words, s)? }
+    if verb == "merge" { return run_pr_merge(words, s)? }
+    fail pr_refuse(verb, "unsupported pull request action")
 }

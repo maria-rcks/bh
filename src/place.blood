@@ -76,3 +76,434 @@ fn next_page(r: Reply) -> Option<str> {
         at = to + 1
     }
 }
+
+/// Native `gh repo` commands: list/ls, create, fork, edit, archive, unarchive, rename, delete, view.
+fn repo_action(verb: str, words: [str], s: Setup) -> Done needs { Wire, Outside, Exec, Ground } fails { Original, Broken } {
+    if verb == "view" { return run_repo_view(words, s)? }
+    if verb == "list" || verb == "ls" { return run_repo_list(words, s)? }
+    if verb == "create" { return run_repo_create(words, s)? }
+    if verb == "fork" { return run_repo_fork(words, s)? }
+    if verb == "edit" { return run_repo_edit(words, s)? }
+    if verb == "archive" || verb == "unarchive" { return run_repo_archive(words, s, verb == "archive")? }
+    if verb == "rename" { return run_repo_rename(words, s)? }
+    if verb == "delete" { return run_repo_delete(words, s)? }
+    fail Original {}
+}
+
+fn json_body(ps: Vec<Pair>) -> str fails { Original } {
+    let b = std.bytes.Bytes.new()
+    write_json(.Obj(ps.clone()), .Plain, mut b)
+    b.to_str() ?? fail Original {}
+}
+
+fn done_text(text: str) -> Done {
+    let out = std.bytes.Bytes.new()
+    out.push_str(text)
+    Done { out }
+}
+
+fn repo_here_or_fail(s: Setup, verb: str) -> Repo needs { Outside, Ground } fails { Original } {
+    if s.here is .Some(here) { return Repo { owner: here.owner.clone(), name: here.name.clone() } }
+    let here = try repo_here()
+    if here is .Err(_) { fail Original { said: "gh: can't tell which repository on GitHub this folder belongs to. Name it: gh repo $verb OWNER/REPO\n" } }
+    here?
+}
+
+fn repo_target(a: Args, s: Setup, verb: str) -> Repo needs { Wire, Exec, Outside, Ground } fails { Original, Broken } {
+    if a.rest.len() > 1 { fail Original {} }
+    if a.rest.len() == 0 { return repo_here_or_fail(s, verb)? }
+    let t: str = a.rest[0].clone()
+    if t.contains("://") || t.starts_with("git@") { return read_url(t)? ?? fail Original {} }
+    if t.contains("/") { return read_repo(if t.starts_with("github.com/") { t[11..t.len()].clone() } else { t })? }
+    if !repo_part(t) { fail Original {} }
+    let me = send_json(s, "GET", "/user", "")?
+    let login = text_in(me, "login")?
+    if login == "" || !repo_part(login) { fail Original {} }
+    Repo { owner: login, name: t }
+}
+
+fn repo_known_fields() -> Vec<str> {
+    let known: Vec<str> = []
+    for f in REPO_TEXTS { known.push(f.clone()) }
+    for f in REPO_FACTS { known.push(f.clone()) }
+    for f in REPO_COUNTS { known.push(f.clone()) }
+    for f in REPO_PARTS { known.push(f.0.clone()) }
+    known
+}
+
+fn trim_ascii(s: str) -> str {
+    let d: [u8] = s
+    let from: u64 = 0
+    while from < d.len() && (d[from] == ' ' || d[from] == 9 || d[from] == 10 || d[from] == 13) { from += 1 }
+    let to = d.len()
+    while to > from && (d[to - 1] == ' ' || d[to - 1] == 9 || d[to - 1] == 10 || d[to - 1] == 13) { to -= 1 }
+    s[from..to].clone()
+}
+
+fn split_topics(vals: [str]) -> Vec<str> fails { Original } {
+    let out: Vec<str> = []
+    for v in vals {
+        for part in v.split(",") {
+            let t = std.text.ascii_lower_str(trim_ascii(part.clone()))
+            if t == "" { fail Original { said: "invalid empty topic\n" } }
+            if !out.contains(t) { out.push(t) }
+        }
+    }
+    out
+}
+
+fn has_all_topics(n: J, wanted: [str]) -> bool fails { Original } {
+    let have: Vec<str> = []
+    for item in nodes(n, "repositoryTopics")? {
+        let name = std.text.ascii_lower_str(text_at(at(item, "topic"), "name")?)
+        if name != "" { have.push(name) }
+    }
+    for w in wanted { if !have.contains(w) { return false } }
+    true
+}
+
+const REPO_LIST_FLAGS: [Flag; 10] = [
+    Flag { name: "limit", short: 'L', kind: .Value },
+    Flag { name: "archived", kind: .Switch },
+    Flag { name: "no-archived", kind: .Switch },
+    Flag { name: "fork", kind: .Switch },
+    Flag { name: "source", kind: .Switch },
+    Flag { name: "visibility", kind: .Value },
+    Flag { name: "language", short: 'l', kind: .Value },
+    Flag { name: "topic", kind: .Value },
+    Flag { name: "json", kind: .Value },
+    Flag { name: "jq", short: 'q', kind: .Value },
+]
+
+fn run_repo_list(words: [str], s: Setup) -> Done needs { Wire, Exec } fails { Original, Broken } {
+    let a = read_args(words, REPO_LIST_FLAGS)?
+    if a.rest.len() > 1 { fail Original {} }
+    let owner: str = if a.rest.len() == 1 { a.rest[0].clone() } else { "" }
+    if owner != "" && !repo_part(owner) { fail Original {} }
+    let export = a.has("json")
+    if !export && a.has("jq") { fail Original {} }
+    if a.has("archived") && a.has("no-archived") { fail Original { said: "specify only one of --archived or --no-archived\n" } }
+    if a.has("fork") && a.has("source") { fail Original { said: "specify only one of --fork or --source\n" } }
+    let limit = read_number(a.last("limit") ?? "30")?
+    if !export && limit > 1000 { fail Original {} }
+    let vis = std.text.ascii_lower_str(a.last("visibility") ?? "")
+    if vis != "" && !listed(["public", "private", "internal"], vis) { fail Original { said: "invalid visibility \"$vis\": must be public, private, or internal\n" } }
+    let lang = std.text.ascii_lower_str(a.last("language") ?? "")
+    let topics = split_topics(a.all("topic"))?
+    let fields: Vec<str> = if export { json_fields(a, repo_known_fields())? } else { ["nameWithOwner", "description", "visibility", "isFork", "isArchived", "pushedAt"] }
+    check_filter(a, s)?
+    let ask: str = ""
+    for f in fields {
+        let q: str = f.clone()
+        for p in REPO_PARTS { if p.0 == f { q = p.1.clone() } }
+        ask.push(" $q")
+    }
+    if (vis == "internal" || vis == "private") && !fields.contains("visibility") { ask.push(" visibility") }
+    if lang != "" && !fields.contains("primaryLanguage") { ask.push(" primaryLanguage{name}") }
+    if topics.len() > 0 { ask.push(" repositoryTopics(first:100){nodes{topic{name}}}") }
+    let rargs: str = "first:$$perPage,after:$$endCursor,ownerAffiliations:[OWNER],orderBy:{field:PUSHED_AT,direction:DESC}"
+    if vis == "public" { rargs.push(",privacy:PUBLIC") } else if vis == "private" { rargs.push(",privacy:PRIVATE") }
+    if a.has("fork") { rargs.push(",isFork:true") } else if a.has("source") { rargs.push(",isFork:false") }
+    if a.has("archived") { rargs.push(",isArchived:true") } else if a.has("no-archived") { rargs.push(",isArchived:false") }
+    let query: str = if owner == "" {
+        "query RepositoryList($$perPage:Int!,$$endCursor:String){viewer{repositories($rargs){nodes{$ask}pageInfo{hasNextPage endCursor}}}}"
+    } else {
+        "query RepositoryList($$owner:String!,$$perPage:Int!,$$endCursor:String){repositoryOwner(login:$$owner){repositories($rargs){nodes{$ask}pageInfo{hasNextPage endCursor}}}}"
+    }
+    let line = open_line(s, API)?
+    defer close_line(move line)
+    let client_filter = lang != "" || topics.len() > 0 || vis == "internal" || vis == "private"
+    let page: i64 = if client_filter || limit > 100 { 100 } else { limit }
+    let found: Vec<J> = []
+    let cursor: Option<str> = .None
+    loop {
+        let vars: Vec<Pair> = [pair("perPage", .Int(page))]
+        if owner != "" { vars.push(pair("owner", .Str(owner.clone()))) }
+        if cursor is .Some(c) { vars.push(pair("endCursor", .Str(c))) }
+        let data = graphql(s, mut line, query, vars, "")?
+        let root = if owner == "" { at(data, "viewer") } else { at(data, "repositoryOwner") }
+        if root is .Null { fail Original { said: "GraphQL: Could not resolve to a User or Organization with the login of '$owner'.\n" } }
+        let conn = at(root, "repositories")
+        let .Arr(ns) = at(conn, "nodes") else { fail Original {} }
+        for n in ns {
+            if n is .Null { continue }
+            if vis == "internal" && text_at(n, "visibility")? != "INTERNAL" { continue }
+            if vis == "private" && text_at(n, "visibility")? != "PRIVATE" { continue }
+            if lang != "" {
+                let pl = at(n, "primaryLanguage")
+                if pl is .Null || std.text.ascii_lower_str(text_at(pl, "name")?) != lang { continue }
+            }
+            if topics.len() > 0 && !has_all_topics(n, topics)? { continue }
+            if found.len().to_i64() < limit { found.push(n.clone()) }
+        }
+        if found.len().to_i64() >= limit { break }
+        let .Some(next) = page_after(conn)? else { break }
+        cursor = .Some(next.clone())
+        if !client_filter {
+            let left = limit - found.len().to_i64()
+            if left < page { page = left }
+        }
+        next_line(s, mut line)?
+    }
+    if export {
+        let out: Vec<J> = []
+        for n in found { out.push(export_repo(n, fields)?) }
+        return print_export(.Arr(out), a, s)?
+    }
+    let d = Done { out: std.bytes.Bytes.new(), deaf: true }
+    for n in found {
+        let info = std.text.ascii_lower_str(text_at(n, "visibility")?)
+        if flag_at(n, "isFork") { info.push(", fork") }
+        if flag_at(n, "isArchived") { info.push(", archived") }
+        let pushed: str = if at(n, "pushedAt") is .Null { "" } else { time_text(n, "pushedAt")? }
+        d.out.push_str("${text_at(n, "nameWithOwner")?}\t${one_space(text_at(n, "description")?)}\t$info\t$pushed\n")
+    }
+    d
+}
+
+const REPO_CREATE_FLAGS: [Flag; 11] = [
+    Flag { name: "public", kind: .Switch },
+    Flag { name: "private", kind: .Switch },
+    Flag { name: "internal", kind: .Switch },
+    Flag { name: "description", short: 'd', kind: .Value },
+    Flag { name: "homepage", short: 'h', kind: .Value },
+    Flag { name: "add-readme", kind: .Switch },
+    Flag { name: "gitignore", short: 'g', kind: .Value },
+    Flag { name: "license", short: 'l', kind: .Value },
+    Flag { name: "disable-issues", kind: .Switch },
+    Flag { name: "disable-wiki", kind: .Switch },
+    Flag { name: "team", short: 't', kind: .Value },
+]
+
+fn int_in(v: J, key: str) -> i64 fails { Original } {
+    match member(v, key) {
+        .Int(n) => n
+        .Num(x) => {
+            if x != x.trunc() || x > 9007199254740991.0 || x < -9007199254740991.0 { fail Original {} }
+            x.to_i64()
+        }
+        _ => fail Original {}
+    }
+}
+
+fn repo_url_line(res: J, fallback: str) -> str fails { Original } {
+    let url = text_in(res, "html_url")?
+    if url != "" { return "$url\n" }
+    let full = text_in(res, "full_name")?
+    if full != "" { return "https://github.com/$full\n" }
+    if fallback != "" { return "$fallback\n" }
+    ""
+}
+
+fn run_repo_create(words: [str], s: Setup) -> Done needs { Wire, Exec } fails { Original, Broken } {
+    let a = read_args(words, REPO_CREATE_FLAGS)?
+    if a.rest.len() != 1 { fail Original { said: "repository name required when not running interactively\n" } }
+    let vis_count: u64 = (if a.has("public") { 1 } else { 0 }) + (if a.has("private") { 1 } else { 0 }) + (if a.has("internal") { 1 } else { 0 })
+    if vis_count == 0 { fail Original { said: "--public, --private, or --internal required when not running interactively\n" } }
+    if vis_count > 1 { fail Original { said: "expected exactly one of --public, --private, or --internal\n" } }
+    let vis: str = if a.has("public") { "public" } else if a.has("private") { "private" } else { "internal" }
+    let raw = a.rest[0].clone()
+    let owner: str = ""
+    let name: str = ""
+    if raw.contains("/") {
+        let target = read_repo(raw)?
+        owner = target.owner
+        name = target.name
+    } else {
+        if !repo_part(raw) { fail Original {} }
+        name = raw
+    }
+    let ps: Vec<Pair> = [
+        pair("name", .Str(name.clone())),
+        pair("private", .Bool(vis != "public")),
+        pair("visibility", .Str(vis.clone())),
+    ]
+    if a.last("description") is .Some(d) { ps.push(pair("description", .Str(d))) }
+    if a.last("homepage") is .Some(h) { ps.push(pair("homepage", .Str(h))) }
+    if a.has("add-readme") { ps.push(pair("auto_init", .Bool(true))) }
+    if a.last("gitignore") is .Some(g) { ps.push(pair("gitignore_template", .Str(g))) }
+    if a.last("license") is .Some(l) { ps.push(pair("license_template", .Str(l))) }
+    if a.has("disable-issues") { ps.push(pair("has_issues", .Bool(false))) }
+    if a.has("disable-wiki") { ps.push(pair("has_wiki", .Bool(false))) }
+    let is_org = false
+    if owner != "" {
+        let me = send_json(s, "GET", "/user", "")?
+        let login = text_in(me, "login")?
+        is_org = login == "" || !login.eq_ignore_ascii_case(owner)
+    }
+    if !is_org {
+        if a.has("team") { fail Original { said: "--team requires an organization repository (ORG/NAME)\n" } }
+        if vis == "internal" { fail Original { said: "--internal requires an organization repository (ORG/NAME)\n" } }
+    } else if a.last("team") is .Some(team) {
+        if !repo_part(team) { fail Original {} }
+        let t = send_json(s, "GET", "/orgs/$owner/teams/$team", "")?
+        let tid = int_in(t, "id")?
+        if tid <= 0 { fail Original {} }
+        ps.push(pair("team_id", .Int(tid)))
+    }
+    let path: str = if is_org { "/orgs/$owner/repos" } else { "/user/repos" }
+    let res = send_json(s, "POST", path, json_body(ps)?)?
+    done_text(repo_url_line(res, "")?)
+}
+
+const REPO_FORK_FLAGS: [Flag; 3] = [
+    Flag { name: "org", kind: .Value },
+    Flag { name: "fork-name", kind: .Value },
+    Flag { name: "default-branch-only", kind: .Switch },
+]
+
+fn run_repo_fork(words: [str], s: Setup) -> Done needs { Wire, Outside, Exec, Ground } fails { Original, Broken } {
+    let a = read_args(words, REPO_FORK_FLAGS)?
+    let repo = repo_target(a, s, "fork")?
+    let ps: Vec<Pair> = []
+    if a.last("org") is .Some(org) {
+        if !repo_part(org) { fail Original {} }
+        ps.push(pair("organization", .Str(org)))
+    }
+    if a.last("fork-name") is .Some(fname) {
+        if !repo_part(fname) { fail Original {} }
+        ps.push(pair("name", .Str(fname)))
+    }
+    if a.has("default-branch-only") { ps.push(pair("default_branch_only", .Bool(true))) }
+    let res = send_json(s, "POST", "/repos/${repo.owner}/${repo.name}/forks", json_body(ps)?)?
+    done_text(repo_url_line(res, "")?)
+}
+
+const REPO_EDIT_FLAGS: [Flag; 19] = [
+    Flag { name: "description", short: 'd', kind: .Value },
+    Flag { name: "homepage", short: 'h', kind: .Value },
+    Flag { name: "default-branch", kind: .Value },
+    Flag { name: "visibility", kind: .Value },
+    Flag { name: "accept-visibility-change-consequences", kind: .Switch },
+    Flag { name: "enable-issues", kind: .Value },
+    Flag { name: "enable-projects", kind: .Value },
+    Flag { name: "enable-wiki", kind: .Value },
+    Flag { name: "enable-discussions", kind: .Value },
+    Flag { name: "enable-merge-commit", kind: .Value },
+    Flag { name: "enable-squash-merge", kind: .Value },
+    Flag { name: "enable-rebase-merge", kind: .Value },
+    Flag { name: "enable-auto-merge", kind: .Value },
+    Flag { name: "delete-branch-on-merge", kind: .Value },
+    Flag { name: "allow-forking", kind: .Value },
+    Flag { name: "allow-update-branch", kind: .Value },
+    Flag { name: "template", kind: .Value },
+    Flag { name: "add-topic", kind: .Value },
+    Flag { name: "remove-topic", kind: .Value },
+]
+
+const REPO_EDIT_BOOLS: [(str, str); 12] = [
+    ("enable-issues", "has_issues"),
+    ("enable-projects", "has_projects"),
+    ("enable-wiki", "has_wiki"),
+    ("enable-discussions", "has_discussions"),
+    ("enable-merge-commit", "allow_merge_commit"),
+    ("enable-squash-merge", "allow_squash_merge"),
+    ("enable-rebase-merge", "allow_rebase_merge"),
+    ("enable-auto-merge", "allow_auto_merge"),
+    ("delete-branch-on-merge", "delete_branch_on_merge"),
+    ("allow-forking", "allow_forking"),
+    ("allow-update-branch", "allow_update_branch"),
+    ("template", "is_template"),
+]
+
+fn parse_bool_flag(name: str, raw: str) -> bool fails { Original } {
+    let low = std.text.ascii_lower_str(raw)
+    if low == "true" { return true }
+    if low == "false" { return false }
+    fail Original { said: "invalid argument \"$raw\" for \"--$name\" flag: must be true or false\n" }
+}
+
+fn run_repo_edit(words: [str], s: Setup) -> Done needs { Wire, Outside, Exec, Ground } fails { Original, Broken } {
+    let a = read_args(words, REPO_EDIT_FLAGS)?
+    let ps: Vec<Pair> = []
+    if a.last("description") is .Some(d) { ps.push(pair("description", .Str(d))) }
+    if a.last("homepage") is .Some(h) { ps.push(pair("homepage", .Str(h))) }
+    if a.last("default-branch") is .Some(b) {
+        if b == "" { fail Original { said: "invalid empty --default-branch\n" } }
+        ps.push(pair("default_branch", .Str(b)))
+    }
+    if a.last("visibility") is .Some(v) {
+        let vis = std.text.ascii_lower_str(v)
+        if !listed(["public", "private", "internal"], vis) { fail Original { said: "invalid visibility \"$v\": must be public, private, or internal\n" } }
+        if !a.has("accept-visibility-change-consequences") { fail Original { said: "use of --visibility flag requires --accept-visibility-change-consequences flag\n" } }
+        ps.push(pair("visibility", .Str(vis.clone())))
+        ps.push(pair("private", .Bool(vis != "public")))
+    } else if a.has("accept-visibility-change-consequences") {
+        fail Original { said: "--accept-visibility-change-consequences requires --visibility\n" }
+    }
+    for spec in REPO_EDIT_BOOLS {
+        if a.last(spec.0) is .Some(v) { ps.push(pair(spec.1, .Bool(parse_bool_flag(spec.0, v)?))) }
+    }
+    let add_topics = split_topics(a.all("add-topic"))?
+    let rm_topics = split_topics(a.all("remove-topic"))?
+    if ps.len() == 0 && add_topics.len() == 0 && rm_topics.len() == 0 {
+        fail Original { said: "at least one flag is required for gh repo edit\n" }
+    }
+    let repo = repo_target(a, s, "edit")?
+    let out_line = "https://github.com/${repo.owner}/${repo.name}\n"
+    if ps.len() > 0 {
+        let res = send_json(s, "PATCH", "/repos/${repo.owner}/${repo.name}", json_body(ps)?)?
+        out_line = repo_url_line(res, "https://github.com/${repo.owner}/${repo.name}")?
+    }
+    if add_topics.len() > 0 || rm_topics.len() > 0 {
+        let cur = send_json(s, "GET", "/repos/${repo.owner}/${repo.name}/topics", "")?
+        let keep: Vec<str> = []
+        match member(cur, "names") {
+            .Arr(xs) => {
+                for x in xs {
+                    let .Str(t) = x else { fail Original {} }
+                    let low = std.text.ascii_lower_str(t)
+                    if !rm_topics.contains(low) && !keep.contains(low) { keep.push(low) }
+                }
+            }
+            .Null => ()
+            _ => fail Original {}
+        }
+        for t in add_topics { if !rm_topics.contains(t) && !keep.contains(t) { keep.push(t.clone()) } }
+        let arr: Vec<J> = [.Str(t.clone()) for t in keep]
+        let _ = send_json(s, "PUT", "/repos/${repo.owner}/${repo.name}/topics", json_body([pair("names", .Arr(arr))])?)?
+    }
+    done_text(out_line)
+}
+
+const REPO_ARCHIVE_FLAGS: [Flag; 1] = [
+    Flag { name: "yes", short: 'y', kind: .Switch },
+]
+
+fn run_repo_archive(words: [str], s: Setup, archive: bool) -> Done needs { Wire, Outside, Exec, Ground } fails { Original, Broken } {
+    let a = read_args(words, REPO_ARCHIVE_FLAGS)?
+    if !a.has("yes") { fail Original { said: "--yes required when not running interactively\n" } }
+    let verb = if archive { "archive" } else { "unarchive" }
+    let repo = repo_target(a, s, verb)?
+    let _ = send_json(s, "PATCH", "/repos/${repo.owner}/${repo.name}", json_body([pair("archived", .Bool(archive))])?)?
+    done_text("${if archive { "Archived" } else { "Unarchived" }} repository ${repo.owner}/${repo.name}\n")
+}
+
+const REPO_RENAME_FLAGS: [Flag; 2] = [
+    Flag { name: "repo", short: 'R', kind: .Value },
+    Flag { name: "yes", short: 'y', kind: .Switch },
+]
+
+fn run_repo_rename(words: [str], s: Setup) -> Done needs { Wire, Outside, Exec, Ground } fails { Original, Broken } {
+    let a = read_args(words, REPO_RENAME_FLAGS)?
+    if !a.has("yes") { fail Original { said: "--yes required when not running interactively\n" } }
+    if a.rest.len() != 1 { fail Original { said: "new repository name required\n" } }
+    let new_name = a.rest[0].clone()
+    if !repo_part(new_name) { fail Original {} }
+    let repo = if a.has("repo") { repo_flag(a, s)? } else { repo_here_or_fail(s, "rename")? }
+    let res = send_json(s, "PATCH", "/repos/${repo.owner}/${repo.name}", json_body([pair("name", .Str(new_name.clone()))])?)?
+    let full = text_in(res, "full_name")?
+    done_text("Renamed repository ${repo.owner}/${repo.name} to ${if full != "" { full } else { "${repo.owner}/$new_name" }}\n")
+}
+
+const REPO_DELETE_FLAGS: [Flag; 1] = [
+    Flag { name: "yes", kind: .Switch },
+]
+
+fn run_repo_delete(words: [str], s: Setup) -> Done needs { Wire, Outside, Exec, Ground } fails { Original, Broken } {
+    let a = read_args(words, REPO_DELETE_FLAGS)?
+    if !a.has("yes") { fail Original { said: "--yes required when not running interactively\n" } }
+    let repo = repo_target(a, s, "delete")?
+    let _ = send_json(s, "DELETE", "/repos/${repo.owner}/${repo.name}", "")?
+    done_text("Deleted repository ${repo.owner}/${repo.name}\n")
+}

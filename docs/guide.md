@@ -1,53 +1,37 @@
-# bh in detail
+# Using bh
 
-The reading half of the [GitHub CLI](https://github.com/cli/cli), written in [Blood](https://blood-lang.org). It answers the reads that coding agents make most, with the same output as `gh`, and hands every other call to the original.
+Build the static Linux executable with `./build.sh linux bh`. Run `./bh --version --built-with` to see the linked TLS library. `--version` reports the GitHub CLI compatibility target and identifies bh. Neither command looks up another executable.
 
-## How much faster
+Use `-R OWNER/REPO` on repository commands or set `GH_REPO`. Otherwise bh tries to identify the repository from a local checkout. For API paths, use explicit owner and repository names.
 
-Fastest in 37 of 46 tests, tied in 7, behind in 2. The two behind are one call that bh only passes on to gh, measured in both sets: bh has to start first, which takes about half a millisecond. GitHub itself adds 300 to 450 ms to each request, whoever asks.
+## Commands
 
-[All tests](numbers.md)
+| Group | Supported operations |
+|---|---|
+| `api` | REST GET, HEAD, POST, PUT, PATCH and DELETE. GraphQL queries and mutations. JSON fields, request bodies, selected headers, filtering and GET pagination |
+| `auth`, `config` | Check the active login with `auth status`. Read settings with `config get` and `config list` |
+| `pr` | list, view, status, diff, checks, create, comment, edit, close, reopen, ready, review, merge |
+| `issue` | list, view, create, comment, edit, close, reopen, lock, unlock |
+| `label` | list, create, edit, delete |
+| `run` | list, view, logs through `view --log` or `--log-failed`, rerun, cancel, delete |
+| `workflow` | list, view, run, enable, disable |
+| `release` | list, view, create, edit, delete, delete-asset |
+| `repo` | list, view, create, edit, rename, archive, unarchive, delete, fork on GitHub |
+| `search` | issues, prs |
 
-## Build
+Only a subset of flags and JSON fields is supported. Use a number or URL for pull request writes. Merging requires an explicit method. Repository creation requires explicit visibility. Deletion commands require confirmation with `--yes`.
+
+## Choosing an API method
 
 ```sh
-./build.sh linux gh        # needs Blood 0.0.22, clang, lld, cmake, ninja and g++
-export PATH=$PWD:$PATH     # ahead of the original, which has to stay installed
-gh pr view 1 -R cli/cli --json title,state
+bh api user --jq .login
+bh api -X GET repos/cli/cli/issues -f state=open --paginate --jq '.[].title'
 ```
 
-It uses gh's own login and settings. On a Linux desktop `gh auth login` puts the token into the keyring, so bh reads it there, unless the keyring is locked; [docs/coverage.md](coverage.md#the-keyring) says how. On macOS it never touches the keychain, and calls that need it run the original. The original is looked for in `/usr/bin`, `/opt/homebrew/bin` and `/usr/local/bin`, or at `BLOOD_GH_ORIGINAL`. `BLOOD_TOOLS_OFF=1` sends every call there. Where no original is installed, bh answers what it can and [says what it can't](coverage.md#without-the-original). macOS builds with `./build.sh mac-ir` and `mac-link`, but has not been run.
+A REST call with fields or `--input` defaults to POST. Use `-X GET` to put fields in the query string. Use `-f` for a string, `-F` for typed values or file input, and `--input -` for a body from standard input. GraphQL uses POST. A GraphQL mutation can change data.
 
-The result is one static file. [AWS-LC](https://github.com/aws/aws-lc) 5.19.0 does TLS, built from Amazon's release; the system's certificates decide whom to trust. `gh --version --built-with` prints the version inside, and [docs/library.md](library.md) says how a security fix gets there.
+Multi-step commands can make several requests. For example, creating a pull request and then adding reviewers can succeed at the first step and fail at the second. Check the repository before retrying a failed write.
 
-## What it answers
+## Limits
 
-- `gh api` for reading, also as `-X GET` with fields, with `--jq`, `--paginate`, `--slurp`, `--silent` and `-H "Accept: ..."`
-- `gh api graphql` with documents that only hold queries
-- `gh pr view`, `gh issue view`, `gh run view` and `gh run list` with `--json` and `--jq`
-- `gh pr list`, `gh issue list`, `gh search issues` and `gh search prs`, as text or with `--json`
-- `gh release list` and `gh release view`
-- `gh pr checks`, `gh pr diff`, `gh issue view --comments`, and `gh run view` with `--log` or `--log-failed`
-- `gh config get`
-
-The repository is named by `-R` or a link, or is the checkout's, when git's and ssh's settings leave no doubt which one gh would take. All of this when the output is not a terminal, and when the original is gh 2.102.0, 2.103.3 or 2.108.0. Those are the versions it was compared with.
-
-Everything else becomes the original before anything is printed: whatever could change something on GitHub, other commands and flags, other versions, other hosts, proxies and unusual settings. [docs/coverage.md](coverage.md) has the details, and where your token goes.
-
-## GitHub's limits
-
-An account may make 5,000 REST requests an hour and spend 5,000 points on GraphQL. bh never uses more of either than gh does for the same call, also when the call fails:
-
-| | bh | gh |
-|---|---|---|
-| `pr checks` | 1 point | 2 points |
-| `pr diff` | 1 request | 1 request, 1 point |
-| `search issues`, `search prs` | 1 request | 1 request, 1 point |
-| `run list` without the workflow's name | 1 request | 2 requests or more |
-| the others | the same as gh, or less | |
-
-One exception: `pr diff` for a pull request that doesn't exist costs one request more. The tests count every call and accept no other.
-
-## Tests
-
-`test/all.sh` fetches the three versions of gh and compares both programs on made-up data: output, errors and exit codes, what each call costs of GitHub's limits, `--jq` against gh's own on 200,000 random filters, certificates, broken replies. It needs no login and no root.
+The client targets github.com. Interactive login, token printing, browser flows, local clone and sync, release asset transfers and extensions are outside this command set. Use [the configuration guide](coverage.md) for login options. The programs under `test/` may use upstream GitHub CLI versions as comparison targets. Those executables are separate from the build and runtime.

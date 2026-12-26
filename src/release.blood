@@ -168,3 +168,461 @@ fn export_release(v: J, fields: [str]) -> J fails { Original } {
     }
     .Obj(sort_pairs(move out))
 }
+
+const RELEASE_CREATE_FLAGS: [Flag; 11] = [
+    Flag { name: "repo", short: 'R', kind: .Value },
+    Flag { name: "title", short: 't', kind: .Value },
+    Flag { name: "notes", short: 'n', kind: .Value },
+    Flag { name: "notes-file", short: 'F', kind: .Value },
+    Flag { name: "target", kind: .Value },
+    Flag { name: "draft", short: 'd', kind: .Value },
+    Flag { name: "prerelease", short: 'p', kind: .Value },
+    Flag { name: "latest", kind: .Value },
+    Flag { name: "generate-notes", kind: .Value },
+    Flag { name: "notes-start-tag", kind: .Value },
+    Flag { name: "discussion-category", kind: .Value },
+]
+
+const RELEASE_CREATE_BOOLS: [(str, u8); 4] = [
+    ("draft", 'd'),
+    ("prerelease", 'p'),
+    ("latest", 0),
+    ("generate-notes", 0),
+]
+
+const RELEASE_EDIT_FLAGS: [Flag; 10] = [
+    Flag { name: "repo", short: 'R', kind: .Value },
+    Flag { name: "title", short: 't', kind: .Value },
+    Flag { name: "notes", short: 'n', kind: .Value },
+    Flag { name: "notes-file", short: 'F', kind: .Value },
+    Flag { name: "tag", kind: .Value },
+    Flag { name: "target", kind: .Value },
+    Flag { name: "draft", kind: .Value },
+    Flag { name: "prerelease", kind: .Value },
+    Flag { name: "latest", kind: .Value },
+    Flag { name: "discussion-category", kind: .Value },
+]
+
+const RELEASE_EDIT_BOOLS: [(str, u8); 3] = [
+    ("draft", 0),
+    ("prerelease", 0),
+    ("latest", 0),
+]
+
+const RELEASE_DELETE_FLAGS: [Flag; 3] = [
+    Flag { name: "repo", short: 'R', kind: .Value },
+    Flag { name: "yes", short: 'y', kind: .Value },
+    Flag { name: "cleanup-tag", kind: .Value },
+]
+
+const RELEASE_DELETE_BOOLS: [(str, u8); 2] = [
+    ("yes", 'y'),
+    ("cleanup-tag", 0),
+]
+
+const RELEASE_DELETE_ASSET_FLAGS: [Flag; 2] = [
+    Flag { name: "repo", short: 'R', kind: .Value },
+    Flag { name: "yes", short: 'y', kind: .Value },
+]
+
+const RELEASE_DELETE_ASSET_BOOLS: [(str, u8); 1] = [
+    ("yes", 'y'),
+]
+
+fn release_action(verb: str, words: [str], s: Setup) -> Done needs { Wire, Outside, Exec, Ground } fails { Original, Broken } {
+    if verb == "list" || verb == "ls" { return run_release_list(words, s)? }
+    if verb == "view" { return run_release_view(words, s)? }
+    if verb == "create" { return run_release_create(words, s)? }
+    if verb == "edit" { return run_release_edit(words, s)? }
+    if verb == "delete" { return run_release_delete(words, s)? }
+    if verb == "delete-asset" { return run_release_delete_asset(words, s)? }
+    fail Original { said: "gh release: unsupported subcommand ${quote_display(verb)}\n" }
+}
+
+fn quote_display(s: str) -> str {
+    let b = std.bytes.Bytes.new()
+    write_text(s, .Plain, mut b)
+    b.to_str() ?? "\"\""
+}
+
+fn bool_name_long(name: view str, bools: [(str, u8)]) -> Option<str> {
+    for (n, _) in bools { if n == name { return .Some(n.clone()) } }
+    .None
+}
+
+fn bool_name_short(c: u8, bools: [(str, u8)]) -> Option<str> {
+    if c == 0 { return .None }
+    for (n, s) in bools { if s == c { return .Some(n.clone()) } }
+    .None
+}
+
+fn is_plain_value_flag(w: view str, known: [Flag], bools: [(str, u8)]) -> bool {
+    if w.len() < 2 || w.byte(0) != '-' { return false }
+    if w.byte(1) == '-' {
+        if w.contains("=") { return false }
+        let name: view str = w[2..w.len()]
+        if bool_name_long(name, bools) is .Some(_) { return false }
+        for f in known { if f.name == name && f.kind is .Value { return true } }
+        return false
+    }
+    if w.len() != 2 { return false }
+    let c = w.byte(1)
+    if bool_name_short(c, bools) is .Some(_) { return false }
+    for f in known { if f.short == c && f.kind is .Value { return true } }
+    false
+}
+
+/// Normalizes boolean flags (`--flag`, `--flag=true`, `--flag=false`, `-f`, `-f=true`, `-f=false`)
+/// before passing to `read_args`, preserving `--` and values of non-boolean flags.
+fn read_release_args(verb: str, words: [str], known: [Flag], bools: [(str, u8)]) -> Args fails { Original } {
+    let norm: Vec<str> = []
+    let i: u64 = 0
+    while i < words.len() {
+        let w: view str = words[i]
+        i += 1
+        if w == "--" {
+            norm.push("--")
+            while i < words.len() {
+                norm.push(words[i].clone())
+                i += 1
+            }
+            break
+        }
+        if is_plain_value_flag(w, known, bools) {
+            norm.push(w.to_owned())
+            if i < words.len() {
+                norm.push(words[i].clone())
+                i += 1
+            }
+            continue
+        }
+        if w.len() >= 2 && w.byte(0) == '-' && w.byte(1) == '-' {
+            let eq = w.find("=") ?? w.len()
+            let name: view str = w[2..eq]
+            if bool_name_long(name, bools) is .Some(bn) {
+                if eq == w.len() {
+                    norm.push("--$bn=true")
+                    continue
+                }
+                let val: view str = w[eq + 1..w.len()]
+                if val != "true" && val != "false" {
+                    fail Original { said: "gh release $verb: invalid boolean value for --$bn: ${quote_display(val.to_owned())}\n" }
+                }
+                norm.push("--$bn=$val")
+                continue
+            }
+        } else if w.len() >= 2 && w.byte(0) == '-' && w.byte(1) != '-' {
+            let c = w.byte(1)
+            if bool_name_short(c, bools) is .Some(bn) {
+                if w.len() == 2 {
+                    norm.push("--$bn=true")
+                    continue
+                }
+                if w.byte(2) == '=' {
+                    let val: view str = w[3..w.len()]
+                    if val != "true" && val != "false" {
+                        fail Original { said: "gh release $verb: invalid boolean value for --$bn: ${quote_display(val.to_owned())}\n" }
+                    }
+                    norm.push("--$bn=$val")
+                    continue
+                }
+                fail Original { said: "gh release $verb: unsupported or invalid flag ${quote_display(w.to_owned())}\n" }
+            }
+        }
+        norm.push(w.to_owned())
+    }
+    try { read_args(norm, known)? } catch {
+        Original { said, code } => {
+            if said != "" { fail Original { said, code } }
+            fail Original { said: "gh release $verb: unsupported or invalid flag\n", code }
+        }
+    }
+}
+
+fn bool_flag(a: Args, name: str, verb: str) -> Option<bool> fails { Original } {
+    let .Some(v) = a.last(name) else { return .None }
+    if v == "true" { return .Some(true) }
+    if v == "false" { return .Some(false) }
+    fail Original { said: "gh release $verb: invalid boolean value for --$name: ${quote_display(v)}\n" }
+}
+
+fn release_repo(a: Args, s: Setup, verb: str) -> Repo fails { Original } {
+    try { repo_flag(a, s)? } catch {
+        Original { said, code } => {
+            if said != "" { fail Original { said, code } }
+            fail Original { said: "gh release $verb: repository is required (use -R OWNER/REPO)\n", code }
+        }
+    }
+}
+
+fn valid_tag(tag: str) -> bool {
+    let d: [u8] = tag
+    if d.len() == 0 || d.len() > 255 { return false }
+    if d[0] == '/' || d[d.len() - 1] == '/' || tag.contains("//") || tag.contains("..") { return false }
+    for c in d {
+        if c < 0x21 || c == 0x7F || c == '?' || c == '#' || c == '\\' { return false }
+    }
+    for part in tag.split("/") {
+        if part == "" || part == "." || part == ".." { return false }
+    }
+    true
+}
+
+fn encode_tag_segment(tag: str) -> str fails { Original } {
+    if !valid_tag(tag) { fail Original { said: "gh release: invalid tag name ${quote_display(tag)}\n" } }
+    let b = std.bytes.Bytes.new()
+    let d: [u8] = tag
+    for c in d {
+        if word_part(c) || c == '-' || c == '.' || c == '~' { b.push_byte(c) } else {
+            b.push_byte('%')
+            b.push_byte(UPPER_HEX.byte((c >> 4).to_u64()))
+            b.push_byte(UPPER_HEX.byte((c & 15).to_u64()))
+        }
+    }
+    b.to_str() ?? fail Original { said: "gh release: invalid tag name\n" }
+}
+
+fn encode_tag_ref(tag: str) -> str fails { Original } {
+    if !valid_tag(tag) { fail Original { said: "gh release: invalid tag name ${quote_display(tag)}\n" } }
+    let b = std.bytes.Bytes.new()
+    let d: [u8] = tag
+    for c in d {
+        if word_part(c) || c == '-' || c == '.' || c == '~' || c == '/' { b.push_byte(c) } else {
+            b.push_byte('%')
+            b.push_byte(UPPER_HEX.byte((c >> 4).to_u64()))
+            b.push_byte(UPPER_HEX.byte((c & 15).to_u64()))
+        }
+    }
+    b.to_str() ?? fail Original { said: "gh release: invalid tag name\n" }
+}
+
+fn encode_json_obj(move pairs: Vec<Pair>) -> str fails { Original } {
+    let b = std.bytes.Bytes.new()
+    write_json(.Obj(pairs), .Plain, mut b)
+    b.to_str() ?? fail Original { said: "gh release: failed to encode JSON request body\n" }
+}
+
+fn json_str_opt(v: J, key: str) -> Option<str> {
+    match v.get(key) {
+        .Some(.Str(s)) => .Some(s.clone())
+        _ => .None
+    }
+}
+
+fn json_id(v: J, key: str) -> Option<i64> {
+    match v.get(key) {
+        .Some(.Int(n)) => if n > 0 { .Some(n) } else { .None }
+        .Some(.Num(x)) => {
+            if x != x.trunc() || x <= 0.0 || x > 9007199254740991.0 { return .None }
+            .Some(x.to_i64())
+        }
+        _ => .None
+    }
+}
+
+fn read_notes(a: Args, verb: str) -> Option<str> needs { Outside } fails { Original } {
+    let has_notes = a.has("notes")
+    let has_file = a.has("notes-file")
+    if has_notes && has_file { fail Original { said: "gh release $verb: specify only one of --notes or --notes-file\n" } }
+    if has_notes { return a.last("notes") }
+    let .Some(path) = a.last("notes-file") else { return .None }
+    if path == "" { fail Original { said: "gh release $verb: --notes-file path cannot be empty\n" } }
+    if path == "-" {
+        let buf = std.bytes.Bytes.new()
+        loop {
+            let n = std.sys.Stdio.read_in(mut buf) ?? fail Original { said: "gh release $verb: failed to read notes from stdin\n" }
+            if n == 0 { break }
+            if buf.len() > 1_048_576 { fail Original { said: "gh release $verb: notes from stdin exceed 1 MiB limit\n" } }
+        }
+        let text = buf.to_str() ?? fail Original { said: "gh release $verb: notes from stdin are not valid UTF-8\n" }
+        return .Some(text)
+    }
+    let text = std.sys.Fs.read_text(path) ?? fail Original { said: "gh release $verb: failed to read notes file ${quote_display(path)}\n" }
+    .Some(text)
+}
+
+fn find_release_by_tag(s: Setup, repo: Repo, tag: str) -> J needs { Wire, Exec } fails { Original, Broken } {
+    let base = "/repos/${repo.owner}/${repo.name}/releases"
+    let seg = encode_tag_segment(tag)?
+    let direct: Option<J> = try {
+        let v = send_json(s, "GET", "$base/tags/$seg", "")?
+        if v is .Obj(_) { .Some(v) } else { .None }
+    } catch {
+        Original { .. } => .None
+        _ => ?
+    }
+    if direct is .Some(v) { return v }
+    let page: i64 = 1
+    while page <= 5 {
+        let list = send_json(s, "GET", "$base?per_page=100&page=$page", "")?
+        let .Arr(items) = list else { break }
+        for item in items {
+            if json_str_opt(item, "tag_name") == .Some(tag.clone()) { return item.clone() }
+        }
+        if items.len() < 100 { break }
+        page += 1
+    }
+    fail Original { said: "gh release: release not found for tag ${quote_display(tag)}\n" }
+}
+
+fn run_release_create(words: [str], s: Setup) -> Done needs { Wire, Outside, Exec, Ground } fails { Original, Broken } {
+    let a = read_release_args("create", words, RELEASE_CREATE_FLAGS, RELEASE_CREATE_BOOLS)?
+    if a.rest.len() == 0 { fail Original { said: "gh release create: tag argument is required\n" } }
+    if a.rest.len() > 1 { fail Original { said: "gh release create: uploading asset files is not supported\n" } }
+    let tag = a.rest[0].clone()
+    let encoded_tag = encode_tag_segment(tag)?
+    let repo = release_repo(a, s, "create")?
+    let draft = bool_flag(a, "draft", "create")?
+    let prerelease = bool_flag(a, "prerelease", "create")?
+    let latest = bool_flag(a, "latest", "create")?
+    let gen_opt = bool_flag(a, "generate-notes", "create")?
+    let gen_notes = gen_opt ?? false
+    if draft == .Some(true) && latest == .Some(true) {
+        fail Original { said: "gh release create: --latest cannot be used with --draft\n" }
+    }
+    let notes = read_notes(a, "create")?
+    let title = a.last("title")
+    let target = a.last("target")
+    let start_tag = a.last("notes-start-tag")
+    let base = "/repos/${repo.owner}/${repo.name}/releases"
+    let use_api_generate = gen_notes
+    if start_tag is .Some(prev) {
+        if gen_opt == .Some(false) { fail Original { said: "gh release create: --notes-start-tag cannot be used with --generate-notes=false\n" } }
+        if !valid_tag(prev) { fail Original { said: "gh release create: invalid --notes-start-tag ${quote_display(prev)}\n" } }
+        let gen_pairs: Vec<Pair> = [pair("tag_name", .Str(tag.clone())), pair("previous_tag_name", .Str(prev))]
+        if target is .Some(t) { gen_pairs.push(pair("target_commitish", .Str(t.clone()))) }
+        let gen_resp = send_json(s, "POST", "$base/generate-notes", encode_json_obj(move gen_pairs)?)?
+        if title is .None {
+            if json_str_opt(gen_resp, "name") is .Some(gname) {
+                if gname != "" { title = .Some(gname) }
+            }
+        }
+        if json_str_opt(gen_resp, "body") is .Some(gbody) {
+            if gbody != "" {
+                notes = match notes {
+                    .None => .Some(gbody)
+                    .Some(existing) => if existing == "" { .Some(gbody) } else { .Some("$existing\n\n$gbody") }
+                }
+            }
+        }
+        use_api_generate = false
+    }
+    let pairs: Vec<Pair> = [pair("tag_name", .Str(tag.clone()))]
+    if target is .Some(t) { pairs.push(pair("target_commitish", .Str(t.clone()))) }
+    if title is .Some(t) { pairs.push(pair("name", .Str(t.clone()))) }
+    if notes is .Some(n) { pairs.push(pair("body", .Str(n.clone()))) }
+    if draft is .Some(d) { pairs.push(pair("draft", .Bool(d))) }
+    if prerelease is .Some(p) { pairs.push(pair("prerelease", .Bool(p))) }
+    if latest is .Some(l) { pairs.push(pair("make_latest", .Str(if l { "true" } else { "false" }))) }
+    if a.last("discussion-category") is .Some(cat) { pairs.push(pair("discussion_category_name", .Str(cat))) }
+    if use_api_generate { pairs.push(pair("generate_release_notes", .Bool(true))) }
+    let resp = send_json(s, "POST", base, encode_json_obj(move pairs)?)?
+    let fallback_url = "https://github.com/${repo.owner}/${repo.name}/releases/tag/$encoded_tag"
+    let url = match json_str_opt(resp, "html_url") {
+        .Some(u) => if u != "" { u } else { fallback_url }
+        .None => fallback_url
+    }
+    let out = std.bytes.Bytes.new()
+    out.push_str("$url\n")
+    Done { out }
+}
+
+fn run_release_edit(words: [str], s: Setup) -> Done needs { Wire, Outside, Exec, Ground } fails { Original, Broken } {
+    let a = read_release_args("edit", words, RELEASE_EDIT_FLAGS, RELEASE_EDIT_BOOLS)?
+    if a.rest.len() != 1 { fail Original { said: "gh release edit: tag argument is required\n" } }
+    let tag = a.rest[0].clone()
+    let _ = encode_tag_segment(tag)?
+    let repo = release_repo(a, s, "edit")?
+    let draft = bool_flag(a, "draft", "edit")?
+    let prerelease = bool_flag(a, "prerelease", "edit")?
+    let latest = bool_flag(a, "latest", "edit")?
+    if draft == .Some(true) && latest == .Some(true) {
+        fail Original { said: "gh release edit: --latest cannot be used with --draft\n" }
+    }
+    let notes = read_notes(a, "edit")?
+    let pairs: Vec<Pair> = []
+    if a.last("tag") is .Some(new_tag) {
+        if !valid_tag(new_tag) { fail Original { said: "gh release edit: invalid --tag ${quote_display(new_tag)}\n" } }
+        pairs.push(pair("tag_name", .Str(new_tag)))
+    }
+    if a.last("target") is .Some(t) { pairs.push(pair("target_commitish", .Str(t))) }
+    if a.last("title") is .Some(t) { pairs.push(pair("name", .Str(t))) }
+    if notes is .Some(n) { pairs.push(pair("body", .Str(n.clone()))) }
+    if draft is .Some(d) { pairs.push(pair("draft", .Bool(d))) }
+    if prerelease is .Some(p) { pairs.push(pair("prerelease", .Bool(p))) }
+    if latest is .Some(l) { pairs.push(pair("make_latest", .Str(if l { "true" } else { "false" }))) }
+    if a.last("discussion-category") is .Some(cat) { pairs.push(pair("discussion_category_name", .Str(cat))) }
+    if pairs.len() == 0 {
+        fail Original { said: "gh release edit: at least one update flag is required\n" }
+    }
+    let rel = find_release_by_tag(s, repo, tag)?
+    let .Some(id) = json_id(rel, "id") else {
+        fail Original { said: "gh release edit: release reply missing id\n" }
+    }
+    let resp = send_json(s, "PATCH", "/repos/${repo.owner}/${repo.name}/releases/$id", encode_json_obj(move pairs)?)?
+    let fallback_tag = encode_tag_segment(a.last("tag") ?? tag)?
+    let fallback_url = "https://github.com/${repo.owner}/${repo.name}/releases/tag/$fallback_tag"
+    let url = match json_str_opt(resp, "html_url") {
+        .Some(u) => if u != "" { u } else { fallback_url }
+        .None => fallback_url
+    }
+    let out = std.bytes.Bytes.new()
+    out.push_str("$url\n")
+    Done { out }
+}
+
+fn run_release_delete(words: [str], s: Setup) -> Done needs { Wire, Outside, Exec, Ground } fails { Original, Broken } {
+    let a = read_release_args("delete", words, RELEASE_DELETE_FLAGS, RELEASE_DELETE_BOOLS)?
+    if a.rest.len() != 1 { fail Original { said: "gh release delete: tag argument is required\n" } }
+    let tag = a.rest[0].clone()
+    let _ = encode_tag_segment(tag)?
+    let yes = bool_flag(a, "yes", "delete")? ?? false
+    if !yes { fail Original { said: "gh release delete: pass --yes (-y) to confirm deletion\n" } }
+    let cleanup_tag = bool_flag(a, "cleanup-tag", "delete")? ?? false
+    let repo = release_repo(a, s, "delete")?
+    let rel = find_release_by_tag(s, repo, tag)?
+    let .Some(id) = json_id(rel, "id") else {
+        fail Original { said: "gh release delete: release reply missing id\n" }
+    }
+    let _ = send_json(s, "DELETE", "/repos/${repo.owner}/${repo.name}/releases/$id", "")?
+    if cleanup_tag {
+        let ref_tag = encode_tag_ref(tag)?
+        let _ = send_json(s, "DELETE", "/repos/${repo.owner}/${repo.name}/git/refs/tags/$ref_tag", "")?
+    }
+    let out = std.bytes.Bytes.new()
+    if cleanup_tag {
+        out.push_str("Deleted release $tag and tag $tag\n")
+    } else {
+        out.push_str("Deleted release $tag\n")
+    }
+    Done { out }
+}
+
+fn run_release_delete_asset(words: [str], s: Setup) -> Done needs { Wire, Outside, Exec, Ground } fails { Original, Broken } {
+    let a = read_release_args("delete-asset", words, RELEASE_DELETE_ASSET_FLAGS, RELEASE_DELETE_ASSET_BOOLS)?
+    if a.rest.len() != 2 { fail Original { said: "gh release delete-asset: tag and asset name arguments are required\n" } }
+    let tag = a.rest[0].clone()
+    let asset_name = a.rest[1].clone()
+    let _ = encode_tag_segment(tag)?
+    if asset_name == "" { fail Original { said: "gh release delete-asset: asset name cannot be empty\n" } }
+    let yes = bool_flag(a, "yes", "delete-asset")? ?? false
+    if !yes { fail Original { said: "gh release delete-asset: pass --yes (-y) to confirm asset deletion\n" } }
+    let repo = release_repo(a, s, "delete-asset")?
+    let rel = find_release_by_tag(s, repo, tag)?
+    let asset_id: Option<i64> = .None
+    if rel.get("assets") is .Some(.Arr(assets)) {
+        for item in assets {
+            if json_str_opt(item, "name") == .Some(asset_name.clone()) {
+                asset_id = json_id(item, "id")
+                break
+            }
+        }
+    }
+    let .Some(aid) = asset_id else {
+        fail Original { said: "gh release delete-asset: asset ${quote_display(asset_name)} not found in release ${quote_display(tag)}\n" }
+    }
+    let _ = send_json(s, "DELETE", "/repos/${repo.owner}/${repo.name}/releases/assets/$aid", "")?
+    let out = std.bytes.Bytes.new()
+    out.push_str("Deleted asset $asset_name from release $tag\n")
+    Done { out }
+}

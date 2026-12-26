@@ -100,7 +100,7 @@ def main():
         env = dict({"HOME": "%s/h%d" % (d, i % homes), "PATH": "/usr/bin:/bin", "GH_CONFIG_DIR": "%s/conf/%d" % (d, i), "XDG_CACHE_HOME": d + "/cache", "DO_NOT_TRACK": "true", "GH_NO_UPDATE_NOTIFIER": "1", "BLOOD_GH_ORIGINAL": d + "/mark", "TARGET": gh, "HANDED": note}, **more)
         if SOLE: del env["BLOOD_GH_ORIGINAL"], env["TARGET"]
         out = [subprocess.run([p] + words, cwd=at, env=env, stdin=subprocess.DEVNULL, capture_output=True, timeout=30) for p in (mine, gh)]
-        if SOLE and out[0].returncode == 1 and out[0].stderr.startswith((b"gh: this needs GitHub's own gh", b"gh: can't tell which repository")): return [(0, b"", b"")] * 2, True, words
+        if SOLE and out[0].returncode == 1 and out[0].stderr.startswith((b"bh: unsupported command, options or configuration", b"gh: can't tell which repository")): return [(0, b"", b"")] * 2, True, words
         return [(p.returncode, p.stdout, p.stderr) for p in out], os.path.exists(note), words
     ask(0); os.path.exists(d + "/handed/0") and os.unlink(d + "/handed/0")
     with ThreadPoolExecutor(8) as ex: got = list(ex.map(ask, range(count)))

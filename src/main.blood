@@ -18,7 +18,6 @@ fn answer() -> u8 needs { std.sys.Host, Exec, Ground, tls.Native, Bus } {
         }
     }
     let .Some(done) = ran else {
-        if !no_gh() { return run_original() }
         return finish(Done { out: std.bytes.Bytes.new(), err: why, code: 1 })
     }
     finish(done)
@@ -101,15 +100,17 @@ fn write_trouble(kind: std.sys.IoKind) -> str {
     "$kind"
 }
 
-/// Commands that only a machine without another gh gets from here.
-fn shown_alone(words: [str]) -> bool { words[1] == "view" && words[0] == "repo" || words[1] == "status" && words[0] == "pr" }
-
 fn run(words: [str]) -> Done needs { Wire, Outside, Exec, Ground } fails { Original, Broken } {
-    // Words that aren't UTF-8 arrive changed. The original gets the bytes.
+    if words.len() == 0 || words[0] == "help" || words[0] == "-h" || words[0] == "--help" {
+        let out = std.bytes.Bytes.new()
+        out.push_str(USAGE)
+        return Done { out }
+    }
+    // Never send a changed argument.
     for w in words { if w.contains("\u{FFFD}") { fail Original {} } }
     if words.len() == 1 && (words[0] == "--version" || words[0] == "version") {
         let out = std.bytes.Bytes.new()
-        out.push_str(version_text()?)
+        out.push_str("gh version $COMPAT_VERSION (bh)\nhttps://github.com/maria-rcks/bh\n")
         return Done { out, deaf: true }
     }
     if words.len() < 2 { fail Original {} }
@@ -119,35 +120,51 @@ fn run(words: [str]) -> Done needs { Wire, Outside, Exec, Ground } fails { Origi
         out.push_str("${tls.version()}\n")
         return Done { out }
     }
-    if words.len() == 3 && words[0] == "config" && words[1] == "get" {
-        let out = std.bytes.Bytes.new()
-        out.push_str("${setting(words[2])?}\n")
-        return Done { out, deaf: true }
-    }
-    let mine = words[0] == "api" || (listed(["run", "release"], words[0]) && listed(["list", "ls", "view"], words[1])) || (words[0] == "search" && listed(["issues", "prs"], words[1])) || (words[0] == "pr" && listed(["view", "list", "ls", "diff", "checks"], words[1])) || (words[0] == "issue" && listed(["view", "list", "ls"], words[1]))
-    if !mine && !shown_alone(words) { fail Original {} }
-    let s = read_setup()?
-    if shown_alone(words) && !s.single { fail Original {} }
-    // A call that names its repository, or has an address, needs none from here.
-    if listed(["pr", "issue", "run", "release"], words[0]) && s.alone && !words.any({ w => w.starts_with("-R") || w.starts_with("--repo") || w.starts_with("https://github.com/") }) {
-        let here = try repo_here()
-        if here is .Err(_) && s.single { fail Original { said: "gh: can't tell which repository on GitHub this folder belongs to. Name it with -R OWNER/REPO.\n" } }
-        s.here = .Some(here?)
-    }
-    if words[0] == "api" { return run_api(words[1..words.len()], s)? }
+    let group = words[0]
+    let verb = words[1]
     let rest: [str] = words[2..words.len()]
-    if words[0] == "pr" {
-        if words[1] == "status" { return run_pr_status(rest, s)? }
-        if words[1] == "view" { return run_view(rest, s, false)? }
-        if words[1] == "list" || words[1] == "ls" { return run_pr_list(rest, s)? }
-        if words[1] == "diff" { return run_diff(rest, s)? }
-        if words[1] == "checks" { return run_checks(rest, s)? }
+    if group == "config" { return config_command(words[1..words.len()])? }
+    if group == "auth" { return auth_command(words[1..words.len()])? }
+    let reads = listed(["view", "list", "ls"], verb)
+    let known = group == "api" ||
+        group == "pr" && (reads || listed(["status", "checks", "diff", "create", "edit", "close", "reopen", "comment", "review", "merge", "ready"], verb)) ||
+        group == "issue" && (reads || listed(["create", "new", "edit", "close", "reopen", "comment", "lock", "unlock"], verb)) ||
+        group == "label" && listed(["list", "ls", "create", "edit", "delete"], verb) ||
+        group == "workflow" && (reads || listed(["run", "enable", "disable"], verb)) ||
+        group == "run" && (reads || listed(["rerun", "cancel", "delete"], verb)) ||
+        group == "release" && (reads || listed(["create", "edit", "delete", "delete-asset"], verb)) ||
+        group == "repo" && (reads || listed(["create", "edit", "fork", "archive", "unarchive", "rename", "delete"], verb)) ||
+        group == "search" && listed(["issues", "prs"], verb)
+    if !known { fail Original {} }
+    let s = read_setup()?
+    if group == "api" { return run_api(words[1..words.len()], s)? }
+    if group == "search" { return run_search(rest, s, verb == "prs")? }
+    if s.here is .None && s.alone && group != "repo" && !rest.any({ w => w.starts_with("-R") || w.starts_with("--repo") || w.starts_with("https://github.com/") }) {
+        let here: Option<Repo> = try repo_here()
+        s.here = here
     }
-    if words[0] == "issue" && words[1] == "view" { return run_view(rest, s, true)? }
-    if words[0] == "issue" { return run_issue_list(rest, s)? }
-    if words[0] == "run" { return (if words[1] == "view" { run_run_view(rest, s)? } else { run_run_list(rest, s)? }) }
-    if words[0] == "release" { return (if words[1] == "view" { run_release_view(rest, s)? } else { run_release_list(rest, s)? }) }
-    if words[0] == "repo" { return run_repo_view(rest, s)? }
-    if words[0] == "search" { return run_search(rest, s, words[1] == "prs")? }
+    if group == "pr" {
+        if verb == "status" { return run_pr_status(rest, s)? }
+        if verb == "view" { return run_view(rest, s, false)? }
+        if verb == "list" || verb == "ls" { return run_pr_list(rest, s)? }
+        if verb == "diff" { return run_diff(rest, s)? }
+        if verb == "checks" { return run_checks(rest, s)? }
+        return pr_action(verb, rest, s)?
+    }
+    if group == "issue" {
+        if verb == "view" { return run_view(rest, s, true)? }
+        if reads { return run_issue_list(rest, s)? }
+        return issue_action(verb, rest, s)?
+    }
+    if group == "label" { return label_action(verb, rest, s)? }
+    if group == "run" && reads {
+        if verb == "view" { return run_run_view(rest, s)? }
+        return run_run_list(rest, s)?
+    }
+    if group == "run" || group == "workflow" { return actions_command(group, verb, rest, s)? }
+    if group == "release" { return release_action(verb, rest, s)? }
+    if group == "repo" { return repo_action(verb, rest, s)? }
     fail Original {}
 }
+
+const USAGE: str = "bh - standalone GitHub CLI\n\nUsage: bh <command> [options]\n\n  api <endpoint> [-X METHOD] [-f key=value] [-F key=value] [--input FILE]\n  auth status\n  config get|list\n  pr list|view|diff|checks|status|create|edit|comment|close|reopen|ready|review|merge\n  issue list|view|create|edit|comment|close|reopen|lock|unlock\n  label list|create|edit|delete\n  run list|view|cancel|delete|rerun\n  workflow list|view|run|enable|disable\n  release list|view|create|edit|delete|delete-asset\n  repo list|view|create|edit|rename|archive|unarchive|delete|fork\n  search issues|prs\n\nUse GH_TOKEN or GITHUB_TOKEN to authenticate. Select a repository with -R OWNER/REPO or GH_REPO.\nCommands can change GitHub. Unsupported forms exit with an error.\n"

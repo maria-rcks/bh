@@ -1,77 +1,97 @@
-/// What gh would read before its first request: the environment, `config.yml` and `hosts.yml`.
+/// Independent configuration, environment handling, and auth status for `bh`.
 namespace bh
 
 pub struct Setup {
-    /// Empty when it is in the keyring that `vault` tells of.
+    /// GitHub token from the environment or `hosts.yml`.
     token: str
+    /// Linux Secret Service entry used when there is no plaintext token.
     vault: Vault = Vault {}
-    /// gh's own `http_unix_socket` setting, or empty.
+    /// `http_unix_socket` setting from `config.yml`, or empty.
     socket: str
     agent: str
-    /// The original's version, which is also ours.
+    /// Compatible `gh` version reported in headers.
     version: str
-    /// Whether `gh auth refresh` can renew the token: it isn't from the environment. The token itself has to be one from a login too.
+    /// Kept for compatibility; `bh` never refreshes tokens.
     renewable: bool
-    /// Whether there is no other gh here, so that whatever isn't answered isn't answered at all.
-    single: bool = false
-    /// Whether no other GitHub is known, so that remotes elsewhere don't count.
+    /// Independent `bh` runs standalone without another `gh`.
+    single: bool = true
+    /// Whether no other GitHub host is known, so that remotes elsewhere don't count.
     alone: bool = true
-    /// The checkout's repository, looked up for a call that names none.
+    /// Default repository from `GH_REPO`, or the checkout's repository.
     here: Option<Repo> = .None
 }
 
 bundle Outside = { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Process }
 
-/// Set to anything, these change where gh connects, what it prints or how.
-const UNUSUAL: [str; 21] = ["GH_FORCE_TTY", "GH_DEBUG", "DEBUG", "GH_COBRA", "GH_REPO", "GH_ENTERPRISE_TOKEN", "GITHUB_ENTERPRISE_TOKEN", "GH_TELEMETRY", "HTTP_PROXY", "http_proxy", "HTTPS_PROXY", "https_proxy", "ALL_PROXY", "all_proxy", "SSL_CERT_FILE", "SSL_CERT_DIR", "GODEBUG", "CODESPACES", "CLICOLOR_FORCE", "GH_WANT_HELPER_PROCESS", "GH_ACCESSIBLE_COLORS"]
+/// Connection-changing variables that `bh` does not implement.
+const UNSUPPORTED_ENV: [str; 8] = ["HTTP_PROXY", "http_proxy", "HTTPS_PROXY", "https_proxy", "ALL_PROXY", "all_proxy", "SSL_CERT_FILE", "SSL_CERT_DIR"]
 
-/// What is read from the surroundings, but for the agents' own variables. `env_text` can't tell a value that
-/// isn't UTF-8 from none, so with such a value in any of them the call is the original's.
-const READ: [str; 17] = ["HOME", "PATH", "XDG_CONFIG_HOME", "XDG_CACHE_HOME", "GH_CONFIG_DIR", "GH_HOST", "GH_TOKEN", "GITHUB_TOKEN", "DBUS_SESSION_BUS_ADDRESS", "AI_AGENT", "AGENT", "CODEX_SANDBOX", "CODEX_CI", "CODEX_THREAD_ID", "CURSOR_EXTENSION_HOST_ROLE", "TERM_PROGRAM", "GOOSE_PROVIDER"]
+/// Environment variables read by `bh`, checked for valid UTF-8.
+const READ: [str; 17] = ["HOME", "PATH", "XDG_CONFIG_HOME", "XDG_CACHE_HOME", "GH_CONFIG_DIR", "GH_HOST", "GH_REPO", "GH_TOKEN", "GITHUB_TOKEN", "AI_AGENT", "AGENT", "CODEX_SANDBOX", "CODEX_CI", "CODEX_THREAD_ID", "CURSOR_EXTENSION_HOST_ROLE", "TERM_PROGRAM", "GOOSE_PROVIDER"]
 
 fn env_text(name: str) -> str needs { std.sys.Env } { std.sys.Env.var(name) ?? "" }
 
-/// Hands over on a terminal and when the surroundings change what gh prints or where it connects.
+/// Checks standard streams and environment variables before running a command.
 fn plain_call() needs { Outside, Exec } fails { Original } {
-    if std.sys.Stdio.is_tty(1) && !no_gh() { fail Original {} }
-    // With a closed stream the next file opened takes its place; what gh does then is its own.
-    if Exec.fcntl(1, 1) < 0 || Exec.fcntl(2, 1) < 0 { fail Original {} }
-    if env_text("BLOOD_TOOLS_OFF") == "1" { fail Original {} }
-    for n in UNUSUAL { if std.sys.Env.var_bytes(n) is .Some(v) { if v.len() > 0 { fail Original {} } } }
+    if env_text("BLOOD_TOOLS_OFF") == "1" { fail Original { said: "bh: disabled by BLOOD_TOOLS_OFF\n" } }
+    if Exec.fcntl(1, 1) < 0 || Exec.fcntl(2, 1) < 0 {
+        fail Original { said: "bh: standard output or error is closed\n" }
+    }
+    for n in UNSUPPORTED_ENV {
+        if std.sys.Env.var_bytes(n) is .Some(v) {
+            if v.len() > 0 { fail Original { said: "bh: $n is not supported\n" } }
+        }
+    }
     for n in READ { clear_text(n)? }
     for p in AGENTS { clear_text(p.0)? }
 }
 
 fn clear_text(name: str) needs { std.sys.Env } fails { Original } {
-    if std.sys.Env.var_bytes(name) is .Some(v) { if !is_utf8(v.view_of()) { fail Original {} } }
+    if std.sys.Env.var_bytes(name) is .Some(v) {
+        if !is_utf8(v.view_of()) {
+            fail Original { said: "bh: environment variable $name is not valid UTF-8\n" }
+        }
+    }
+}
+
+fn maybe_config_folder() -> Option<str> needs { std.sys.Env } {
+    let dir = env_text("GH_CONFIG_DIR")
+    if dir != "" { return .Some(dir) }
+    let xdg = env_text("XDG_CONFIG_HOME")
+    if xdg != "" { return .Some("$xdg/gh") }
+    let home = env_text("HOME")
+    if home == "" { return .None }
+    .Some("$home/.config/gh")
 }
 
 fn config_folder() -> str needs { std.sys.Env } fails { Original } {
-    let dir = env_text("GH_CONFIG_DIR")
-    if dir != "" { return dir }
-    let xdg = env_text("XDG_CONFIG_HOME")
-    if xdg != "" { return "$xdg/gh" }
-    let home = env_text("HOME")
-    if home == "" { fail Original {} }
-    "$home/.config/gh"
+    maybe_config_folder() ?? fail Original { said: "bh: cannot determine config folder (set GH_CONFIG_DIR, XDG_CONFIG_HOME, or HOME)\n" }
 }
 
-/// Everything about this call that isn't in its arguments, or the original when any of it is unusual.
-fn read_setup() -> Setup needs { Outside, Exec, Bus, Ground } fails { Original } {
+fn read_general_config() -> Vec<Setting> needs { Outside } fails { Original } {
+    let .Some(dir) = maybe_config_folder() else { return [] }
+    if !there("$dir/config.yml")? { return [] }
+    let general = read_yaml("$dir/config.yml")?
+    hosts_elsewhere(general)?
+    let telemetry = yaml_get(general, "telemetry")
+    if telemetry != "" && telemetry != "enabled" && telemetry != "disabled" {
+        fail Original { said: "bh: invalid telemetry setting \"$telemetry\" in $dir/config.yml\n" }
+    }
+    general
+}
+
+/// Everything about this call that comes from the environment and optional config files.
+fn read_setup() -> Setup needs { Outside, Exec, Ground, Bus } fails { Original } {
     plain_call()?
     let host = env_text("GH_HOST")
-    if host != "" && host != "github.com" { fail Original {} }
-    let dir = config_folder()?
-    // Where there is no gh, there may be no settings either, and nobody to migrate old ones.
-    let single = no_gh()
-    let general: Vec<Setting> = if single && !there("$dir/config.yml")? { [] } else { read_yaml("$dir/config.yml")? }
-    hosts_elsewhere(general)?
-    // Without this line gh first migrates the file.
-    if yaml_get(general, "version") != "1" && !single { fail Original {} }
-    let telemetry = yaml_get(general, "telemetry")
-    if telemetry != "" && telemetry != "enabled" && telemetry != "disabled" { fail Original {} }
-    let hosts: Vec<Setting> = if single && !there("$dir/hosts.yml")? { [] } else { read_yaml("$dir/hosts.yml")? }
-    // One known host is gh's default host; with several it is github.com.
+    if host != "" && host != "github.com" {
+        fail Original { said: "bh: unsupported host \"$host\" (only github.com is supported)\n" }
+    }
+    let general = read_general_config()?
+    let hosts: Vec<Setting> = match maybe_config_folder() {
+        .Some(dir) => if there("$dir/hosts.yml")? { read_yaml("$dir/hosts.yml")? } else { [] }
+        .None => []
+    }
     let count: u64 = 0
     let github = false
     for h in hosts {
@@ -79,27 +99,230 @@ fn read_setup() -> Setup needs { Outside, Exec, Bus, Ground } fails { Original }
         count += 1
         if h.path == "github.com" { github = true }
     }
-    if count == 1 && !github && host == "" { fail Original {} }
-    // A token that expires is gh's to renew.
-    for h in hosts { if h.path.ends_with("\nrefreshable_oauth_token") { fail Original {} } }
-    if yaml_get(hosts, "github.com\napi_host") != "" { fail Original {} }
+    if count == 1 && !github && host == "" {
+        fail Original { said: "bh: only github.com is supported\n" }
+    }
+    if yaml_get(hosts, "github.com\napi_host") != "" {
+        fail Original { said: "bh: custom api_host is not supported (only api.github.com is supported)\n" }
+    }
     let token = env_text("GH_TOKEN")
     if token == "" { token = env_text("GITHUB_TOKEN") }
     let own = token != ""
-    // Blanks around it: what of them is sent is up to gh's library.
-    if token != token.trim() { fail Original {} }
-    if !own { token = yaml_get(hosts, "github.com\noauth_token") }
-    // Then it is in the desktop's keyring, or nowhere.
-    if single && token == "" && yaml_get(hosts, "github.com\nuser") == "" { fail Original { said: "gh: there is no login here. Put a GitHub token into GH_TOKEN, or into $dir/hosts.yml.\n", code: 4 } }
-    let vault = if token == "" { find_vault(yaml_get(hosts, "github.com\nuser"))? } else { Vault {} }
-    Setup { single, token, vault, renewable: !own, alone: count == 0 || count == 1 && github, socket: yaml_get(general, "http_unix_socket"), agent: agent_name(), version: if single { "2.108.0" } else { compared_version()? } }
+    if token != token.trim() {
+        fail Original { said: "bh: GitHub token in environment has leading or trailing whitespace\n", code: 4 }
+    }
+    if !own {
+        for h in hosts {
+            if h.path.ends_with("\nrefreshable_oauth_token") {
+                fail Original { said: "bh: refreshable tokens in hosts.yml are not supported; set GH_TOKEN or GITHUB_TOKEN\n", code: 4 }
+            }
+        }
+        token = yaml_get(hosts, "github.com\noauth_token")
+        if token != token.trim() {
+            fail Original { said: "bh: GitHub token in hosts.yml has leading or trailing whitespace\n", code: 4 }
+        }
+    }
+    let vault = if token == "" {
+        let user = yaml_get(hosts, "github.com\nuser")
+        find_vault(user) ?? fail Original { said: "bh: no usable github.com login. Set GH_TOKEN or GITHUB_TOKEN.\n", code: 4 }
+    } else { Vault {} }
+    let here: Option<Repo> = .None
+    let env_repo = env_text("GH_REPO")
+    if env_repo != "" {
+        let parsed = try read_repo(env_repo)
+        let .Ok(r) = parsed else {
+            fail Original { said: "bh: invalid GH_REPO \"$env_repo\": expected OWNER/REPO\n" }
+        }
+        here = .Some(r)
+    }
+    Setup {
+        single: true,
+        token,
+        vault,
+        renewable: false,
+        alone: count == 0 || count == 1 && github,
+        socket: yaml_get(general, "http_unix_socket"),
+        agent: agent_name(),
+        version: COMPAT_VERSION,
+        here,
+    }
+}
+
+fn is_secret_key(key: str) -> bool {
+    key.contains("token") || key.contains("secret")
+}
+
+/// `bh config get KEY`: reads a non-secret setting from `config.yml` or built-in defaults.
+fn config_get(key: str) -> str needs { Outside, Exec, Ground } fails { Original } {
+    plain_call()?
+    let d: [u8] = key
+    if d.len() == 0 {
+        fail Original { said: "bh: config key cannot be empty\n" }
+    }
+    for c in d {
+        if !(c >= 'a' && c <= 'z' || c == '_') {
+            fail Original { said: "bh: invalid config key \"$key\"\n" }
+        }
+    }
+    if is_secret_key(key) {
+        fail Original { said: "bh: config key \"$key\" is not accessible\n" }
+    }
+    let general = read_general_config()?
+    for l in general {
+        if l.path == key {
+            if l.value != "" { return l.value.clone() }
+            fail Original { said: "could not find key \"$key\"\n" }
+        }
+    }
+    if key == "git_protocol" { return "https" }
+    if key == "prompt" { return "enabled" }
+    fail Original { said: "could not find key \"$key\"\n" }
+}
+
+/// `bh config list`: lists non-secret settings from `config.yml` merged with defaults.
+fn config_list() -> str needs { Outside, Exec, Ground } fails { Original } {
+    plain_call()?
+    let general = read_general_config()?
+    let proto = yaml_get(general, "git_protocol")
+    if proto == "" { proto = "https" }
+    let prompt = yaml_get(general, "prompt")
+    if prompt == "" { prompt = "enabled" }
+    let out = std.bytes.Bytes.new()
+    out.push_str("git_protocol=$proto\n")
+    out.push_str("prompt=$prompt\n")
+    for l in general {
+        if l.path.contains("\n") || l.path == "version" || l.path == "hosts" || l.path == "git_protocol" || l.path == "prompt" { continue }
+        if is_secret_key(l.path) { continue }
+        out.push_str("${l.path}=${l.value}\n")
+    }
+    out.to_str() ?? fail Original { said: "bh: config contains invalid UTF-8\n" }
+}
+
+/// Entry point for `bh config <get|list>`.
+fn config_command(words: [str]) -> Done needs { Outside, Exec, Ground } fails { Original } {
+    if words.len() == 0 {
+        fail Original { said: "usage: bh config <get KEY | list> [--host github.com]\n" }
+    }
+    let known = [Flag { name: "host", short: 'h', kind: .Value }]
+    if words[0] == "get" {
+        let a = try { read_args(words[1..words.len()], known)? } catch {
+            Original { .. } => fail Original { said: "bh: unsupported flag for config get (supported: -h/--host)\n" }
+        }
+        if a.last("host") is .Some(h) {
+            if h != "" && h != "github.com" {
+                fail Original { said: "bh: unsupported host \"$h\" (only github.com is supported)\n" }
+            }
+        }
+        if a.rest.len() != 1 {
+            fail Original { said: "usage: bh config get KEY [--host github.com]\n" }
+        }
+        let out = std.bytes.Bytes.new()
+        out.push_str("${config_get(a.rest[0])?}\n")
+        return Done { out, deaf: true }
+    }
+    if words[0] == "list" {
+        let a = try { read_args(words[1..words.len()], known)? } catch {
+            Original { .. } => fail Original { said: "bh: unsupported flag for config list (supported: -h/--host)\n" }
+        }
+        if a.last("host") is .Some(h) {
+            if h != "" && h != "github.com" {
+                fail Original { said: "bh: unsupported host \"$h\" (only github.com is supported)\n" }
+            }
+        }
+        if a.rest.len() != 0 {
+            fail Original { said: "usage: bh config list [--host github.com]\n" }
+        }
+        let out = std.bytes.Bytes.new()
+        out.push_str(config_list()?)
+        return Done { out, deaf: true }
+    }
+    fail Original { said: "bh: config ${words[0]} is not supported (supported: get, list)\n" }
+}
+
+fn token_source() -> str needs { std.sys.Env } {
+    if env_text("GH_TOKEN") != "" { return "GH_TOKEN" }
+    if env_text("GITHUB_TOKEN") != "" { return "GITHUB_TOKEN" }
+    if maybe_config_folder() is .Some(dir) { return "$dir/hosts.yml" }
+    "hosts.yml"
+}
+
+fn git_protocol() -> str needs { Outside } fails { Original } {
+    let general = read_general_config()?
+    let proto = yaml_get(general, "git_protocol")
+    if proto != "" { proto } else { "https" }
+}
+
+/// Entry point for `bh auth ...` with `words` starting with `"status"`.
+fn auth_command(words: [str]) -> Done needs { Wire, Outside, Exec, Ground } fails { Original, Broken } {
+    if words.len() == 0 {
+        fail Original { said: "usage: bh auth status [--hostname github.com]\nTo authenticate, set GH_TOKEN or GITHUB_TOKEN in your environment (e.g. export GH_TOKEN=...).\n" }
+    }
+    if words[0] == "status" {
+        return auth_status(words[1..words.len()])?
+    }
+    if words[0] == "token" {
+        fail Original { said: "bh: auth token is not supported; bh never prints tokens\n" }
+    }
+    if words[0] == "login" {
+        fail Original { said: "bh: interactive login and credential storage are not supported.\nTo authenticate, set GH_TOKEN or GITHUB_TOKEN in your environment (e.g. export GH_TOKEN=...).\n" }
+    }
+    fail Original { said: "bh: auth ${words[0]} is not supported; use \"bh auth status\" or set GH_TOKEN / GITHUB_TOKEN in your environment\n" }
+}
+
+fn auth_status(rest: [str]) -> Done needs { Wire, Outside, Exec, Ground } fails { Original, Broken } {
+    let known = [
+        Flag { name: "hostname", short: 'h', kind: .Value },
+        Flag { name: "active", short: 'a', kind: .Switch },
+        Flag { name: "show-token", short: 't', kind: .Switch },
+    ]
+    let a = try { read_args(rest, known)? } catch {
+        Original { .. } => fail Original { said: "bh: unsupported flag for auth status (supported: -h/--hostname, -a/--active)\n" }
+    }
+    if a.rest.len() > 0 {
+        fail Original { said: "bh: unexpected argument \"${a.rest[0]}\" for auth status\n" }
+    }
+    if a.has("show-token") {
+        fail Original { said: "bh: --show-token is not supported; bh never prints tokens\n" }
+    }
+    if a.last("hostname") is .Some(h) {
+        if h != "" && h != "github.com" {
+            fail Original { said: "bh: unsupported host \"$h\" (only github.com is supported)\n" }
+        }
+    }
+    let s = read_setup()?
+    let source = if s.token == "" { "Linux keyring" } else { token_source() }
+    let proto = git_protocol()?
+    let user = try { send_json(s, "GET", "/user", "")? } catch {
+        Original { said, code } => {
+            if said != "" { fail Original { said, code } }
+            fail Original { said: "bh: failed to verify authentication against github.com (/user)\n", code }
+        }
+        _ => ?
+    }
+    let login = try { text_at(user, "login")? } catch {
+        Original { .. } => fail Original { said: "bh: /user response did not contain a valid login\n" }
+    }
+    if login == "" {
+        fail Original { said: "bh: /user response did not include a login\n" }
+    }
+    let out = std.bytes.Bytes.new()
+    out.push_str("github.com\n")
+    out.push_str("  ✓ Logged in to github.com account $login ($source)\n")
+    out.push_str("  - Active account: true\n")
+    out.push_str("  - Git operations protocol: $proto\n")
+    out.push_str("  - Token: *******************\n")
+    Done { out }
 }
 
 struct Setting { path: str, value: str }
 
 /// Hosts in `config.yml` take the place of those in `hosts.yml`, logins included.
 fn hosts_elsewhere(general: [Setting]) fails { Original } {
-    for l in general { if l.path == "hosts" || l.path.starts_with("hosts\n") { fail Original {} } }
+    for l in general {
+        if l.path == "hosts" || l.path.starts_with("hosts\n") {
+            fail Original { said: "bh: hosts in config.yml are not supported; use GH_TOKEN or GITHUB_TOKEN\n" }
+        }
+    }
 }
 
 fn yaml_get(ls: [Setting], path: str) -> str {
@@ -107,10 +330,9 @@ fn yaml_get(ls: [Setting], path: str) -> str {
     ""
 }
 
-/// Nested `key: value` lines, each with its keys joined by newlines. The files gh writes hold
-/// nothing else; any other YAML goes to the original.
+/// Nested `key: value` lines, each with its keys joined by newlines.
 fn read_yaml(file: str) -> Vec<Setting> needs { std.sys.Fs } fails { Original } {
-    let text = std.sys.Fs.read_text(file) ?? fail Original {}
+    let text = std.sys.Fs.read_text(file) ?? fail Original { said: "bh: cannot read $file\n" }
     parse_yaml(text)?
 }
 
@@ -126,10 +348,9 @@ fn parse_yaml(text: str) -> Vec<Setting> fails { Original } {
         if at == d.len() || d[at] == '#' { continue }
         let colon = at
         while colon < d.len() && (word_part(d[colon]) || d[colon] == '-' || d[colon] == '.') { colon += 1 }
-        if colon == at || colon >= d.len() || d[colon] != ':' || d[at] == '-' { fail Original {} }
-        if colon + 1 < d.len() && d[colon + 1] != ' ' { fail Original {} }
-        // The library that gh reads this with takes keys of up to 1,024 characters.
-        if colon - at > 1000 { fail Original {} }
+        if colon == at || colon >= d.len() || d[colon] != ':' || d[at] == '-' { fail Original { said: "bh: unsupported YAML in config file\n" } }
+        if colon + 1 < d.len() && d[colon + 1] != ' ' { fail Original { said: "bh: unsupported YAML in config file\n" } }
+        if colon - at > 1000 { fail Original { said: "bh: config key is too long\n" } }
         let closed = false
         while indents.len() > 0 && indents[indents.len() - 1] > at {
             closed = true
@@ -139,9 +360,7 @@ fn parse_yaml(text: str) -> Vec<Setting> fails { Original } {
         if indents.len() > 0 && indents[indents.len() - 1] == at {
             let _ = keys.pop() ?? ""
         } else {
-            // Deeper is only right below a key that had no value of its own.
-            // Coming back out of a block has to land on a level that is there.
-            if !open || closed || (indents.len() == 0 && at != 0) { fail Original {} }
+            if !open || closed || (indents.len() == 0 && at != 0) { fail Original { said: "bh: unsupported YAML indentation in config file\n" } }
             indents.push(at)
         }
         keys.push(line[at..colon].clone())
@@ -153,16 +372,14 @@ fn parse_yaml(text: str) -> Vec<Setting> fails { Original } {
             for i in 0..v.len() {
                 let c = v[i]
                 let quiet = word_part(c) || c == '-' || c == '.' || c == '/' || c == '+' || c == '=' || c == ' ' || c == ':' || c == '@' || c == ','
-                if !quiet || (i == 0 && !(word_part(c) || c == '/')) { fail Original {} }
-                if c == ':' && (i + 1 == v.len() || v[i + 1] == ' ') { fail Original {} }
+                if !quiet || (i == 0 && !(word_part(c) || c == '/')) { fail Original { said: "bh: unsupported YAML value in config file\n" } }
+                if c == ':' && (i + 1 == v.len() || v[i + 1] == ' ') { fail Original { said: "bh: unsupported YAML value in config file\n" } }
             }
-            if listed(["null", "Null", "NULL", "true", "false", "yes", "no", "on", "off"], value) { fail Original {} }
+            if listed(["null", "Null", "NULL", "true", "false", "yes", "no", "on", "off"], value) { fail Original { said: "bh: unsupported YAML value in config file\n" } }
         }
-        // Only a key with nothing after it can have lines of its own below.
         open = raw.len() == 0
         let path = std.text.join(keys, "\n")
-        // Of a key that is there twice, gh takes the first and this would mix the two.
-        for o in out { if o.path == path { fail Original {} } }
+        for o in out { if o.path == path { fail Original { said: "bh: duplicate key in config file\n" } } }
         out.push(Setting { path, value })
     }
     out
@@ -175,7 +392,6 @@ fn quoted_plain(v: str) -> Option<str> {
     if d.len() < 2 { return .None }
     let q = d[0]
     if (q != '"' && q != '\'') || d[d.len() - 1] != q { return .None }
-    // gh drops a space at the edge of a token, so its place matters.
     if d.len() > 2 && (d[1] == ' ' || d[d.len() - 2] == ' ') { return .None }
     for i in 1..d.len() - 1 {
         let c = d[i]
@@ -184,7 +400,7 @@ fn quoted_plain(v: str) -> Option<str> {
     .Some(v[1..v.len() - 1].clone())
 }
 
-/// The agent gh names in its User-Agent.
+/// The agent name included in the User-Agent header.
 fn agent_name() -> str needs { std.sys.Env } {
     let own = env_text("AI_AGENT")
     if own != "" {

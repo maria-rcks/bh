@@ -148,3 +148,550 @@ fn comment_list(it: J) -> Done fails { Original } {
     }
     d
 }
+
+const ISSUE_CREATE_FLAGS: [Flag; 6] = [
+    Flag { name: "repo", short: 'R', kind: .Value },
+    Flag { name: "title", short: 't', kind: .Value },
+    Flag { name: "body", short: 'b', kind: .Value },
+    Flag { name: "body-file", short: 'F', kind: .Value },
+    Flag { name: "label", short: 'l', kind: .Value },
+    Flag { name: "assignee", short: 'a', kind: .Value },
+]
+
+const ISSUE_COMMENT_FLAGS: [Flag; 3] = [
+    Flag { name: "repo", short: 'R', kind: .Value },
+    Flag { name: "body", short: 'b', kind: .Value },
+    Flag { name: "body-file", short: 'F', kind: .Value },
+]
+
+const ISSUE_EDIT_FLAGS: [Flag; 8] = [
+    Flag { name: "repo", short: 'R', kind: .Value },
+    Flag { name: "title", short: 't', kind: .Value },
+    Flag { name: "body", short: 'b', kind: .Value },
+    Flag { name: "body-file", short: 'F', kind: .Value },
+    Flag { name: "add-label", kind: .Value },
+    Flag { name: "remove-label", kind: .Value },
+    Flag { name: "add-assignee", kind: .Value },
+    Flag { name: "remove-assignee", kind: .Value },
+]
+
+const ISSUE_CLOSE_FLAGS: [Flag; 3] = [
+    Flag { name: "repo", short: 'R', kind: .Value },
+    Flag { name: "comment", short: 'c', kind: .Value },
+    Flag { name: "reason", short: 'r', kind: .Value },
+]
+
+const ISSUE_REOPEN_FLAGS: [Flag; 2] = [
+    Flag { name: "repo", short: 'R', kind: .Value },
+    Flag { name: "comment", short: 'c', kind: .Value },
+]
+
+const ISSUE_LOCK_FLAGS: [Flag; 2] = [
+    Flag { name: "repo", short: 'R', kind: .Value },
+    Flag { name: "reason", short: 'r', kind: .Value },
+]
+
+const ISSUE_UNLOCK_FLAGS: [Flag; 1] = [
+    Flag { name: "repo", short: 'R', kind: .Value },
+]
+
+const LABEL_LIST_FLAGS: [Flag; 7] = [
+    Flag { name: "repo", short: 'R', kind: .Value },
+    Flag { name: "limit", short: 'L', kind: .Value },
+    Flag { name: "json", kind: .Value },
+    Flag { name: "jq", short: 'q', kind: .Value },
+    Flag { name: "search", short: 'S', kind: .Value },
+    Flag { name: "sort", kind: .Value },
+    Flag { name: "order", kind: .Value },
+]
+
+const LABEL_CREATE_FLAGS: [Flag; 4] = [
+    Flag { name: "repo", short: 'R', kind: .Value },
+    Flag { name: "color", short: 'c', kind: .Value },
+    Flag { name: "description", short: 'd', kind: .Value },
+    Flag { name: "force", short: 'f', kind: .Switch },
+]
+
+const LABEL_EDIT_FLAGS: [Flag; 4] = [
+    Flag { name: "repo", short: 'R', kind: .Value },
+    Flag { name: "name", short: 'n', kind: .Value },
+    Flag { name: "color", short: 'c', kind: .Value },
+    Flag { name: "description", short: 'd', kind: .Value },
+]
+
+const LABEL_DELETE_FLAGS: [Flag; 2] = [
+    Flag { name: "repo", short: 'R', kind: .Value },
+    Flag { name: "yes", kind: .Switch },
+]
+
+const LABEL_FIELDS: [str; 6] = ["color", "description", "id", "isDefault", "name", "url"]
+
+/// Native noninteractive `gh issue <verb>` write operations.
+fn issue_action(verb: str, words: [str], s: Setup) -> Done needs { Wire, Outside, Exec, Ground } fails { Original, Broken } {
+    if verb == "create" || verb == "new" { return run_issue_create(words, s)? }
+    if verb == "comment" { return run_issue_comment(words, s)? }
+    if verb == "edit" { return run_issue_edit(words, s)? }
+    if verb == "close" { return run_issue_close(words, s)? }
+    if verb == "reopen" { return run_issue_reopen(words, s)? }
+    if verb == "lock" { return run_issue_lock(words, s)? }
+    if verb == "unlock" { return run_issue_unlock(words, s)? }
+    fail Original {}
+}
+
+/// Native noninteractive `gh label <verb>` operations.
+fn label_action(verb: str, words: [str], s: Setup) -> Done needs { Wire, Outside, Exec, Ground } fails { Original, Broken } {
+    if verb == "list" || verb == "ls" { return run_label_list(words, s)? }
+    if verb == "create" { return run_label_create(words, s)? }
+    if verb == "edit" { return run_label_edit(words, s)? }
+    if verb == "delete" { return run_label_delete(words, s)? }
+    fail Original {}
+}
+
+fn j_str(v: J, key: str) -> str {
+    if v.get(key) is .Some(val) {
+        if val is .Str(t) { return t.clone() }
+    }
+    ""
+}
+
+fn j_bool(v: J, key: str) -> bool {
+    if v.get(key) is .Some(val) {
+        if val is .Bool(b) { return b }
+    }
+    false
+}
+
+fn str_arr(xs: Vec<str>) -> J {
+    let out: Vec<J> = []
+    for x in xs { out.push(.Str(x.clone())) }
+    .Arr(out)
+}
+
+fn done_line(text: str) -> Done {
+    let out = std.bytes.Bytes.new()
+    if text != "" {
+        out.push_str(text)
+        if !text.ends_with("\n") { out.push_str("\n") }
+    }
+    Done { out }
+}
+
+/// Percent-encodes a single URL path segment (RFC 3986 unreserved characters kept literal).
+fn path_part(s: str) -> str {
+    let b = std.bytes.Bytes.new()
+    let d: [u8] = s
+    for c in d {
+        if word_part(c) || c == '-' || c == '.' || c == '~' { b.push_byte(c) } else {
+            b.push_byte('%')
+            b.push_byte(UPPER_HEX.byte((c >> 4).to_u64()))
+            b.push_byte(UPPER_HEX.byte((c & 15).to_u64()))
+        }
+    }
+    b.to_str() ?? ""
+}
+
+fn trim_spaces(s: str) -> str {
+    let d: [u8] = s
+    let from: u64 = 0
+    while from < d.len() && (d[from] == ' ' || d[from] == '\t') { from += 1 }
+    let to = d.len()
+    while to > from && (d[to - 1] == ' ' || d[to - 1] == '\t') { to -= 1 }
+    s[from..to].clone()
+}
+
+fn split_csv(vals: Vec<str>) -> Vec<str> {
+    let out: Vec<str> = []
+    for v in vals {
+        for p in v.split(",") {
+            let t = trim_spaces(p.clone())
+            if t != "" && !out.contains(t) { out.push(t) }
+        }
+    }
+    out
+}
+
+fn read_body_file(path: str) -> str needs { Outside } fails { Original } {
+    if path == "-" {
+        let buf = std.bytes.Bytes.new()
+        loop {
+            let n = try { std.sys.Stdio.read_in(mut buf)? } catch {
+                std.sys.IoError { .. } => { fail Original { said: "failed to read body from stdin\n" } }
+            }
+            if n == 0 { break }
+            if buf.len() > 16_777_216 { fail Original { said: "body from stdin is too large\n" } }
+        }
+        return buf.to_str() ?? fail Original { said: "body from stdin is not valid UTF-8\n" }
+    }
+    std.sys.Fs.read_text(path) ?? fail Original { said: "failed to read file: $path\n" }
+}
+
+fn read_body_opt(a: Args) -> Option<str> needs { Outside } fails { Original } {
+    let has_body = a.has("body")
+    let has_file = a.has("body-file")
+    if has_body && has_file { fail Original { said: "specify only one of `--body` or `--body-file`\n" } }
+    if a.last("body-file") is .Some(p) { return .Some(read_body_file(p)?) }
+    if a.last("body") is .Some(b) { return .Some(b) }
+    .None
+}
+
+fn resolve_assignees(s: Setup, raw: Vec<str>) -> Vec<str> needs { Wire, Exec } fails { Original, Broken } {
+    if raw.len() == 0 { return [] }
+    let me: Option<str> = .None
+    let out: Vec<str> = []
+    for who in raw {
+        let low = std.text.ascii_lower_str(who.clone())
+        if low == "@copilot" { fail Original { said: "@copilot assignee is not supported\n" } }
+        let login = if low == "@me" {
+            let resolved = match me {
+                .Some(m) => m.clone()
+                .None => {
+                    let u = send_json(s, "GET", "/user", "")?
+                    let l = j_str(u, "login")
+                    if l == "" { fail Original { said: "could not determine current user for @me\n" } }
+                    me = .Some(l.clone())
+                    l
+                }
+            }
+            resolved
+        } else { who.clone() }
+        if !out.contains(login) { out.push(login) }
+    }
+    out
+}
+
+fn parse_issue_ref(t: str, a: Args, s: Setup) -> (Repo, i64) fails { Original } {
+    if t.starts_with("https://github.com/") {
+        let tail = t[19..t.len()].clone()
+        let parts = tail.split("/")
+        if parts.len() < 4 || !(parts[2] == "issues" || parts[2] == "pull") { fail Original {} }
+        let n = read_number(parts[3])?
+        if parts.len() > 5 || (parts.len() == 5 && !listed(["", "files", "commits", "checks", "changes"], parts[4])) { fail Original {} }
+        if !repo_part(parts[0]) || !repo_part(parts[1]) { fail Original {} }
+        if a.last("repo") is .Some(explicit) {
+            let repo = read_repo(explicit)?
+            if !std.text.eq_ignore_ascii_case(repo.owner, parts[0]) || !std.text.eq_ignore_ascii_case(repo.name, parts[1]) {
+                fail Original { said: "bh: repository in the URL conflicts with --repo\n" }
+            }
+        }
+        return (Repo { owner: parts[0].clone(), name: parts[1].clone() }, n)
+    }
+    let n = read_number(t[(if t.starts_with("#") { 1 } else { 0 })..t.len()])?
+    (repo_flag(a, s)?, n)
+}
+
+fn run_issue_create(words: [str], s: Setup) -> Done needs { Wire, Outside, Exec } fails { Original, Broken } {
+    let a = read_args(words, ISSUE_CREATE_FLAGS)?
+    if a.rest.len() != 0 { fail Original { said: "unexpected arguments for issue create\n" } }
+    let .Some(title) = a.last("title") else { fail Original { said: "must provide `--title` when not running interactively\n" } }
+    if title == "" { fail Original { said: "title cannot be empty\n" } }
+    let body = read_body_opt(a)?
+    let repo = repo_flag(a, s)?
+    let labels = split_csv(a.all("label"))
+    let assignees = resolve_assignees(s, split_csv(a.all("assignee")))?
+    let fields: Vec<Pair> = [pair("title", .Str(title))]
+    if body is .Some(b) { fields.push(pair("body", .Str(b))) }
+    if labels.len() > 0 { fields.push(pair("labels", str_arr(labels))) }
+    if assignees.len() > 0 { fields.push(pair("assignees", str_arr(assignees))) }
+    let res = send_json(s, "POST", "/repos/${repo.owner}/${repo.name}/issues", encode_json(.Obj(fields))?)?
+    done_line(j_str(res, "html_url"))
+}
+
+fn run_issue_comment(words: [str], s: Setup) -> Done needs { Wire, Outside, Exec } fails { Original, Broken } {
+    let a = read_args(words, ISSUE_COMMENT_FLAGS)?
+    let (repo, number) = read_target(a, s, true)?
+    let .Some(body) = read_body_opt(a)? else { fail Original { said: "must provide `--body` or `--body-file`\n" } }
+    if body == "" { fail Original { said: "body cannot be empty\n" } }
+    let payload = encode_json(.Obj([pair("body", .Str(body))]))?
+    let res = send_json(s, "POST", "/repos/${repo.owner}/${repo.name}/issues/$number/comments", payload)?
+    done_line(j_str(res, "html_url"))
+}
+
+fn run_issue_edit(words: [str], s: Setup) -> Done needs { Wire, Outside, Exec } fails { Original, Broken } {
+    let a = read_args(words, ISSUE_EDIT_FLAGS)?
+    if a.rest.len() == 0 { fail Original { said: "accepts at least 1 arg(s), received 0\n" } }
+    let targets: Vec<(Repo, i64)> = []
+    for raw in a.rest {
+        let (repo, number) = parse_issue_ref(raw, a, s)?
+        if targets.len() > 0 && (targets[0].0.owner != repo.owner || targets[0].0.name != repo.name) {
+            fail Original { said: "all issues to edit must be in the same repository\n" }
+        }
+        targets.push((repo, number))
+    }
+    let title = a.last("title")
+    if title is .Some(t) { if t == "" { fail Original { said: "title cannot be empty\n" } } }
+    let body = read_body_opt(a)?
+    let add_labels = split_csv(a.all("add-label"))
+    let remove_labels = split_csv(a.all("remove-label"))
+    let add_assignees = resolve_assignees(s, split_csv(a.all("add-assignee")))?
+    let remove_assignees = resolve_assignees(s, split_csv(a.all("remove-assignee")))?
+    if title is .None && body is .None && add_labels.len() == 0 && remove_labels.len() == 0 && add_assignees.len() == 0 && remove_assignees.len() == 0 {
+        fail Original { said: "at least one edit flag is required\n" }
+    }
+    let out = std.bytes.Bytes.new()
+    for (repo, number) in targets {
+        let base = "/repos/${repo.owner}/${repo.name}/issues/$number"
+        let url: str = ""
+        if title is .Some(_) || body is .Some(_) {
+            let patch: Vec<Pair> = []
+            if title is .Some(t) { patch.push(pair("title", .Str(t.clone()))) }
+            if body is .Some(b) { patch.push(pair("body", .Str(b.clone()))) }
+            let res = send_json(s, "PATCH", base, encode_json(.Obj(patch))?)?
+            let u = j_str(res, "html_url")
+            if u != "" { url = u }
+        }
+        if add_labels.len() > 0 {
+            let _ = send_json(s, "POST", "$base/labels", encode_json(.Obj([pair("labels", str_arr(add_labels.clone()))]))?)?
+        }
+        for lbl in remove_labels {
+            let _ = send_json(s, "DELETE", "$base/labels/${path_part(lbl)}", "")?
+        }
+        if add_assignees.len() > 0 {
+            let res = send_json(s, "POST", "$base/assignees", encode_json(.Obj([pair("assignees", str_arr(add_assignees.clone()))]))?)?
+            if url == "" {
+                let u = j_str(res, "html_url")
+                if u != "" { url = u }
+            }
+        }
+        if remove_assignees.len() > 0 {
+            let res = send_json(s, "DELETE", "$base/assignees", encode_json(.Obj([pair("assignees", str_arr(remove_assignees.clone()))]))?)?
+            if url == "" {
+                let u = j_str(res, "html_url")
+                if u != "" { url = u }
+            }
+        }
+        if url == "" { url = "https://github.com/${repo.owner}/${repo.name}/issues/$number" }
+        out.push_str("$url\n")
+    }
+    Done { out }
+}
+
+fn run_issue_close(words: [str], s: Setup) -> Done needs { Wire, Exec } fails { Original, Broken } {
+    let a = read_args(words, ISSUE_CLOSE_FLAGS)?
+    let (repo, number) = read_target(a, s, true)?
+    let reason: Option<str> = match a.last("reason") {
+        .None => .None
+        .Some(r) => {
+            let low = std.text.ascii_lower_str(r.clone())
+            if low == "completed" { .Some("completed") }
+            else if low == "not planned" || low == "not_planned" { .Some("not_planned") }
+            else if low == "duplicate" { .Some("duplicate") }
+            else { fail Original { said: "invalid reason: $r\n" } }
+        }
+    }
+    let base = "/repos/${repo.owner}/${repo.name}/issues/$number"
+    if a.last("comment") is .Some(c) {
+        if c != "" {
+            let _ = send_json(s, "POST", "$base/comments", encode_json(.Obj([pair("body", .Str(c))]))?)?
+        }
+    }
+    let patch: Vec<Pair> = [pair("state", .Str("closed"))]
+    if reason is .Some(r) { patch.push(pair("state_reason", .Str(r))) }
+    let _ = send_json(s, "PATCH", base, encode_json(.Obj(patch))?)?
+    Done { out: std.bytes.Bytes.new() }
+}
+
+fn run_issue_reopen(words: [str], s: Setup) -> Done needs { Wire, Exec } fails { Original, Broken } {
+    let a = read_args(words, ISSUE_REOPEN_FLAGS)?
+    let (repo, number) = read_target(a, s, true)?
+    let base = "/repos/${repo.owner}/${repo.name}/issues/$number"
+    if a.last("comment") is .Some(c) {
+        if c != "" {
+            let _ = send_json(s, "POST", "$base/comments", encode_json(.Obj([pair("body", .Str(c))]))?)?
+        }
+    }
+    let patch: Vec<Pair> = [pair("state", .Str("open")), pair("state_reason", .Str("reopened"))]
+    let _ = send_json(s, "PATCH", base, encode_json(.Obj(patch))?)?
+    Done { out: std.bytes.Bytes.new() }
+}
+
+fn run_issue_lock(words: [str], s: Setup) -> Done needs { Wire, Exec } fails { Original, Broken } {
+    let a = read_args(words, ISSUE_LOCK_FLAGS)?
+    let (repo, number) = read_target(a, s, true)?
+    let body: str = match a.last("reason") {
+        .None => ""
+        .Some(r) => {
+            let low = std.text.ascii_lower_str(r.clone())
+            let mapped = if low == "off_topic" || low == "off-topic" { "off-topic" }
+            else if low == "too_heated" || low == "too heated" || low == "too-heated" { "too heated" }
+            else if low == "resolved" { "resolved" }
+            else if low == "spam" { "spam" }
+            else { fail Original { said: "invalid lock reason: $r\n" } }
+            encode_json(.Obj([pair("lock_reason", .Str(mapped))]))?
+        }
+    }
+    let _ = send_json(s, "PUT", "/repos/${repo.owner}/${repo.name}/issues/$number/lock", body)?
+    Done { out: std.bytes.Bytes.new() }
+}
+
+fn run_issue_unlock(words: [str], s: Setup) -> Done needs { Wire, Exec } fails { Original, Broken } {
+    let a = read_args(words, ISSUE_UNLOCK_FLAGS)?
+    let (repo, number) = read_target(a, s, true)?
+    let _ = send_json(s, "DELETE", "/repos/${repo.owner}/${repo.name}/issues/$number/lock", "")?
+    Done { out: std.bytes.Bytes.new() }
+}
+
+fn parse_hex_color(raw: str) -> str fails { Original } {
+    let trimmed = if raw.starts_with("#") { raw[1..raw.len()].clone() } else { raw.clone() }
+    let d: [u8] = trimmed
+    if d.len() != 6 { fail Original { said: "color must be a 6-character hex value\n" } }
+    for i in 0..6 {
+        if !hex_byte(d, i) { fail Original { said: "color must be a 6-character hex value\n" } }
+    }
+    trimmed
+}
+
+fn export_label(l: J, fields: [str], repo: Repo) -> J {
+    let name = j_str(l, "name")
+    let out: Vec<Pair> = []
+    for f in fields {
+        let val: J = if f == "color" { .Str(j_str(l, "color")) }
+        else if f == "description" { .Str(j_str(l, "description")) }
+        else if f == "id" {
+            let nid = j_str(l, "node_id")
+            if nid != "" { .Str(nid) } else {
+                match l.get("id") {
+                    .Some(v) => match v {
+                        .Str(t) => .Str(t.clone())
+                        .Int(n) => .Str("$n")
+                        .Num(x) => .Str("${x.to_i64()}")
+                        _ => .Str("")
+                    }
+                    .None => .Str("")
+                }
+            }
+        }
+        else if f == "isDefault" { .Bool(j_bool(l, "default")) }
+        else if f == "name" { .Str(name.clone()) }
+        else if f == "url" { .Str("https://github.com/${repo.owner}/${repo.name}/labels/${path_part(name)}") }
+        else { .Null }
+        out.push(pair(f, val))
+    }
+    .Obj(out)
+}
+
+fn run_label_list(words: [str], s: Setup) -> Done needs { Wire, Exec } fails { Original, Broken } {
+    let a = read_args(words, LABEL_LIST_FLAGS)?
+    if a.rest.len() != 0 { fail Original {} }
+    let export = a.has("json")
+    if !export && a.has("jq") { fail Original {} }
+    let fields: Vec<str> = if export { json_fields(a, LABEL_FIELDS)? } else { [] }
+    check_filter(a, s)?
+    let repo = repo_flag(a, s)?
+    let limit = read_number(a.last("limit") ?? "30")?
+    let sort = std.text.ascii_lower_str(a.last("sort") ?? "created")
+    if !listed(["created", "name"], sort) { fail Original { said: "invalid sort: $sort\n" } }
+    let order = std.text.ascii_lower_str(a.last("order") ?? "asc")
+    if !listed(["asc", "desc"], order) { fail Original { said: "invalid order: $order\n" } }
+    let search = std.text.ascii_lower_str(a.last("search") ?? "")
+    let need_all = search != "" || sort == "name" || order == "desc"
+    let per_page: i64 = if need_all || limit > 100 { 100 } else { limit }
+    let found: Vec<J> = []
+    let page: i64 = 1
+    loop {
+        let res = send_json(s, "GET", "/repos/${repo.owner}/${repo.name}/labels?per_page=$per_page&page=$page", "")?
+        let .Arr(items) = res else { fail Original {} }
+        if items.len() == 0 { break }
+        for item in items {
+            if search != "" {
+                let n = std.text.ascii_lower_str(j_str(item, "name"))
+                let desc = std.text.ascii_lower_str(j_str(item, "description"))
+                if !n.contains(search) && !desc.contains(search) { continue }
+            }
+            found.push(item.clone())
+        }
+        if items.len().to_i64() < per_page { break }
+        if !need_all && found.len().to_i64() >= limit { break }
+        page += 1
+    }
+    if sort == "name" {
+        found.sort_by({ (x: J, y: J) -> std.Ordering => std.bytes.cmp(std.text.ascii_lower_str(j_str(x, "name")), std.text.ascii_lower_str(j_str(y, "name"))) })
+    }
+    if order == "desc" {
+        let rev: Vec<J> = []
+        let i = found.len()
+        while i > 0 {
+            i -= 1
+            rev.push(found[i].clone())
+        }
+        found = rev
+    }
+    if found.len().to_i64() > limit { found.truncate(limit.to_u64()) }
+    if export {
+        let out: Vec<J> = []
+        for l in found { out.push(export_label(l, fields, repo)) }
+        return print_export(.Arr(out), a, s)?
+    }
+    let d = Done { out: std.bytes.Bytes.new(), deaf: true }
+    for l in found {
+        d.out.push_str("${j_str(l, "name")}\t${j_str(l, "description")}\t#${j_str(l, "color")}\n")
+    }
+    d
+}
+
+fn run_label_create(words: [str], s: Setup) -> Done needs { Wire, Exec } fails { Original, Broken } {
+    let a = read_args(words, LABEL_CREATE_FLAGS)?
+    if a.rest.len() != 1 { fail Original { said: "accepts 1 arg(s), received ${a.rest.len()}\n" } }
+    let name = a.rest[0].clone()
+    if name == "" { fail Original { said: "label name cannot be empty\n" } }
+    let repo = repo_flag(a, s)?
+    let color = match a.last("color") {
+        .Some(c) => parse_hex_color(c)?
+        .None => "ededed"
+    }
+    let desc = a.last("description")
+    let fields: Vec<Pair> = [pair("name", .Str(name.clone())), pair("color", .Str(color.clone()))]
+    if desc is .Some(d) { fields.push(pair("description", .Str(d.clone()))) }
+    let body = encode_json(.Obj(fields))?
+    let path = "/repos/${repo.owner}/${repo.name}/labels"
+    if !a.has("force") {
+        let _ = send_json(s, "POST", path, body)?
+        return Done { out: std.bytes.Bytes.new() }
+    }
+    try {
+        let _ = send_json(s, "POST", path, body)?
+    } catch {
+        Original { said, .. } => {
+            if !said.contains("already_exists") { fail Original { said } }
+            let patch: Vec<Pair> = [pair("new_name", .Str(name.clone())), pair("color", .Str(color))]
+            if desc is .Some(d) { patch.push(pair("description", .Str(d))) }
+            let _ = send_json(s, "PATCH", "$path/${path_part(name)}", encode_json(.Obj(patch))?)?
+        }
+        _ => ?
+    }
+    Done { out: std.bytes.Bytes.new() }
+}
+
+fn run_label_edit(words: [str], s: Setup) -> Done needs { Wire, Exec } fails { Original, Broken } {
+    let a = read_args(words, LABEL_EDIT_FLAGS)?
+    if a.rest.len() != 1 { fail Original { said: "accepts 1 arg(s), received ${a.rest.len()}\n" } }
+    let current = a.rest[0].clone()
+    if current == "" { fail Original { said: "label name cannot be empty\n" } }
+    let repo = repo_flag(a, s)?
+    let new_name = a.last("name")
+    if new_name is .Some(n) { if n == "" { fail Original { said: "label name cannot be empty\n" } } }
+    let desc = a.last("description")
+    let color: Option<str> = match a.last("color") {
+        .Some(c) => .Some(parse_hex_color(c)?)
+        .None => .None
+    }
+    if new_name is .None && desc is .None && color is .None {
+        fail Original { said: "at least one of `--name`, `--color`, or `--description` is required\n" }
+    }
+    let patch: Vec<Pair> = []
+    if new_name is .Some(n) { patch.push(pair("new_name", .Str(n))) }
+    if color is .Some(c) { patch.push(pair("color", .Str(c))) }
+    if desc is .Some(d) { patch.push(pair("description", .Str(d))) }
+    let _ = send_json(s, "PATCH", "/repos/${repo.owner}/${repo.name}/labels/${path_part(current)}", encode_json(.Obj(patch))?)?
+    Done { out: std.bytes.Bytes.new() }
+}
+
+fn run_label_delete(words: [str], s: Setup) -> Done needs { Wire, Exec } fails { Original, Broken } {
+    let a = read_args(words, LABEL_DELETE_FLAGS)?
+    if a.rest.len() != 1 { fail Original { said: "accepts 1 arg(s), received ${a.rest.len()}\n" } }
+    let name = a.rest[0].clone()
+    if name == "" { fail Original { said: "label name cannot be empty\n" } }
+    if !a.has("yes") { fail Original { said: "`--yes` required when not running interactively\n" } }
+    let repo = repo_flag(a, s)?
+    let _ = send_json(s, "DELETE", "/repos/${repo.owner}/${repo.name}/labels/${path_part(name)}", "")?
+    Done { out: std.bytes.Bytes.new() }
+}

@@ -1,4 +1,4 @@
-/// Reads of GitHub's REST API by gh's own commands, with gh's words for what goes wrong.
+/// REST requests shared by the GitHub commands.
 namespace bh
 
 const PREVIEWS: str = "application/vnd.github.merge-info-preview+json, application/vnd.github.nebula-preview"
@@ -47,4 +47,33 @@ fn list_at(v: J, key: str) -> Vec<J> fails { Original } {
 fn also(mut q: str, key: str, value: str) {
     if value == "" { return }
     q.push("${if q == "" { "?" } else { "&" }}$key=${query_part(value)}")
+}
+
+fn encode_json(v: J) -> str fails { Original } {
+    let b = std.bytes.Bytes.new()
+    write_json(v, .Plain, mut b)
+    b.to_str() ?? fail Original {}
+}
+
+/// One authenticated request. A write must never be replayed on a retry or redirect.
+fn send_json(s: Setup, method: str, path: str, body: str) -> J needs { Wire, Exec } fails { Original, Broken } {
+    for segment in path.split("/") {
+        if segment == "." || segment == ".." { fail Original { said: "bh: invalid path segment\n" } }
+    }
+    if !listed(["GET", "POST", "PUT", "DELETE", "PATCH"], method) || !path.starts_with("/") || path.starts_with("//") { fail Original {} }
+    let headers = base_headers(s)
+    headers.push(Header { name: "Accept", value: "application/vnd.github+json" })
+    if body != "" { headers.push(Header { name: "Content-Type", value: "application/json; charset=utf-8" }) }
+    let l = open_line(s, API)?
+    let got = try l.ask(Ask { host: API, path: path.clone(), method: method.clone(), body: body.clone(), headers, token: l.token.clone() })
+    close_line(move l)
+    let r = match move got {
+        .Ok(reply) => reply
+        .Err(e) => fail e
+    }
+    open_up(mut r)?
+    if r.status < 200 || r.status >= 300 { fail Original { said: http_trouble(s, r, path)? } }
+    if r.body.len() == 0 { return .Null }
+    let value: Option<J> = try parse_reply(r.body.view_of())
+    value ?? fail Original { said: "bh: GitHub returned an invalid JSON response. Check the result before retrying.\n" }
 }

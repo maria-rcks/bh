@@ -1,4 +1,4 @@
-/// `gh api` for GET requests.
+/// Native `gh api` for REST methods and GraphQL queries/mutations.
 namespace bh
 
 const API: str = "api.github.com"
@@ -81,6 +81,30 @@ fn ask_away(s: Setup, a: Ask, most: u64) -> Reply needs { Wire, Exec } fails { B
     }
 }
 
+fn is_sensitive_header(name: str) -> bool {
+    std.text.eq_ignore_ascii_case(name, "authorization")
+        || std.text.eq_ignore_ascii_case(name, "proxy-authorization")
+        || std.text.eq_ignore_ascii_case(name, "cookie")
+        || std.text.eq_ignore_ascii_case(name, "set-cookie")
+}
+
+fn conn_close(r: Reply) -> bool {
+    let .Some(v) = r.header("connection") else { return false }
+    std.text.ascii_lower_str(v).contains("close")
+}
+
+fn build_request_headers(s: Setup, extra: [Header], away: bool) -> Vec<Header> {
+    let headers: Vec<Header> = []
+    for bh_h in base_headers(s) {
+        if !has_header_ci(extra, bh_h.name) { headers.push(Header { name: bh_h.name.clone(), value: bh_h.value.clone() }) }
+    }
+    for h in extra {
+        if away && !std.text.eq_ignore_ascii_case(h.name, "accept") { continue }
+        headers.push(Header { name: h.name.clone(), value: h.value.clone() })
+    }
+    headers
+}
+
 /// A GET, following redirects. The token goes to GitHub's API host only, and once a redirect has
 /// left that host it isn't attached again, wherever a later one leads.
 fn get(s: Setup, mut l: Line, path: str, extra: [Header]) -> Reply needs { Wire, Exec } fails { Broken } {
@@ -90,8 +114,7 @@ fn get(s: Setup, mut l: Line, path: str, extra: [Header]) -> Reply needs { Wire,
     // The line is good for the API host; gh's socket takes one request each.
     let reuse = true
     for _ in 0..10 {
-        let headers = base_headers(s)
-        for h in extra { headers.push(Header { name: h.name.clone(), value: h.value.clone() }) }
+        let headers = build_request_headers(s, extra, away)
         let a = Ask { host: host.clone(), path: at.clone(), headers, token: if away { "" } else { l.token.clone() } }
         let r = if reuse { l.ask(a)? } else { ask_away(s, a, l.most)? }
         if !(r.status == 301 || r.status == 302 || r.status == 303 || r.status == 307 || r.status == 308) {
@@ -102,11 +125,89 @@ fn get(s: Setup, mut l: Line, path: str, extra: [Header]) -> Reply needs { Wire,
         }
         let Place { host: to, target } = read_place(absolute(r.header("location") ?? fail Broken { step: 20 }, host, at))?
         if to != API { away = true }
-        reuse = to == API && s.socket == ""
+        reuse = to == API && s.socket == "" && !conn_close(r)
         host = to
         at = without_dots(target)
     }
     fail Broken { step: 20 }
+}
+
+fn push_verbose_request(a: Ask, mut trace: std.bytes.Bytes) {
+    let method = resolve_method(a)
+    trace.push_str("> $method ${a.path} HTTP/1.1\n")
+    trace.push_str("> Host: ${a.host}\n")
+    for h in a.headers {
+        if is_sensitive_header(h.name) {
+            trace.push_str("> ${h.name}: ████████\n")
+        } else {
+            trace.push_str("> ${h.name}: ${h.value}\n")
+        }
+    }
+    if a.token.len() > 0 && !has_header_ci(a.headers, "authorization") {
+        trace.push_str("> Authorization: token ████████\n")
+    }
+    trace.push_str(">\n")
+}
+
+fn push_verbose_reply(r: Reply, mut trace: std.bytes.Bytes) {
+    trace.push_str("< ${r.proto} ${r.line}\n")
+    for h in r.raw_headers {
+        let value = if is_sensitive_header(h.name) { "[redacted]" } else { h.value.clone() }
+        trace.push_str("< ${h.name}: $value\n")
+    }
+    trace.push_str("<\n")
+}
+
+/// Sends an API request with any supported HTTP method, following safe redirects.
+/// Credentials are never forwarded after leaving `API`, and writes are never forwarded cross-host.
+fn send_api_request(
+    s: Setup,
+    mut l: Line,
+    method: str,
+    path: str,
+    body: str,
+    move raw_body: std.bytes.Bytes,
+    extra: [Header],
+    verbose: bool,
+    mut trace: std.bytes.Bytes,
+) -> Reply needs { Wire, Exec } fails { Broken, Original } {
+    let host: str = API
+    let at = path.clone()
+    let away = false
+    let reuse = true
+    for _ in 0..10 {
+        let headers = build_request_headers(s, extra, away)
+        let a = Ask {
+            host: host.clone(),
+            path: at.clone(),
+            method: method.clone(),
+            body: body.clone(),
+            raw_body: copy_of(raw_body.view_of()),
+            headers,
+            token: if away { "" } else { l.token.clone() },
+        }
+        if verbose { push_verbose_request(a, mut trace) }
+        let r = if reuse { l.ask(a)? } else { ask_away(s, a, l.most)? }
+        if verbose { push_verbose_reply(r, mut trace) }
+        if !(r.status == 301 || r.status == 302 || r.status == 303 || r.status == 307 || r.status == 308) {
+            r.away = away
+            r.at = at
+            r.login = l.token.starts_with("gho_")
+            return r
+        }
+        let loc = r.header("location") ?? fail Original { said: "gh: redirect response missing Location header\n" }
+        let Place { host: to, target } = try { read_place(absolute(loc, host, at))? } catch {
+            Broken { .. } => fail Original { said: "gh: refusing unsupported redirect location\n" }
+        }
+        if to != API { away = true }
+        if method != "GET" && method != "HEAD" || body != "" || raw_body.len() > 0 {
+            fail Original { said: "bh: refused to replay a $method request after HTTP ${r.status}. Verify the target before retrying.\n" }
+        }
+        reuse = to == API && s.socket == "" && !conn_close(r)
+        host = to
+        at = without_dots(target)
+    }
+    fail Original { said: "gh: stopped after 10 redirects\n" }
 }
 
 /// A path and query that Go would send exactly as written.
@@ -144,76 +245,176 @@ fn has_placeholder(p: str) -> bool {
     false
 }
 
-const API_FLAGS: [Flag; 9] = [
+const API_FLAGS: [Flag; 15] = [
     Flag { name: "method", short: 'X', kind: .Value },
     Flag { name: "raw-field", short: 'f', kind: .Value },
     Flag { name: "field", short: 'F', kind: .Value },
+    Flag { name: "input", kind: .Value },
     Flag { name: "jq", short: 'q', kind: .Value },
     Flag { name: "header", short: 'H', kind: .Value },
+    Flag { name: "preview", short: 'p', kind: .Value },
+    Flag { name: "include", short: 'i', kind: .Switch },
+    Flag { name: "verbose", kind: .Switch },
     Flag { name: "paginate", kind: .Switch },
     Flag { name: "slurp", kind: .Switch },
     Flag { name: "silent", kind: .Switch },
     Flag { name: "hostname", kind: .Value },
+    Flag { name: "template", short: 't', kind: .Value },
+    Flag { name: "cache", kind: .Value },
 ]
 
 fn run_api(words: [str], s: Setup) -> Done needs { Wire, Exec, std.sys.Env, std.sys.Stdio } fails { Original, Broken } {
-    let a = read_args(words, API_FLAGS)?
-    if a.rest.len() != 1 { fail Original {} }
-    let path = a.rest[0].clone()
-    let graph = path == "graphql"
+    let a = try { read_args(words, API_FLAGS)? } catch {
+        Original { .. } => fail Original { said: "gh: invalid or unsupported flag for api\n" }
+    }
+    if a.has("template") { fail Original { said: "gh: --template is not supported\n" } }
+    if a.has("cache") { fail Original { said: "gh: --cache is not supported\n" } }
+    if a.last("hostname") is .Some(h) {
+        if h != "github.com" { fail Original { said: "gh: --hostname \"$h\" is not supported (only github.com is supported)\n" } }
+    }
+    if a.rest.len() != 1 { fail Original { said: "gh: accepts 1 arg(s), received ${a.rest.len()}\n" } }
+    let raw_path = a.rest[0].clone()
+    let api_prefix = "https://$API"
+    if raw_path.starts_with("$api_prefix/") {
+        raw_path = raw_path[api_prefix.len()..raw_path.len()].clone()
+    } else if raw_path == api_prefix {
+        raw_path = "/"
+    } else if raw_path.contains("://") {
+        fail Original { said: "gh: full URLs outside https://$API are not supported\n" }
+    }
+    let path = resolve_path_placeholders(raw_path, s)?
+    if path.len() == 0 || !plain_path(path) { fail Original { said: "gh: invalid endpoint path \"$path\"\n" } }
+    let graph = path == "graphql" || path == "/graphql"
     let fields = a.has("raw-field") || a.has("field")
-    let method = a.last("method")
-    // Fields make any other endpoint a POST, unless GET is asked for. For GraphQL they are the only way to ask.
-    if method is .Some(m) { if graph || std.text.ascii_lower_str(m.clone()) != "get" { fail Original {} } } else if graph != fields { fail Original {} }
-    let ask: str = if graph { query_body(a)? } else { "" }
-    if path.contains("://") || path.len() == 0 || !plain_path(path) || has_placeholder(path) { fail Original {} }
-    if a.last("hostname") is .Some(h) { if h != "github.com" { fail Original {} } }
+    let input_opt = a.last("input")
+    let has_input = input_opt is .Some(_)
+    let method: str = match a.last("method") {
+        .Some(m) => {
+            let up = std.text.ascii_upper_str(m.clone())
+            if !(up == "GET" || up == "POST" || up == "PUT" || up == "PATCH" || up == "DELETE" || up == "HEAD") {
+                fail Original { said: "gh: unsupported HTTP method \"$m\"\n" }
+            }
+            if graph && up != "POST" { fail Original { said: "gh: graphql endpoint only supports POST\n" } }
+            up
+        }
+        .None => if graph || fields || has_input { "POST" } else { "GET" }
+    }
     let pages = a.has("paginate")
     let slurp = a.has("slurp")
     let silent = a.has("silent")
+    let include = a.has("include")
+    let verbose = a.has("verbose")
     let filter = a.last("jq") ?? ""
-    if graph && pages { fail Original {} }
-    if slurp && (!pages || filter != "") || silent && filter != "" { fail Original {} }
+    if pages && graph { fail Original { said: "gh: --paginate is not supported for graphql\n" } }
+    if pages && method != "GET" { fail Original { said: "gh: --paginate is only supported for GET requests\n" } }
+    if slurp && !pages { fail Original { said: "gh: --slurp requires --paginate\n" } }
+    if slurp && filter != "" { fail Original { said: "gh: cannot use --slurp with --jq\n" } }
+    if silent && filter != "" { fail Original { said: "gh: cannot use --silent with --jq\n" } }
+    if include && filter != "" { fail Original { said: "gh: cannot use --include with --jq\n" } }
     let program: E = .Id
-    if filter != "" { program = sure_filter(filter, s.newer())? }
-    let extra: Vec<Header> = [Header { name: "Content-Type", value: "application/json; charset=utf-8" }]
-    let accept = false
-    for h in a.all("header") {
-        let cut = h.find(":") ?? fail Original {}
-        let name = std.text.ascii_lower_str(h[0..cut].clone())
-        // Headers that ask for another shape of the same answer. Others may do more.
-        if name != "accept" { fail Original {} }
-        if accept { fail Original {} }
-        accept = true
-        // An empty one is none to gh.
-        let kind = h[cut + 1..h.len()].trim().clone()
-        extra.push(Header { name: "Accept", value: if kind == "" { "*/*" } else { kind } })
+    if filter != "" {
+        program = try { sure_filter(filter, s.newer())? } catch {
+            Original { .. } => fail Original { said: "gh: invalid or unsupported --jq expression\n" }
+        }
     }
-    if !accept { extra.push(Header { name: "Accept", value: "*/*" }) }
+    let extra: Vec<Header> = []
+    let accept_values: Vec<str> = []
+    let has_content_type = false
+    for h in a.all("header") {
+        let cut = h.find(":") ?? fail Original { said: "gh: invalid header \"$h\" (expected Name: Value)\n" }
+        let name = h[0..cut].trim().clone()
+        let val = h[cut + 1..h.len()].trim().clone()
+        if !valid_http_token(name) || !clean(val) {
+            fail Original { said: "gh: invalid header \"$name\"\n" }
+        }
+        let lower = std.text.ascii_lower_str(name.clone())
+        if lower == "host" || lower == "content-length" || lower == "transfer-encoding" {
+            fail Original { said: "gh: header \"$name\" cannot be overridden\n" }
+        }
+        if lower == "accept" {
+            if val != "" { accept_values.push(val) }
+        } else {
+            if lower == "content-type" { has_content_type = true }
+            extra.push(Header { name, value: val })
+        }
+    }
+    for pv in a.all("preview") {
+        for raw_item in pv.split(",") {
+            let item = raw_item.trim().clone()
+            if item == "" { continue }
+            if item.ends_with("-preview") && item.len() > 8 {
+                item = item[0..item.len() - 8].clone()
+            }
+            if !valid_http_token(item) { fail Original { said: "gh: invalid preview name \"$item\"\n" } }
+            accept_values.push("application/vnd.github.$item-preview+json")
+        }
+    }
+    if !has_content_type {
+        extra.push(Header { name: "Content-Type", value: "application/json; charset=utf-8" })
+    }
+    if accept_values.len() > 0 {
+        extra.push(Header { name: "Accept", value: std.text.join(accept_values, ", ") })
+    } else {
+        extra.push(Header { name: "Accept", value: "*/*" })
+    }
+    let stdin_used = false
+    let ask_body: str = ""
+    let ask_raw = std.bytes.Bytes.new()
     let at = if path.starts_with("/") { path.clone() } else { "/$path" }
+    if input_opt is .Some(inp) {
+        ask_raw = if inp == "-" { read_stdin_all(mut stdin_used)? } else { read_file_all(inp)? }
+        if fields && !graph {
+            let q = field_query_with(a, s, mut stdin_used)?
+            if q != "" { at = "$at${if at.contains("?") { "&" } else { "?" }}$q" }
+        }
+    } else if graph {
+        ask_body = graphql_body(a, s, mut stdin_used)?
+    } else if fields {
+        if method == "GET" || method == "HEAD" {
+            let q = field_query_with(a, s, mut stdin_used)?
+            if q != "" { at = "$at${if at.contains("?") { "&" } else { "?" }}$q" }
+        } else {
+            ask_body = rest_json_body(a, s, mut stdin_used)?
+        }
+    }
     if pages && !a.named("per_page") { at = with_page_size(at)? }
-    if fields && !graph { at = "$at${if at.contains("?") { "&" } else { "?" }}${field_query(a)?}" }
+    let is_write = graph || !(method == "GET" || method == "HEAD")
+    let head_req = method == "HEAD"
     let done = Done { out: std.bytes.Bytes.new() }
+    let trace = std.bytes.Bytes.new()
     let line = open_line(s, API)?
     defer close_line(move line)
     let first = true
-    // Pages are printed together while they are small. After the first that is printed, the original can't take over.
     let printed = false
     if slurp && !silent { done.out.push_byte('[') }
     loop {
-        let r: Reply = try { if graph { post_query(s, mut line, ask, extra)? } else { get(s, mut line, at, extra)? } } catch {
+        let req_raw = if first { std.mem.take(mut ask_raw) } else { std.bytes.Bytes.new() }
+        let r: Reply = try {
+            send_api_request(s, mut line, method, at, ask_body, move req_raw, extra, verbose, mut trace)?
+        } catch {
             Broken { step } => {
-                if !printed { fail Broken { step } }
-                done.err = "Get \"https://$API$at\": unexpected EOF\n"
+                if verbose && trace.len() > 0 { done.before = trace.to_str() ?? "" }
+                if !printed && !is_write { fail Broken { step } }
+                done.err = "$method \"https://$API$at\": request failed\n"
                 done.code = 1
+                return done
+            }
+            Original { said, code } => {
+                if verbose && trace.len() > 0 { done.before = trace.to_str() ?? "" }
+                if !printed && !is_write { fail Original { said, code } }
+                done.err = if said != "" { said } else { "gh: request failed\n" }
+                done.code = code
                 return done
             }
         }
         let away = r.away
-        if !pages && !graph && filter == "" && !silent && r.packed && r.is_json() && r.status == 200 { done.packed = std.mem.take(mut r.body) } else {
+        if !pages && !graph && !include && !verbose && !head_req && filter == "" && !silent && r.packed && r.is_json() && r.status == 200 {
+            done.packed = std.mem.take(mut r.body)
+        } else {
             let opened = try open_up(mut r)
             if opened is .Err(e) {
-                if !printed { fail e }
+                if verbose && trace.len() > 0 { done.before = trace.to_str() ?? "" }
+                if !printed && !is_write { fail e }
                 done.err = "unexpected EOF\n"
                 done.code = 1
                 return done
@@ -221,13 +422,20 @@ fn run_api(words: [str], s: Setup) -> Done needs { Wire, Exec, std.sys.Env, std.
         }
         let next: Option<str> = if pages { next_page(r) } else { .None }
         if slurp && !first && !silent { done.out.push_byte(',') }
-        let shown = try { done.packed.len() == 0 && show_reply(move r, graph, program, s.newer(), filter != "", silent, pages && !slurp, first, next is .None, mut done)? } catch {
-            Original { said, .. } => {
-                if !printed { fail Original { said } }
-                done.err = "gh: the next page can't be printed here; BLOOD_TOOLS_OFF=1 asks the original\n"
-                true
-            }
-        }
+        let shown = done.packed.len() == 0 && show_reply(
+            move r,
+            graph,
+            head_req,
+            include,
+            program,
+            s.newer(),
+            filter != "",
+            silent,
+            pages && !slurp,
+            first,
+            next is .None,
+            mut done,
+        )
         if shown {
             done.code = 1
             break
@@ -237,14 +445,12 @@ fn run_api(words: [str], s: Setup) -> Done needs { Wire, Exec, std.sys.Env, std.
         // Another host doesn't choose what is asked with the token next.
         let onward: Option<str> = try {
             if away { fail Broken { step: 20 } }
-            // gh puts its own host in front of an address that has none.
             let Place { host, target } = read_place(if url.contains("://") { url.clone() } else if url.starts_with("/") { "https://$API$url" } else { "https://$API/$url" })?
             if host != API { fail Broken { step: 20 } }
             .Some(target)
         } catch { Broken { .. } => .None }
         let .Some(target) = onward else {
-            if !printed { fail Original {} }
-            done.err = "gh: the next page is somewhere else; BLOOD_TOOLS_OFF=1 asks the original\n"
+            done.err = "gh: refusing to follow pagination link to another host\n"
             done.code = 1
             break
         }
@@ -260,6 +466,7 @@ fn run_api(words: [str], s: Setup) -> Done needs { Wire, Exec, std.sys.Env, std.
         }
         let fresh = try next_line(s, mut line)
         if fresh is .Err(e) {
+            if verbose && trace.len() > 0 { done.before = trace.to_str() ?? "" }
             if !printed { fail e }
             done.err = "Get \"https://$API$at\": unexpected EOF\n"
             done.code = 1
@@ -267,10 +474,10 @@ fn run_api(words: [str], s: Setup) -> Done needs { Wire, Exec, std.sys.Env, std.
         }
     }
     if slurp && !silent { done.out.push_byte(']') }
-    if done.code == 0 && s.agent != "" && s.newer() {
+    if verbose && trace.len() > 0 { done.before = trace.to_str() ?? "" }
+    if !is_write && !include && done.code == 0 && s.agent != "" && s.newer() {
         if pull_of(path) is .Some(url) {
-            next_line(s, mut line)?
-            done.err = listen_hint(s, mut line, url)
+            done.err = listen_hint(url)
         }
     }
     done
@@ -285,47 +492,77 @@ fn Args.named(a: Args, key: str) -> bool {
 fn with_page_size(p: str) -> str fails { Original } {
     let .Some(q) = (try p.find("?")).ok() else { return "$p?per_page=100" }
     let query = p[q + 1..p.len()].clone()
-    // Go reads escapes and semicolons in a query by rules of its own.
-    if query.contains(";") || query.contains("per%") { fail Original {} }
+    if query.contains(";") || query.contains("per%") { fail Original { said: "gh: invalid query string for --paginate\n" } }
     for kv in query.split("&") {
         if kv.starts_with("per_page=") && kv.len() > 9 { return p.clone() }
     }
     "$p&per_page=100"
 }
 
+fn push_response_headers(r: Reply, mut out: std.bytes.Bytes) {
+    out.push_str("${r.proto} ${r.line}\n")
+    for h in r.raw_headers {
+        out.push_str("${h.name}: ${h.value}\n")
+    }
+    out.push_str("\n")
+}
+
 /// Prints one reply. Answers whether it was an error.
-fn show_reply(move r: Reply, graph: bool, program: E, newer: bool, filtered: bool, silent: bool, joined: bool, first: bool, last: bool, mut done: Done) -> bool fails { Original } {
-    if r.status == 204 { return false }
+fn show_reply(
+    move r: Reply,
+    graph: bool,
+    head_req: bool,
+    include: bool,
+    program: E,
+    newer: bool,
+    filtered: bool,
+    silent: bool,
+    joined: bool,
+    first: bool,
+    last: bool,
+    mut done: Done,
+) -> bool {
     let json = r.is_json()
     let status = r.status
     let bad = status > 299
-    let message: str = ""
+    if include && !silent { push_response_headers(r, mut done.out) }
     let body: std.bytes.Bytes = std.mem.take(mut r.body)
+    if (status == 204 || status == 205 || status == 304 || head_req || body.len() == 0) && !bad {
+        return false
+    }
+    let message: str = ""
     let cut: str = ""
-    if json {
+    if json && body.len() > 0 {
         let clean = sanitize(move body)
         body = clean.text
         if clean.cut { cut = cut_words(clean.left) }
         // Everything but plain printing reads the whole reply first.
         if cut != "" && (graph || filtered || status >= 400) { return ended(cut, mut done) }
     }
-    if json && (graph || status >= 400) {
-        match error_text(body, status)? {
+    if json && body.len() > 0 && (graph || status >= 400) {
+        match error_text_safe(body, status) {
             .Ok(m) => { message = m.clone() }
             .Err(why) => return ended(why, mut done)
         }
     }
     if message == "" && filtered {
+        if body.len() == 0 {
+            if bad {
+                done.err.push("gh: HTTP $status\n")
+                return true
+            }
+            return false
+        }
         let ran = try { run_filter(program, body.view_of(), newer)? } catch {
-            BadJson { .. } => return ended(not_json(body.view_of())?, mut done)
-            _ => fail Original {}
+            BadJson { .. } => return ended(not_json_safe(body.view_of()), mut done)
+            _ => return ended("gh: jq filter failed\n", mut done)
         }
         print_outputs(ran.outs, mut done.out)
         if ran.trouble is .Some(why) {
             done.err.push("$why\n")
             return true
         }
-    } else if !silent {
+    } else if !silent && body.len() > 0 {
         if !json {
             // gh refuses text with escape sequences and sends anything else as it is.
             let d = body.view_of()
@@ -336,7 +573,7 @@ fn show_reply(move r: Reply, graph: bool, program: E, newer: bool, filtered: boo
                         done.err.push("the response contains terminal escape sequences; pass --allow-escape-sequences to output it anyway\n")
                         return true
                     }
-                    .None => fail Original {}
+                    .None => {}
                 }
             }
         }
@@ -380,11 +617,16 @@ fn not_json(d: [u8]) -> str fails { Original } {
     why
 }
 
+fn not_json_safe(d: [u8]) -> str {
+    let why = json_trouble(d)
+    if why == "" { "invalid JSON response\n" } else { why }
+}
+
 /// What gh takes from an error reply, or "" when it finds nothing to say.
-/// `Err` is what Go says about a body that isn't an object.
-fn error_text(body: std.bytes.Bytes, status: u64) -> Result<str, str> fails { Original } {
+/// Never fails with bare `Original {}` so writes cannot be retried or fall back.
+fn error_text_safe(body: std.bytes.Bytes, status: u64) -> Result<str, str> {
     let read: Option<J> = try parse_json(body, false)
-    let .Some(v) = read else { return .Err(not_json(body.view_of())?) }
+    let .Some(v) = read else { return .Err(not_json_safe(body.view_of())) }
     match v {
         .Null => return .Ok("")
         .Obj(_) => {}
@@ -392,7 +634,10 @@ fn error_text(body: std.bytes.Bytes, status: u64) -> Result<str, str> fails { Or
     }
     let said = member(v, "message")
     if !(said is .Str(_) || said is .Null) { return .Err("json: cannot unmarshal ${if said is .Bool(_) { "bool" } else { kind_name(said) }} into Go struct field .message of type string\n") }
-    let message: str = text_in(v, "message")?
+    let message: str = match said {
+        .Str(m) => m.clone()
+        _ => ""
+    }
     let errors: J = member(v, "errors")
     if errors is .Str(e) { if e != "" { return .Ok(if message != "" { "$e ($message)" } else { e.clone() }) } }
     if message != "" { return .Ok("$message (HTTP $status)") }
@@ -404,8 +649,8 @@ fn error_text(body: std.bytes.Bytes, status: u64) -> Result<str, str> fails { Or
         match x {
             .Str(e) => lines.push(e.clone())
             .Obj(_) => {
-                if !(member(x, "message") is .Null) { last = text_in(x, "message")? }
-                lines.push(last.clone())
+                if member(x, "message") is .Str(m) { last = m.clone() }
+                if last != "" { lines.push(last.clone()) }
             }
             _ => {}
         }

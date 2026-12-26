@@ -207,7 +207,7 @@ def main():
     env = {"HOME": d, "PATH": "/usr/bin:/bin", "XDG_CACHE_HOME": d + "/cache1", "XDG_STATE_HOME": d + "/state", "DO_NOT_TRACK": "true", "GH_NO_UPDATE_NOTIFIER": "1", "BLOOD_GH_ORIGINAL": d + "/original", "TARGET": original}
 
     # With NO_GH=1, under alone.sh, there is no other gh for ours to hand over to, as it lies in gh's own place.
-    sole = os.environ.get("NO_GH") == "1"; mine = ours; cant = (b"gh: this needs GitHub's own gh", b"error connecting to api.github.com")
+    sole = os.environ.get("NO_GH") == "1"; mine = ours; cant = (b"bh: unsupported command, options or configuration", b"error connecting to api.github.com")
     if sole:
         assert os.environ.get("ALONE"); del env["BLOOD_GH_ORIGINAL"], env["TARGET"]
         if os.path.exists("/usr/bin/gh"): mine = "/usr/bin/gh"; subprocess.run(["mount", "--bind", ours, mine], check=True)

@@ -7,8 +7,13 @@ pub struct Header { name: str, value: str }
 pub struct Ask {
     host: str
     path: str
-    /// A GraphQL document's JSON body, or empty for a GET.
+    /// HTTP method (e.g. `GET`, `POST`, `PUT`, `PATCH`, `DELETE`, `HEAD`).
+    /// Empty preserves previous inference: POST when a body is present, else GET.
+    method: str = ""
+    /// A request's text/JSON body, or empty.
     body: str = ""
+    /// Raw request body bytes (used for `--input` when arbitrary bytes are supplied).
+    raw_body: std.bytes.Bytes = std.bytes.Bytes.new()
     headers: Vec<Header> = []
     token: str = ""
 }
@@ -27,6 +32,10 @@ pub struct Reply {
     at: str = ""
     /// Whether `body` is still compressed, which only a large one is.
     packed: bool = false
+    /// Protocol version from the status line, e.g. `HTTP/1.1`.
+    proto: str = "HTTP/1.1"
+    /// Response headers with their original wire casing, for `--include` and `--verbose`.
+    raw_headers: Vec<Header> = []
 }
 
 /// The network, TLS or HTTP went wrong before a whole reply arrived. The original then asks again
@@ -72,47 +81,82 @@ fn clean(s: str) -> bool {
     true
 }
 
+fn valid_http_token(s: str) -> bool {
+    let d: [u8] = s
+    if d.len() == 0 { return false }
+    for c in d {
+        let ok = (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9')
+            || c == '!' || c == '#' || c == '$' || c == '%' || c == '&' || c == '\''
+            || c == '*' || c == '+' || c == '-' || c == '.' || c == '^' || c == '_'
+            || c == '`' || c == '|' || c == '~'
+        if !ok { return false }
+    }
+    true
+}
+
+fn has_header_ci(headers: [Header], lower_name: str) -> bool {
+    for h in headers { if std.text.eq_ignore_ascii_case(h.name, lower_name) { return true } }
+    false
+}
+
+fn resolve_method(a: Ask) -> str {
+    if a.method != "" { return a.method.clone() }
+    if a.raw_body.len() > 0 || a.body.len() > 0 { "POST" } else { "GET" }
+}
+
 /// The bytes of a request. The host is always its second line.
 fn request_bytes(a: Ask) -> std.bytes.Bytes fails { Broken } {
     let b = std.bytes.Bytes.new()
-    let post = a.body.len() > 0
-    if !clean(a.path) || a.path.contains(" ") || !clean(a.token) { fail Broken { step: 8 } }
-    b.push_str(if post { "POST " } else { "GET " })
+    let method = resolve_method(a)
+    let body_len = if a.raw_body.len() > 0 { a.raw_body.len() } else { a.body.len() }
+    if !valid_http_token(method) || method.len() > 24 || !clean(a.path) || a.path.contains(" ") || !clean(a.host) || a.host.contains(" ") || !clean(a.token) { fail Broken { step: 8 } }
+    b.push_str(method)
+    b.push_str(" ")
     b.push_str(a.path)
     b.push_str(" HTTP/1.1\r\nHost: ")
     b.push_str(a.host)
     b.push_str("\r\n")
     for h in a.headers {
-        if !clean(h.name) || !clean(h.value) { fail Broken { step: 8 } }
+        if !valid_http_token(h.name) || !clean(h.value) { fail Broken { step: 8 } }
         b.push_str(h.name)
         b.push_str(": ")
         b.push_str(h.value)
         b.push_str("\r\n")
     }
-    if a.token.len() > 0 {
+    if a.token.len() > 0 && !has_header_ci(a.headers, "authorization") {
         b.push_str("Authorization: token ")
         b.push_str(a.token)
         b.push_str("\r\n")
     }
-    if post {
+    let needs_length = body_len > 0 || method == "POST" || method == "PUT" || method == "PATCH"
+    if needs_length && !has_header_ci(a.headers, "content-length") {
         b.push_str("Content-Length: ")
-        b.push_u64(a.body.len())
+        b.push_u64(body_len)
         b.push_str("\r\n")
     }
-    b.push_str("Accept-Encoding: gzip\r\n\r\n")
-    b.push_str(a.body)
+    if !has_header_ci(a.headers, "accept-encoding") {
+        b.push_str("Accept-Encoding: gzip\r\n")
+    }
+    b.push_str("\r\n")
+    if a.raw_body.len() > 0 {
+        b.push_bytes(a.raw_body.view_of())
+    } else if a.body.len() > 0 {
+        b.push_str(a.body)
+    }
     b
 }
 
 /// Sends `ask` and reads its whole reply, decompressed.
 fn Line.ask(mut l: Line, a: Ask) -> Reply needs { Wire } fails { Broken } {
+    let head_req = resolve_method(a) == "HEAD"
     l.pipe.send(request_bytes(a)?, l.until)?
-    let r = unpack(l.reply()?, l.most)?
+    let r = unpack(l.reply(head_req)?, l.most)?
     r.login = l.token.starts_with("gho_")
     r
 }
 
 fn unpack(move r: Reply, most: u64) -> Reply fails { Broken } {
+    if r.body.len() == 0 { return r }
     if r.header("content-encoding") is .Some(e) {
         if e != "gzip" { fail Broken { step: 14 } }
         // The last four bytes are the length. Whoever wants a large body in one piece calls `open_up`.
@@ -149,7 +193,7 @@ fn Line.more(mut l: Line, mut rx: std.bytes.Bytes) -> bool needs { Wire } fails 
     l.pipe.recv(mut rx, l.until)?
 }
 
-fn Line.reply(mut l: Line) -> Reply needs { Wire } fails { Broken } {
+fn Line.reply(mut l: Line, head_req: bool) -> Reply needs { Wire } fails { Broken } {
     let rx = std.bytes.Bytes.new()
     let scanned: u64 = 0
     let head: u64 = 0
@@ -164,11 +208,11 @@ fn Line.reply(mut l: Line) -> Reply needs { Wire } fails { Broken } {
         if d.len() > HEAD_LIMIT { fail Broken { step: 11 } }
         if !l.more(mut rx)? { fail Broken { step: 11 } }
     }
-    let (status, line, headers) = read_head(rx.view_range(0, head))?
+    let (proto, status, line, headers, raw_headers) = read_head(rx.view_range(0, head))?
     if status < 200 { fail Broken { step: 12 } }
-    let r = Reply { status, line, headers, body: std.bytes.Bytes.new() }
+    let r = Reply { status, line, headers, body: std.bytes.Bytes.new(), proto, raw_headers }
     let at = head + 4
-    if status == 204 || status == 304 { return r }
+    if head_req || status == 204 || status == 205 || status == 304 { return r }
     if r.header("transfer-encoding") is .Some(t) {
         if t != "chunked" { fail Broken { step: 12 } }
         l.chunks(mut rx, at, mut r.body)?
@@ -188,11 +232,13 @@ fn Line.reply(mut l: Line) -> Reply needs { Wire } fails { Broken } {
     r
 }
 
-fn read_head(d: [u8]) -> (u64, str, Vec<Header>) fails { Broken } {
+fn read_head(d: [u8]) -> (str, u64, str, Vec<Header>, Vec<Header>) fails { Broken } {
     let headers: Vec<Header> = []
+    let raw_headers: Vec<Header> = []
     let end = d.find(0, d.len(), "\r\n")
     // `HTTP/1.1 200 OK`
     if end < 12 || !(d[0..8].starts_with("HTTP/1.1") || d[0..8].starts_with("HTTP/1.0")) || d[8] != ' ' { fail Broken { step: 12 } }
+    let proto = std.text.from_utf8_lossy(d[0..8])
     let status: u64 = 0
     for i in 9..12 {
         if !digit(d, i) { fail Broken { step: 12 } }
@@ -210,13 +256,15 @@ fn read_head(d: [u8]) -> (u64, str, Vec<Header>) fails { Broken } {
         let last = to
         while last > from && (d[last - 1] == ' ' || d[last - 1] == 9) { last -= 1 }
         for c in d[from..last] { if c < 0x20 && c != 9 || c == 0x7F { fail Broken { step: 12 } } }
-        let h = Header { name: name.to_str() ?? fail Broken { step: 12 }, value: std.text.from_utf8_lossy(d[from..last]) }
+        let val = std.text.from_utf8_lossy(d[from..last])
+        let h = Header { name: name.to_str() ?? fail Broken { step: 12 }, value: val.clone() }
         // Two lengths that differ leave open where the reply ends.
         if h.name == "content-length" { for o in headers { if o.name == h.name && o.value != h.value { fail Broken { step: 12 } } } }
+        raw_headers.push(Header { name: std.text.from_utf8_lossy(d[at..colon]), value: val })
         headers.push(h)
         at = to + 2
     }
-    (status, std.text.from_utf8_lossy(d[9..end]), headers)
+    (proto, status, std.text.from_utf8_lossy(d[9..end]), headers, raw_headers)
 }
 
 fn Line.chunks(mut l: Line, mut rx: std.bytes.Bytes, start: u64, mut body: std.bytes.Bytes) needs { Wire } fails { Broken } {
