@@ -7,6 +7,7 @@ o=$W/bin/bh; m=$W/bin/mark-$NEWEST; g=$W/gh/$NEWEST/gh
 t=$(mktemp -d); trap 'rm -rf "$t"' EXIT; lanes=$(($(nproc) / 4)); i=100
 group() { while [ "$(jobs -rp | wc -l)" -ge $((lanes > 0 ? lanes : 1)) ]; do sleep .1; done; i=$((i + 1)); { n=$1 b=$SECONDS; shift; "$@" > "$t/out$i" 2>&1 || echo "$n" > "$t/bad$i"; { echo "== $n, $((SECONDS - b)) s"; cat "$t/out$i"; } > "$t/$i"; } & }
 group "standalone execution" ./guard.sh $o "$W/bin/mark"
+group "issue list @me" python3 issue_me.py $o $g
 for v in $VERSIONS; do MARK=$W/bin/mark-$v group "same output as gh $v" ./run.sh $o "$W/gh/$v/gh" $RANDOM ${N:-90}; done
 MARK=$m group "GraphQL" ./run.sh $o $g $RANDOM 60 graph
 group "GraphQL reader" ./doc.sh

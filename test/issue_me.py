@@ -1,0 +1,59 @@
+"""Check issue list filters over a Unix socket with a synthetic viewer. Run with bh [gh]."""
+import json, re, socketserver, subprocess, sys, tempfile, threading
+from http.server import BaseHTTPRequestHandler
+from pathlib import Path
+
+
+class Handler(BaseHTTPRequestHandler):
+    def log_message(self, *args):
+        pass
+
+    def do_POST(self):
+        request = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        query = request["query"]
+        if "viewer" in query:
+            seen.append("viewer")
+            data = {"viewer": {"login": login}}
+        else:
+            variables = request["variables"]
+            filters = re.findall(r"(assignee|createdBy|mentioned):\s*\$(\w+)", query)
+            cursor = variables.get("after") or variables.get("endCursor")
+            seen.append((cursor, {key: variables[var] for key, var in filters if variables.get(var)}))
+            page = {"hasNextPage": not cursor, "endCursor": "next"}
+            issues = {"nodes": [{"number": 7 if cursor else 9}], "pageInfo": page}
+            data = {"repository": {"hasIssuesEnabled": True, "issues": issues}}
+        body = json.dumps({"data": data}).encode()
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+
+with tempfile.TemporaryDirectory() as home:
+    Path(home, "config.yml").write_text(f"version: 1\nhttp_unix_socket: {home}/s\n")
+    env = dict(HOME=home, GH_CONFIG_DIR=home, GH_TOKEN="gho_madeup", PATH="/nonexistent",
+               DO_NOT_TRACK="true", GH_NO_UPDATE_NOTIFIER="1")
+    with socketserver.UnixStreamServer(home + "/s", Handler) as server:
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        for binary in sys.argv[1:]:
+            for flags, filters in [
+                ("-a @me", {"assignee": "octo"}),
+                ("--author @me", {"createdBy": "octo"}),
+                ("--mention @me", {"mentioned": "octo"}),
+                ("-a @me -A ada --mention @me", {"assignee": "octo", "createdBy": "ada", "mentioned": "octo"}),
+                ("-a ada", {"assignee": "ada"}),
+            ]:
+                seen, login = [], "octo"
+                args = [binary, "issue", "list", "-R", "o/r", "--json", "number", "--jq", ".[].number", *flags.split()]
+                result = subprocess.run(args, env=env, capture_output=True, timeout=10)
+                assert (result.returncode, result.stdout, result.stderr) == (0, b"9\n7\n", b""), result
+                expected = ["viewer"] if "@me" in flags else []
+                assert seen == expected + [(None, filters), ("next", filters)], (flags, seen)
+        # An empty viewer must never turn into an unfiltered list.
+        seen, login = [], ""
+        result = subprocess.run([sys.argv[1], "issue", "list", "-R", "o/r", "-a", "@me"],
+                                env=env, capture_output=True, timeout=10)
+        assert result.returncode == 1 and b"could not determine current user" in result.stderr, result
+        assert seen == ["viewer"], seen
+        server.shutdown()

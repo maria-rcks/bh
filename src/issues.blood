@@ -51,22 +51,26 @@ fn run_issue_list(words: [str], s: Setup) -> Done needs { Wire, Exec } fails { O
         vars.push(pair("q", .Str(if search == "" { q[1..q.len()].clone() } else { "( $search )$q" })))
         // `last` is what gh says.
         query = "query($$o:String!,$$r:String!,$$q:String!,$$limit:Int!,$$after:String){repository(owner:$$o,name:$$r){hasIssuesEnabled}search(type:ISSUE_ADVANCED,last:$$limit,after:$$after,query:$$q){nodes{...on Issue{$wanted}}pageInfo{hasNextPage endCursor}}}"
-    } else {
+    }
+    let line = open_line(s, API)?
+    defer close_line(move line)
+    if !by_search {
+        let me: str = ""
         let decl: str = ""
         let by: str = ""
         for (flag, name, who) in people {
             if who == "" { continue }
-            // gh looks up who that is.
-            if who == "@me" { fail Original {} }
-            vars.push(pair(flag, .Str(who.clone())))
+            if who == "@me" && me == "" {
+                me = viewer_login(s, mut line)?
+                if me == "" { fail Original { said: "could not determine current user for @me\n" } }
+            }
+            vars.push(pair(flag, .Str(if who == "@me" { me.clone() } else { who.clone() })))
             decl.push(",$$$flag:String")
             by.push("${if by == "" { "" } else { "," }}$name:$$$flag")
         }
         let states: str = if state == "open" { "OPEN" } else if state == "closed" { "CLOSED" } else { "OPEN,CLOSED" }
         query = "query($$o:String!,$$r:String!,$$limit:Int!,$$after:String$decl){repository(owner:$$o,name:$$r){hasIssuesEnabled issues(first:$$limit,after:$$after,orderBy:{field:CREATED_AT,direction:DESC},states:[$states]${if by == "" { "" } else { ",filterBy:{$by}" }}){nodes{$wanted}pageInfo{hasNextPage endCursor}}}}"
     }
-    let line = open_line(s, API)?
-    defer close_line(move line)
     let found: Vec<J> = []
     let cursor: Option<str> = .None
     let page: i64 = if limit < 100 { limit } else { 100 }

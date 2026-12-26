@@ -19,6 +19,12 @@ fn graphql_plain(s: Setup, mut l: Line, query: str, vars: Vec<Pair>) -> J needs 
     graphql_data(move r, "")?
 }
 
+fn viewer_login(s: Setup, mut l: Line) -> str needs { Wire, Exec } fails { Original, Broken } {
+    let data = graphql_plain(s, mut l, "query UserCurrent{viewer{login}}", [])?
+    next_line(s, mut l)?
+    text_at(at(data, "viewer"), "login")?
+}
+
 /// Sends a query with its variables. The reply is unpacked, whatever its status.
 fn post_vars(s: Setup, mut l: Line, query: str, vars: Vec<Pair>) -> Reply needs { Wire, Exec } fails { Original, Broken } {
     let b = std.bytes.Bytes.new()

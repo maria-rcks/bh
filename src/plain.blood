@@ -195,9 +195,7 @@ fn repo_named(a: Args, s: Setup, mut l: Line) -> Repo needs { Wire, Exec, Outsid
     if t.contains("://") || t.starts_with("git@") { return read_url(t)? ?? fail Original {} }
     if t.contains("/") { return read_repo(if t.starts_with("github.com/") { t[11..t.len()].clone() } else { t })? }
     if !repo_part(t) { fail Original {} }
-    let data = graphql_plain(s, mut l, "query UserCurrent{viewer{login}}", [])?
-    next_line(s, mut l)?
-    Repo { owner: text_at(at(data, "viewer"), "login")?, name: t }
+    Repo { owner: viewer_login(s, mut l)?, name: t }
 }
 
 fn run_repo_view(words: [str], s: Setup) -> Done needs { Wire, Exec, Outside, Ground } fails { Original, Broken } {

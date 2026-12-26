@@ -21,6 +21,14 @@ Use `-R OWNER/REPO` on repository commands or set `GH_REPO`. Otherwise bh tries 
 
 Only a subset of flags and JSON fields is supported. Use a number or URL for pull request writes. Merging requires an explicit method. Repository creation requires explicit visibility. Deletion commands require confirmation with `--yes`.
 
+## Listing your issues
+
+Use `@me` with `--assignee`, `--author` or `--mention`. A direct issue list looks up the signed-in login once and reuses it across filters and pages. With `--label` or `--search`, GitHub search resolves `@me`.
+
+```sh
+bh issue list -R cli/cli --assignee @me --json number,title --jq '.[] | [.number, .title] | @tsv'
+```
+
 ## Choosing an API method
 
 ```sh
