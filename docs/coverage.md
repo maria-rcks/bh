@@ -8,6 +8,8 @@ Set `GH_TOKEN` or `GITHUB_TOKEN` for github.com. The first nonempty value wins. 
 
 Settings live under `GH_CONFIG_DIR`, then `$XDG_CONFIG_HOME/gh`, then `$HOME/.config/gh`. A fresh installation needs no configuration files. `config get git_protocol` defaults to `https` and `config get prompt` defaults to `enabled`. Enterprise hosts, alternate API hosts and proxy settings are unsupported.
 
+`bh config list` shows the 16 public settings in GitHub CLI 2.108.0 order. It leaves out arbitrary top-level entries and nested keys. A value set to an empty string overrides its default. For an empty value, `bh config get KEY` succeeds without printing a newline. Listing a setting does not imply that bh implements every feature of gh.
+
 ## The keyring
 
 On Linux, an existing user entry with no plaintext token can use the running Secret Service over the session bus. bh does not unlock it or start a new service. On macOS use an environment token.

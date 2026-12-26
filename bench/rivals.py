@@ -82,7 +82,7 @@ def measure(b):
     start = {"gh": ["--version"], "hub": ["--version"], "octo": ["--version"], "restish": ["--version"], "cha": ["version"], "gitar": ["--version"], "gcli": ["-V"], "gh-rs": ["--version"], "xh": ["--version"], "github-mcp-server": ["--version"]}
     runs = [("bh", [b.BH, "--version"], dict(env, BLOOD_GH_ORIGINAL=b.GH))] + [(k, [prog.get(k, R + k)] + v, E.get(k, env)) for k, v in start.items()] + [("curl", ["/usr/bin/curl", "--version"], env)]
     b.row("--version", runs, b.a.seconds, {k: lambda o: True for k in list(start) + ["curl"]})
-    b.row("read a setting", *b.SETTING([("bh", b.BH)])); b.row("handed over to gh", *b.HANDED([("bh", b.BH)]))
+    b.row("read a setting", *b.SETTING([("bh", b.BH)])); b.row("list settings", *b.LIST_SETTINGS([("bh", b.BH)]))
     if not b.a.only or "mcp" in b.a.only: served(b, P, title, "")
     if not b.a.only or "away" in b.a.only:
         ms = n(25, 60); subprocess.run(["tc", "qdisc", "add", "dev", "lo", "root", "netem", "delay", "%dms" % (ms / 2), "limit", "100000"], check=True); keep, b.a.only = b.a.only, ""

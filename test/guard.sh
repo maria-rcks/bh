@@ -11,6 +11,14 @@ for v in 2.102.0 2.103.3 2.108.0 2.95.0 missing; do
   version=$(PATH=/nonexistent "$o" --version)
   [[ $version = "gh version 2.108.0 (bh)"* ]]
   test "$(PATH=/nonexistent "$o" config get git_protocol)" = https
+  test "$(PATH=/nonexistent "$o" config get spinner)" = enabled
+  PATH=/nonexistent "$o" config get editor > "$d/out"
+  test ! -s "$d/out"
+  PATH=/nonexistent "$o" config list > "$d/out"
+  test "$(wc -l < "$d/out")" = 16
+  grep -qx 'api_host=' "$d/out"
+  grep -qx 'git_protocol=https' "$d/out"
+  grep -qx 'prefer_editor_prompt=disabled' "$d/out"
   code=0
   PATH=/nonexistent "$o" not-a-command bogus > "$d/out" 2>"$d/err" || code=$?
   test "$code" = 1 && test ! -s "$d/out" || exit 1
