@@ -1,0 +1,48 @@
+{
+ "commit": "57cd891",
+ "processor": "AMD EPYC",
+ "processors": 4,
+ "system": "7.0.0-44-generic",
+ "date": "2026-12-26",
+ "second": false,
+ "gh": "2.108.0",
+ "seconds": 5,
+ "rows": {
+  "read a setting": {
+   "bh": {
+    "ms": 1.02,
+    "low": 0.81,
+    "high": 1.46,
+    "cpu": 0.86,
+    "mb": 2.1,
+    "runs": 39
+   },
+   "gh": {
+    "ms": 49.63,
+    "low": 45.24,
+    "high": 60.54,
+    "cpu": 67.08,
+    "mb": 40.0,
+    "runs": 39
+   }
+  },
+  "list settings": {
+   "bh": {
+    "ms": 0.96,
+    "low": 0.8,
+    "high": 1.18,
+    "cpu": 0.83,
+    "mb": 2.1,
+    "runs": 40
+   },
+   "gh": {
+    "ms": 50.3,
+    "low": 44.4,
+    "high": 56.53,
+    "cpu": 71.89,
+    "mb": 39.9,
+    "runs": 40
+   }
+  }
+ }
+}
