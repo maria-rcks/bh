@@ -9,6 +9,7 @@ group() { while [ "$(jobs -rp | wc -l)" -ge $((lanes > 0 ? lanes : 1)) ]; do sle
 group "standalone execution" ./guard.sh $o "$W/bin/mark"
 group "issue list @me" python3 issue_me.py $o $g
 group "pr list filters" python3 pr_list.py $o $g
+group "pr checks results" python3 pr_checks.py $o $g
 for v in $VERSIONS; do MARK=$W/bin/mark-$v group "same output as gh $v" ./run.sh $o "$W/gh/$v/gh" $RANDOM ${N:-90}; done
 MARK=$m group "GraphQL" ./run.sh $o $g $RANDOM 60 graph
 group "GraphQL reader" ./doc.sh

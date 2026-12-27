@@ -33,6 +33,18 @@ Use `--draft` for drafts, `--draft=false` for non-drafts, or omit the flag for b
 
 The default limit is 30. An empty list prints `[]` with `--json` and `0` with `--jq length`. Unsupported options such as `--template` fail locally.
 
+## Reading check results
+
+`bh pr checks 7 --required` and `--required=true` show only required checks. Use `--required=false` to include optional checks. The last setting wins.
+
+In table output, a failure sets exit code 1. Pending checks set exit code 8 if none failed. A cancelled check displays as `fail` but does not change the exit code. For scripts, inspect the exported bucket. A successful JSON or jq export exits 0 even when a check failed.
+
+```sh
+bh pr checks 7 --json name,bucket --jq '.[] | [.name, .bucket] | @tsv'
+```
+
+Cancelled checks have the bucket `cancel`. If no checks match, the command reports the missing checks and exits 1.
+
 ## Listing your issues
 
 Use `@me` with `--assignee`, `--author` or `--mention`. A direct issue list looks up the signed-in login once and reuses it across filters and pages. With `--label` or `--search`, GitHub search resolves `@me`.

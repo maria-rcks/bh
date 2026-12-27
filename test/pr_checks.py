@@ -1,0 +1,73 @@
+"""Compare pr checks output and exit codes on synthetic workflow runs. Run with bh gh."""
+import json, re, socketserver, subprocess, sys, tempfile, threading
+from http.server import BaseHTTPRequestHandler
+from pathlib import Path
+
+
+def reply(query, states):
+    # gh discovers fields and fetches the pull request ID before querying its checks.
+    if "__type(" in query:
+        fields = {"WorkflowRun": ["event"], "PullRequest": ["isInMergeQueue", "isMergeQueueEnabled"],
+                  "StatusCheckRollupContextConnection": ["checkRunCount", "statusContextCount"]}
+        return {name: {"fields": [{"name": f} for f in fields[name]]}
+                for name in re.findall(r"(\w+)\s*:\s*__type\(", query)}
+    if "contexts(" not in query:
+        return {"repository": {"pullRequest": {"id": "PR_7", "number": 7, "headRefName": "topic"}}}
+
+    nodes = []
+    for i, state in enumerate(states):
+        pending = state == "IN_PROGRESS"
+        node = dict(__typename="CheckRun", name=f"job-{i}", status=state if pending else "COMPLETED",
+                    conclusion=None if pending else state, startedAt=f"2026-01-01T00:0{i}:00Z",
+                    completedAt=None if pending else f"2026-01-01T00:0{i}:10Z", detailsUrl="https://example.test/ci",
+                    checkSuite={"workflowRun": {"event": "push", "workflow": {"name": "ci"}}})
+        if "isRequired" in query:
+            node["isRequired"] = i == 0
+        nodes.append(node)
+    contexts = dict(nodes=nodes, pageInfo=dict(hasNextPage=False))
+    rollup = {"nodes": [{"commit": {"statusCheckRollup": {"contexts": contexts}}}]}
+    if "node(id:" in query:
+        return {"node": {"statusCheckRollup": rollup}}
+    return {"repository": {"pullRequest": {"headRefName": "topic", "statusCheckRollup": rollup}}}
+
+
+class Handler(BaseHTTPRequestHandler):
+    def log_message(self, *args):
+        pass
+
+    def do_POST(self):
+        request = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        body = json.dumps({"data": reply(request["query"], states)}).encode()
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+
+def call(binary, flags):
+    cmd = [binary, "pr", "checks", "7", "-R", "o/r", *flags.split()]
+    r = subprocess.run(cmd, env=env, capture_output=True, timeout=10)
+    return r.returncode, r.stdout, r.stderr
+
+
+with tempfile.TemporaryDirectory() as home:
+    Path(home, "config.yml").write_text(f"version: 1\nhttp_unix_socket: {home}/s\n")
+    marker = Path(home, "gh")
+    marker.write_text('#!/bin/sh\necho invoked >> "$HOME/handed"\nexit 77\n')
+    marker.chmod(0o700)
+    env = dict(HOME=home, GH_CONFIG_DIR=home, GH_TOKEN="gho_madeup", PATH=home,
+               BLOOD_GH_ORIGINAL=str(marker), DO_NOT_TRACK="true", GH_NO_UPDATE_NOTIFIER="1")
+    with socketserver.UnixStreamServer(home + "/s", Handler) as server:
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        for states in [["CANCELLED"], ["FAILURE"], ["IN_PROGRESS"], ["IN_PROGRESS", "FAILURE", "CANCELLED"],
+                       ["CANCELLED", "IN_PROGRESS"], ["SUCCESS", "FAILURE"]]:
+            for flags in ["", "--required", "--json name,state,bucket", "--required --json bucket --jq .[].bucket",
+                          "--required=false", "--required=true", "--required --required=false --json bucket --jq .[].bucket"]:
+                expected = call(sys.argv[2], flags)
+                got = call(sys.argv[1], flags)
+                assert expected[1] and not expected[2] and got == expected, (states, flags, expected, got)
+        code, out, err = call(sys.argv[1], "--required=maybe")
+        assert code == 1 and not out and b"unsupported" in err
+        assert not Path(home, "handed").exists()
+        server.shutdown()

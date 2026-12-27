@@ -9,7 +9,7 @@ const CHECK_FLAGS: [Flag; 4] = [
     Flag { name: "repo", short: 'R', kind: .Value },
     Flag { name: "json", kind: .Value },
     Flag { name: "jq", short: 'q', kind: .Value },
-    Flag { name: "required", kind: .Switch },
+    Flag { name: "required", kind: .Boolean },
 ]
 
 fn bucket_of(state: str) -> str {
@@ -39,7 +39,7 @@ fn run_checks(words: [str], s: Setup) -> Done needs { Wire, Exec } fails { Origi
     let fields: Vec<str> = if export { json_fields(a, CHECK_FIELDS)? } else { [] }
     check_filter(a, s)?
     let (repo, number) = read_target(a, s, false)?
-    let required = a.has("required")
+    let required = (a.last("required") ?? "false") == "true"
     // gh finds the pull request, detects features and then asks for its checks. One query does it.
     let line = open_line(s, API)?
     defer close_line(move line)
