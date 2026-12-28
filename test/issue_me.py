@@ -68,8 +68,12 @@ class Handler(BaseHTTPRequestHandler):
             # A final empty page caps the fixture even if the client follows a cycle.
             index = len(seen) - 1
             cursor, numbers = pages[index] if index < len(pages) else (None, [])
-            page = {"hasNextPage": index < len(pages), "endCursor": cursor}
-            connection = {"nodes": [{"number": n} for n in numbers], "pageInfo": page}
+            # A dict supplies the exact pagination metadata, including omitted fields.
+            if isinstance(cursor, dict):
+                metadata = cursor
+            else:
+                metadata = {"pageInfo": {"hasNextPage": index < len(pages), "endCursor": cursor}}
+            connection = {"nodes": [{"number": n} for n in numbers], **metadata}
             data = {"repository": {"hasIssuesEnabled": True}}
             if "search(" in query:
                 data["search"] = connection
@@ -205,7 +209,8 @@ with tempfile.TemporaryDirectory() as home:
         assert seen == ["viewer"], seen
         # Only bh receives malformed pages. A duplicate must fail even if it fills the limit.
         for flags in [[], ["--label", "bug"]]:
-            args = [sys.argv[1], "issue", "list", "-R", "o/r", "--json", "number", "-L", "2", *flags]
+            base = [sys.argv[1], "issue", "list", "-R", "o/r", "--json", "number", *flags]
+            args = [*base, "-L", "2"]
             for pages in [
                 [("a", [9]), ("a", [9])],
                 [("a", [9]), ("a", [])],
@@ -222,6 +227,25 @@ with tempfile.TemporaryDirectory() as home:
             result = subprocess.run(args, env=env, capture_output=True, timeout=5)
             assert (result.returncode, result.stdout, result.stderr) == (0, b'[{"number":9},{"number":7}]\n', b""), result
             assert seen == [None, "a", "b"], seen
+            # A full result needs no continuation, but a short one needs an explicit final page.
+            pages, seen = [("a", [9]), ({}, [7])], []
+            result = subprocess.run(args, env=env, capture_output=True, timeout=5)
+            assert result.returncode == 0 and json.loads(result.stdout) == [{"number": 9}, {"number": 7}], result
+            assert seen == [None, "a"], seen
+            args = [*base, "-L", "3"]
+            for prefix in [[], [("a", [9])]]:
+                expected = [None, "a"] if prefix else [None]
+                for metadata in [{}, {"pageInfo": None}, {"pageInfo": {}}, {"pageInfo": {"hasNextPage": None}},
+                                 {"pageInfo": {"hasNextPage": "false"}}, {"pageInfo": {"hasNextPage": 0}}]:
+                    pages, seen = prefix + [(metadata, [7])], []
+                    result = subprocess.run(args, env=env, capture_output=True, timeout=5)
+                    assert result.returncode == 1 and not result.stdout and result.stderr, (result, pages, seen)
+                    assert seen == expected, seen
+                pages, seen = prefix + [({"pageInfo": {"hasNextPage": False}}, [7])], []
+                result = subprocess.run(args, env=env, capture_output=True, timeout=5)
+                assert result.returncode == 0 and not result.stderr, result
+                assert [n["number"] for n in json.loads(result.stdout)] == ([9, 7] if prefix else [7]), result
+                assert seen == expected, seen
         for command, key in [("issue", "issue"), ("pr", "pullRequest")]:
             args = [sys.argv[1], command, "view", "7", "-R", "o/r"]
             pages = [("a", ["Zulu"]), ("b", []), ("c", ["Alpha"])]

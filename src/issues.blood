@@ -142,6 +142,9 @@ fn run_issue_list(words: [str], s: Setup) -> Done needs { Wire, Exec } fails { O
         let list = if by_search { at(data, "search") } else { at(at(data, "repository"), "issues") }
         let .Arr(ns) = at(list, "nodes") else { fail Original {} }
         for n in ns { if found.len().to_i64() < limit { found.push(n.clone()) } }
+        if found.len().to_i64() < limit && !(at(at(list, "pageInfo"), "hasNextPage") is .Bool(_)) {
+            fail Original { said: "bh: issue list expected a boolean pageInfo.hasNextPage\n" }
+        }
         let .Some(next) = page_after(list)? else { break }
         // A repeated page can fill the limit with duplicates. Validate before returning it.
         if next == "" || !cursors.insert(next.clone()) {
