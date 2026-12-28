@@ -375,16 +375,21 @@ fn load_pages(s: Setup, mut l: Line, mut it: J, fields: [str]) needs { Wire, Exe
         let body: str = if f == "comments" { COMMENT } else if f == "reviews" { REVIEW_MORE } else if f == "statusCheckRollup" { CONTEXTS } else if f == "closingIssuesReferences" || f == "closedByPullRequestsReferences" { LINKED } else { continue }
         if page_after(connection(it, f))? is .Some(c) { todo.push(More { field: f.clone(), ask: body, cursor: c.clone() }) }
     }
+    let cursors: Set<str> = Set.new()
     while todo.len() > 0 {
-        next_line(s, mut l)?
         let q = "query($$id:ID!){node(id:$$id){...on ${if kind == "Issue" { "Issue" } else { "PullRequest" }}{"
         for m in todo {
+            // Different fields may share a cursor. Field names cannot contain ':'.
+            if m.cursor == "" || !cursors.insert("${m.field}:${m.cursor}") {
+                fail Original { said: "bh: missing or repeated pagination cursor for ${m.field}\n" }
+            }
             let c = std.bytes.Bytes.new()
             write_text(m.cursor, .Plain, mut c)
             let after = c.to_str() ?? fail Original {}
             if m.field == "statusCheckRollup" { q.push("statusCheckRollup:commits(last:1){nodes{commit{statusCheckRollup{contexts(first:100,after:$after){${m.ask}}}}}}") } else { q.push(" ${m.field}(first:100,after:$after){${m.ask}}") }
         }
         q.push("}}}")
+        next_line(s, mut l)?
         // gh asks for more checks in the one way and for all else in the other.
         let own = [pair("id", .Str(id.clone()))]
         let data = if todo.all({ m => m.field == "statusCheckRollup" }) { graphql(s, mut l, q, own.to_vec(), "")? } else { graphql_plain(s, mut l, q, own.to_vec())? }

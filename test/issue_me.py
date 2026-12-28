@@ -1,4 +1,4 @@
-"""Check issue list filters and plain issue and PR project pagination over a Unix socket. Run with bh [gh]."""
+"""Check issue list filters and issue and PR view pagination over a Unix socket. Run with bh [gh]."""
 import json, re, socketserver, subprocess, sys, tempfile, threading
 from http.server import BaseHTTPRequestHandler
 from pathlib import Path
@@ -11,7 +11,31 @@ class Handler(BaseHTTPRequestHandler):
     def do_POST(self):
         request = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
         query = request["query"]
-        if "projectItems(" in query:
+        if field_pages is not None:
+            index = len(seen)
+            requested = {}
+            item = {"id": "item", "__typename": "Issue" if command == "issue" else "PullRequest"}
+            for field, cursors in field_pages.items():
+                name = "contexts" if field == "statusCheckRollup" else field
+                match = re.search(r"\b" + name + r'\(first:100(?:,after:"([^"]*)")?\)', query)
+                if not match:
+                    continue
+                requested[field] = match[1]
+                # The page after the scripted cursors is terminal, even for a broken client.
+                info = {"hasNextPage": index < len(cursors)}
+                if index < len(cursors) and cursors[index] != "missing":
+                    info["endCursor"] = cursors[index]
+                conn = {"nodes": [{"id": f"{field}-{index}"}], "pageInfo": info}
+                if field == "statusCheckRollup":
+                    conn = {"nodes": [{"commit": {"statusCheckRollup": {"contexts": conn}}}]}
+                item[field] = conn
+            seen.append(requested)
+            if index:
+                data = {"node": item}
+            else:
+                key = "issue" if command == "issue" else "pullRequest"
+                data = {"repository": {"hasIssuesEnabled": True, key: item}}
+        elif "projectItems(" in query:
             key = "pullRequest" if "pullRequest(" in query else "issue"
             seen.append((key, request["variables"].get("endCursor")))
             index = len(seen) - 1
@@ -87,7 +111,7 @@ class Handler(BaseHTTPRequestHandler):
         self.wfile.write(body)
 
 
-pages = None
+pages = field_pages = None
 with tempfile.TemporaryDirectory() as home:
     Path(home, "config.yml").write_text(f"version: 1\nhttp_unix_socket: {home}/s\n")
     env = dict(HOME=home, GH_CONFIG_DIR=home, GH_TOKEN="gho_madeup", PATH="/nonexistent",
@@ -216,4 +240,32 @@ with tempfile.TemporaryDirectory() as home:
                 result = subprocess.run(args, env=env, capture_output=True, timeout=5)
                 assert result.returncode == 1 and not result.stdout and b"cursor" in result.stderr, (result, pages, seen)
                 assert seen == [(key, None)] + [(key, c) for c, _ in pages[:-1]], (pages, seen)
+        for command, other in [("issue", "closedByPullRequestsReferences"), ("pr", "reviews")]:
+            args = [sys.argv[1], command, "view", "7", "-R", "o/r", "--json"]
+            # Both fields start at a, then advance independently and finish in different rounds.
+            field_pages = {"comments": ["a", "b"], other: ["a", "c", "b"]}
+            seen = []
+            result = subprocess.run([*args, ",".join(field_pages)], env=env, capture_output=True, timeout=5)
+            assert result.returncode == 0 and not result.stderr, result
+            assert seen == [{"comments": None, other: None}, {"comments": "a", other: "a"},
+                            {"comments": "b", other: "c"}, {other: "b"}], seen
+            for field, cursors in field_pages.items():
+                ids = [node["id"] for node in json.loads(result.stdout)[field]]
+                assert ids == [f"{field}-{i}" for i in range(len(cursors) + 1)], ids
+            # A stalled field must stop the batch even when comments keep advancing.
+            field_pages = {"comments": ["a", "b"], other: ["a", "a"]}
+            seen = []
+            result = subprocess.run([*args, ",".join(field_pages)], env=env, capture_output=True, timeout=5)
+            assert result.returncode == 1 and not result.stdout and other.encode() in result.stderr, result
+            assert seen == [{"comments": None, other: None}, {"comments": "a", other: "a"}], seen
+            fields = ["comments", other]
+            if command == "pr":
+                fields.extend(["closingIssuesReferences", "statusCheckRollup"])
+            for field in fields:
+                for cursors in [["missing"], [None], [""], ["a", ""], ["a", "a"], ["a", "b", "a"]]:
+                    seen = []
+                    field_pages = {field: cursors}
+                    result = subprocess.run([*args, field], env=env, capture_output=True, timeout=5)
+                    assert result.returncode == 1 and not result.stdout and b"cursor" in result.stderr, (result, seen)
+                    assert seen == [{field: c} for c in [None, *cursors[:-1]]], (field, cursors, seen)
         server.shutdown()
