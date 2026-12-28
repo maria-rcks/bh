@@ -19,11 +19,18 @@ class Handler(BaseHTTPRequestHandler):
             start = int(args.get("after") or args.get("endCursor") or 0)
             limit = args["limit"]
             seen.append((search, start, limit))
-            count = 0 if search and "author:app/empty " in search else 110
-            end = min(count, start + limit)
-            draft = bool(search and "draft:true " in search)
-            nodes = [dict(number=i, title=f"Fix {i}", isDraft=draft) for i in range(start + 1, end + 1)]
-            page = dict(pageInfo=dict(hasNextPage=end < count, endCursor=str(end)))
+            if pages is None:
+                count = 0 if search and "author:app/empty " in search else 110
+                end = min(count, start + limit)
+                draft = bool(search and "draft:true " in search)
+                nodes = [dict(number=i, title=f"Fix {i}", isDraft=draft) for i in range(start + 1, end + 1)]
+                page = dict(pageInfo=dict(hasNextPage=end < count, endCursor=str(end)))
+            else:
+                # End the fixture after the scripted pages, even if the client follows a cycle.
+                index = len(seen) - 1
+                cursor, numbers = pages[index] if index < len(pages) else (None, [])
+                nodes = [dict(title=f"Fix {n}") if fields == "title" else dict(number=n) for n in numbers]
+                page = dict(pageInfo=dict(hasNextPage=index < len(pages), endCursor=cursor))
             if "edges" in query:
                 page["edges"] = [dict(node=n) for n in nodes]
             else:
@@ -39,7 +46,7 @@ class Handler(BaseHTTPRequestHandler):
 
 def call(binary, flags, jq=""):
     seen.clear()
-    args = [binary, "pr", "list", "-R", "o/r", "--json", "number,title,isDraft", *flags.split()]
+    args = [binary, "pr", "list", "-R", "o/r", "--json", fields, *flags.split()]
     if jq:
         args.extend(["--jq", jq])
     result = subprocess.run(args, env=env, capture_output=True, timeout=10)
@@ -48,6 +55,7 @@ def call(binary, flags, jq=""):
 
 bh, gh = sys.argv[1:3]
 seen = []
+pages, fields = None, "number,title,isDraft"
 with tempfile.TemporaryDirectory() as home:
     Path(home, "config.yml").write_text(f"version: 1\nhttp_unix_socket: {home}/s\n")
     marker = Path(home, "gh")
@@ -73,5 +81,23 @@ with tempfile.TemporaryDirectory() as home:
         for flags in ["--draft=no", "--app bot --author ada", "--limit 0", "--template x"]:
             code, out, err, calls = call(bh, flags)
             assert code == 1 and not out and err and not calls, (flags, code, out, err, calls)
+        for flags in ["-L 2", "-L 2 -l bug"]:
+            for fields in ["title", "number"]:
+                for pages in [
+                    [("1", [9]), ("1", [9])],
+                    [("1", [9]), ("1", [])],
+                    [("1", [9]), ("2", []), ("1", [])],
+                    [(None, [9])],
+                    [("", [9])],
+                ]:
+                    code, out, err, calls = call(bh, flags)
+                    assert code == 1 and not out and b"cursor" in err, (flags, fields, pages, code, out, err, calls)
+                    assert [c[1] for c in calls] == [0] + [int(c) for c, _ in pages[:-1]], calls
+            # A new cursor may lead through a duplicate number and an empty page.
+            fields = "number"
+            pages = [("1", [9]), ("2", [9]), ("3", []), ("4", [7])]
+            expected = call(gh, flags, ".[].number")
+            got = call(bh, flags, ".[].number")
+            assert expected[:3] == (0, b"9\n7\n", b"") and got == expected, (flags, expected, got)
         assert not Path(home, "handed").exists()
         server.shutdown()

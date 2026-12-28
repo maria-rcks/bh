@@ -539,6 +539,7 @@ fn run_pr_list(words: [str], s: Setup) -> Done needs { Wire, Exec } fails { Orig
     defer close_line(move line)
     let out: Vec<J> = []
     let seen: Set<i64> = Set.new()
+    let cursors: Set<str> = Set.new()
     let cursor: Option<str> = .None
     let page: i64 = if limit < 100 { limit } else { 100 }
     loop {
@@ -557,9 +558,13 @@ fn run_pr_list(words: [str], s: Setup) -> Done needs { Wire, Exec } fails { Orig
             out.push(if export { export_item(n, fields, false)? } else { n.clone() })
             if out.len().to_i64() == limit { break }
         }
-        if out.len().to_i64() == limit { break }
         let .Some(next) = page_after(list)? else { break }
-        cursor = .Some(next.clone())
+        // A repeated page can fill the limit when the caller didn't request number.
+        if next == "" || !cursors.insert(next.clone()) {
+            fail Original { said: "bh: pr list received a missing or repeated pagination cursor\n" }
+        }
+        if out.len().to_i64() == limit { break }
+        cursor = .Some(next)
         let left = limit - out.len().to_i64()
         if left < page { page = left }
         next_line(s, mut line)?
