@@ -362,8 +362,12 @@ fn page_after(c: J) -> Option<str> fails { Original } {
     .Some(text_at(p, "endCursor")?)
 }
 
-fn connection(it: J, f: str) -> view J from { it } {
-    if f == "statusCheckRollup" { rollup(it) } else { at(it, f) }
+fn connection(it: J, f: str) -> view J from { it } fails { Original } {
+    let c = if f == "statusCheckRollup" { rollup(it) } else { at(it, f) }
+    if !(c is .Null) && !(at(at(c, "pageInfo"), "hasNextPage") is .Bool(_)) {
+        fail Original { said: "bh: expected a boolean pageInfo.hasNextPage for $f\n" }
+    }
+    c
 }
 
 /// Fetches what is left of every long list, all of them in one request per round.
@@ -373,7 +377,7 @@ fn load_pages(s: Setup, mut l: Line, mut it: J, fields: [str]) needs { Wire, Exe
     let todo: Vec<More> = []
     for f in fields {
         let body: str = if f == "comments" { COMMENT } else if f == "reviews" { REVIEW_MORE } else if f == "statusCheckRollup" { CONTEXTS } else if f == "closingIssuesReferences" || f == "closedByPullRequestsReferences" { LINKED } else { continue }
-        if page_after(connection(it, f))? is .Some(c) { todo.push(More { field: f.clone(), ask: body, cursor: c.clone() }) }
+        if page_after(connection(it, f)?)? is .Some(c) { todo.push(More { field: f.clone(), ask: body, cursor: c.clone() }) }
     }
     let cursors: Set<str> = Set.new()
     while todo.len() > 0 {
@@ -396,7 +400,7 @@ fn load_pages(s: Setup, mut l: Line, mut it: J, fields: [str]) needs { Wire, Exe
         let node = at(data, "node")
         let left: Vec<More> = []
         for m in todo {
-            let c = connection(node, m.field)
+            let c = connection(node, m.field)?
             let .Arr(more) = at(c, "nodes") else { fail Original {} }
             append_nodes(mut it, m.field, more)?
             if page_after(c)? is .Some(next) { left.push(More { field: m.field.clone(), ask: m.ask.clone(), cursor: next.clone() }) }

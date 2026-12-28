@@ -23,11 +23,18 @@ class Handler(BaseHTTPRequestHandler):
                 requested[field] = match[1]
                 # The page after the scripted cursors is terminal, even for a broken client.
                 info = {"hasNextPage": index < len(cursors)}
-                if index < len(cursors) and cursors[index] != "missing":
-                    info["endCursor"] = cursors[index]
-                conn = {"nodes": [{"id": f"{field}-{index}"}], "pageInfo": info}
+                cursor = cursors[index] if index < len(cursors) else "missing"
+                if cursor != "missing":
+                    info["endCursor"] = cursor
+                metadata = cursor if isinstance(cursor, dict) else {"pageInfo": info}
+                conn = {"nodes": [{"id": f"{field}-{index}"}], **metadata}
                 if field == "statusCheckRollup":
-                    conn = {"nodes": [{"commit": {"statusCheckRollup": {"contexts": conn}}}]}
+                    commit = {"statusCheckRollup": {"contexts": conn}}
+                    if cursor == "null-rollup":
+                        commit["statusCheckRollup"] = None
+                    elif cursor == "absent-rollup":
+                        del commit["statusCheckRollup"]
+                    conn = {"nodes": [{"commit": commit}]}
                 item[field] = conn
             seen.append(requested)
             if index:
@@ -52,7 +59,7 @@ class Handler(BaseHTTPRequestHandler):
             item = dict(__typename="PullRequest" if pull else "Issue", id="item", number=7, title="Example",
                         state="OPEN", body="Body", author={"login": "ada"}, labels=empty, assignees=empty)
             if pull:
-                item.update(reviews=empty, reviewRequests=empty, additions=1, deletions=0)
+                item.update(reviews=dict(empty, pageInfo={"hasNextPage": False}), reviewRequests=empty, additions=1, deletions=0)
             else:
                 item.update(comments=empty, subIssues=empty, blockedBy=empty, blocking=empty)
             data = {"repository": {"hasIssuesEnabled": True, "pullRequest" if pull else "issue": item}}
@@ -268,4 +275,18 @@ with tempfile.TemporaryDirectory() as home:
                     result = subprocess.run([*args, field], env=env, capture_output=True, timeout=5)
                     assert result.returncode == 1 and not result.stdout and b"cursor" in result.stderr, (result, seen)
                     assert seen == [{field: c} for c in [None, *cursors[:-1]]], (field, cursors, seen)
+                for prefix in [[], ["a"]]:
+                    for info in [{}, {"pageInfo": None}, {"pageInfo": {}}, {"pageInfo": {"hasNextPage": None}}]:
+                        seen = []
+                        field_pages = {field: [*prefix, info]}
+                        result = subprocess.run([*args, field], env=env, capture_output=True, timeout=5)
+                        assert result.returncode == 1 and not result.stdout and b"hasNextPage" in result.stderr, (result, field_pages)
+                        assert seen == [{field: c} for c in [None, *prefix]], seen
+            if command == "pr":
+                for missing in ["null-rollup", "absent-rollup"]:
+                    seen = []
+                    field_pages = {"statusCheckRollup": [missing]}
+                    result = subprocess.run([*args, "statusCheckRollup"], env=env, capture_output=True, timeout=5)
+                    assert result.returncode == 0 and json.loads(result.stdout) == {"statusCheckRollup": []}, result
+                    assert seen == [{"statusCheckRollup": None}], seen
         server.shutdown()
