@@ -206,6 +206,19 @@ with tempfile.TemporaryDirectory() as home:
                     assert code == 0 and not err and calls == expected + ([("b", 2)] if suffix else []), calls
                     tags = [r["tagName"] for r in json.loads(out)] if output else [line.split()[0] for line in out.decode().splitlines()]
                     assert tags == (["v3"] if prefix else []) + (["v2"] if suffix else []), tags
+        for tag in [{}, {"tagName": None}, {"tagName": ""}, {"tagName": 0}, {"tagName": False}]:
+            pages = [("a", ["v3"]), (final, [dict(name="Title", **tag)])]
+            for output in ["", " --json tagName"]:
+                code, out, err, calls = call(bh, "-L 2" + output, command="release")
+                assert code == 1 and not out and err, (output, tag, code, out, err)
+                assert calls == [(None, 2), ("a", 2)], calls
+            if tag.get("tagName") in (None, ""):
+                code, out, err, calls = call(bh, "-L 2 --json name", command="release")
+                assert code == 0 and not err and json.loads(out) == [{"name": "v3"}, {"name": "Title"}], (tag, out, err)
+        # Neither excluded nor over-limit releases need a tag.
+        pages = [("a", [{"isDraft": True}, "v3"]), (final, ["v2", {"isDraft": False}])]
+        code, out, err, calls = call(bh, "-L 2 --exclude-drafts --json tagName", command="release")
+        assert code == 0 and not err and json.loads(out) == [{"tagName": "v3"}, {"tagName": "v2"}], (out, err)
         both = "--exclude-drafts --exclude-pre-releases"
         for output in ["", " --json tagName,name,publishedAt"]:
             for exclusion in ["", both]:

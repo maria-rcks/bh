@@ -35,6 +35,7 @@ fn run_release_list(words: [str], s: Setup) -> Done needs { Wire, Exec } fails {
     let query = "query RepositoryReleaseList($$direction:OrderDirection!$$endCursor:String$$name:String!$$owner:String!$$perPage:Int!){repository(owner:$$owner,name:$$name){releases(first:$$perPage,orderBy:{field:CREATED_AT,direction:$$direction},after:$$endCursor){nodes{name tagName isDraft immutable isLatest isPrerelease createdAt publishedAt}pageInfo{hasNextPage endCursor}}}}"
     let line = open_line(s, API)?
     defer close_line(move line)
+    let need_tag = !export || fields.contains("tagName")
     let exclude_drafts = a.has("exclude-drafts")
     let exclude_prereleases = a.has("exclude-pre-releases")
     let found: Vec<J> = []
@@ -55,6 +56,9 @@ fn run_release_list(words: [str], s: Setup) -> Done needs { Wire, Exec } fails {
             }
             if exclude_prereleases && !(at(r, "isPrerelease") is .Bool(false)) {
                 fail Original { said: "bh: release list expected a boolean isPrerelease\n" }
+            }
+            if need_tag && text_at(r, "tagName")? == "" {
+                fail Original { said: "bh: release list expected a nonempty tagName\n" }
             }
             found.push(r.clone())
         }
