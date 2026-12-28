@@ -585,9 +585,17 @@ fn run_pr_list(words: [str], s: Setup) -> Done needs { Wire, Exec } fails { Orig
     let d = Done { out: std.bytes.Bytes.new(), deaf: true }
     for n in out {
         let branch = text_at(n, "headRefName")?
-        if flag_at(n, "isCrossRepository") { branch = "${text_at(at(n, "headRepositoryOwner"), "login")?}:$branch" }
+        let .Bool(cross) = at(n, "isCrossRepository") else {
+            fail Original { said: "bh: pr list expected a boolean isCrossRepository\n" }
+        }
+        if cross { branch = "${text_at(at(n, "headRepositoryOwner"), "login")?}:$branch" }
         let now = text_at(n, "state")?
-        if now == "OPEN" && flag_at(n, "isDraft") { now = "DRAFT" }
+        if now == "OPEN" {
+            let .Bool(draft) = at(n, "isDraft") else {
+                fail Original { said: "bh: pr list expected a boolean isDraft\n" }
+            }
+            if draft { now = "DRAFT" }
+        }
         d.out.push_str("${whole_at(n, "number")?}\t${one_space(text_at(n, "title")?)}\t$branch\t$now\t${time_text(n, "createdAt")?}\n")
     }
     d

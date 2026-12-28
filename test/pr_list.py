@@ -77,7 +77,8 @@ class Handler(BaseHTTPRequestHandler):
                 # End the fixture after the scripted pages, even if the client follows a cycle.
                 index = len(seen) - 1
                 cursor, numbers = pages[index] if index < len(pages) else (None, [])
-                nodes = [dict(title=f"Fix {n}") if fields == "title" else dict(number=n) for n in numbers]
+                nodes = [n if isinstance(n, dict) else dict(title=f"Fix {n}") if fields == "title" else dict(number=n)
+                         for n in numbers]
                 # A dict supplies the exact pagination metadata, including omitted fields.
                 if isinstance(cursor, dict):
                     page = cursor.copy()
@@ -102,7 +103,7 @@ def call(binary, flags, jq="", command="pr"):
     if command != "repo":
         args.extend(["-R", "o/r"])
     args.extend(flags.split())
-    if command == "pr":
+    if command == "pr" and fields:
         args.extend(["--json", fields])
     if jq:
         args.extend(["--jq", jq])
@@ -174,6 +175,37 @@ with tempfile.TemporaryDirectory() as home:
             code, out, err, calls = call(bh, flags, ".[].number")
             assert (code, out, err) == (0, b"9\n7\n", b"") and len(calls) == 2, (flags, code, out, err, calls)
         final = {"pageInfo": {"hasNextPage": False}}
+        fields = None
+        local = dict(number=1, title="Local", headRefName="topic", state="OPEN", isDraft=False,
+                     isCrossRepository=False, createdAt="2026-01-01T00:00:00Z")
+        fork = dict(local, number=2, title="Fork", headRepositoryOwner={"login": "ada"},
+                    isCrossRepository=True, isDraft=True)
+        for flags in ["-L 2", "-L 2 -l bug"]:
+            for key in ["isCrossRepository", "isDraft"]:
+                for value in ["missing", None, "false", 0]:
+                    node = fork.copy()
+                    if value == "missing":
+                        del node[key]
+                    else:
+                        node[key] = value
+                    for pages in [[(final, [local, node])], [("1", [local]), (final, [node])]]:
+                        code, out, err, calls = call(bh, flags)
+                        assert code == 1 and not out and err and len(calls) == len(pages), (flags, pages, code, out, err)
+                        if value in ["missing", None]:
+                            assert key.encode() in err, err
+            for state in ["OPEN", "CLOSED", "MERGED"]:
+                node = dict(fork, state=state)
+                if state != "OPEN":
+                    del node["isDraft"]
+                pages = [("1", [local]), (final, [node])]
+                code, out, err, calls = call(bh, flags + " -s all")
+                assert code == 0 and not err and len(calls) == 2, (flags, state, code, err, calls)
+                rows = [line.split(b"\t")[2:4] for line in out.splitlines()]
+                assert rows == [[b"topic", b"OPEN"], [b"ada:topic", b"DRAFT" if state == "OPEN" else state.encode()]], rows
+        fields = "number"
+        pages = [(final, [1, 2])]
+        code, out, err, _ = call(bh, "-L 2")
+        assert code == 0 and not err and json.loads(out) == [{"number": 1}, {"number": 2}], (out, err)
         for output in ["", " --json tagName"]:
             flags = "-L 2 --exclude-drafts --exclude-pre-releases" + output
             pages = [("a", ["v3"]), ("b", []), ("c", ["draft", "rc"]), ("d", ["v2", "v1"])]
