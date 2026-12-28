@@ -53,14 +53,17 @@ fn run_checks(words: [str], s: Setup) -> Done needs { Wire, Exec } fails { Origi
     let cursor: Option<str> = .None
     loop {
         let now = ps.clone()
-        if cursor is .Some(c) { now.push(pair("after", .Str(c))) }
+        if cursor is .Some(c) { now.push(pair("after", .Str(c.clone()))) }
         let data = graphql(s, mut line, query, now, "")?
         let it = at(at(data, "repository"), "pullRequest")
         if !(it is .Obj(_)) { fail Original {} }
         branch = text_at(it, "headRefName")?
         if !has_head(it)? { fail Original {} }
         let c = rollup(it)
-        if c is .Null { break }
+        if c is .Null {
+            if cursor is .None { break }
+            fail Original { said: "bh: pr checks received a missing status rollup during pagination\n" }
+        }
         let .Arr(ns) = at(c, "nodes") else { fail Original {} }
         for n in ns { all.push(read_check(n)?) }
         let .Some(next) = page_after(c)? else { break }

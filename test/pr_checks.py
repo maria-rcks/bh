@@ -32,10 +32,11 @@ def reply(request, states):
         seen.append(variables.get("after", variables.get("endCursor")))
         # A final empty page bounds the fixture if the client follows a cycle.
         cursor, jobs = pages[index] if index < len(pages) else (None, [])
-        nodes = [nodes[i] for i in jobs]
+        nodes = [nodes[i] for i in jobs] if jobs is not None else None
         info = {"hasNextPage": index < len(pages) - 1, "endCursor": cursor}
     contexts = dict(nodes=nodes, pageInfo=info)
-    rollup = {"nodes": [{"commit": {"statusCheckRollup": {"contexts": contexts}}}]}
+    status = {"contexts": contexts} if nodes is not None else None
+    rollup = {"nodes": [{"commit": {"statusCheckRollup": status}}]}
     if "node(id:" in query:
         return {"node": {"statusCheckRollup": rollup}}
     return {"repository": {"pullRequest": {"headRefName": "topic", "statusCheckRollup": rollup}}}
@@ -104,5 +105,17 @@ with tempfile.TemporaryDirectory() as home:
                 code, out, err = call(sys.argv[1], flags)
                 assert code == 1 and not out and b"cursor" in err, (flags, pages, code, out, err, seen)
                 assert seen == [None] + [cursor for cursor, _ in bad_pages[:-1]], (pages, seen)
+        for flags in ["", "--required", "--json name,state", "--required --json bucket --jq .[].bucket"]:
+            # A null rollup is normal only before the server promises another page.
+            pages = [(None, None)]
+            seen = []
+            got = call(sys.argv[1], flags)
+            assert got == (1, b"", b"no checks reported on the 'topic' branch\n"), (flags, got)
+            assert seen == [None], seen
+            pages = [("a", [0]), (None, None)]
+            seen = []
+            code, out, err = call(sys.argv[1], flags)
+            assert code == 1 and not out and b"missing" in err, (flags, code, out, err)
+            assert seen == [None, "a"], seen
         assert not Path(home, "handed").exists()
         server.shutdown()
