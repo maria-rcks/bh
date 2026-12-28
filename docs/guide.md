@@ -47,7 +47,9 @@ Cancelled checks have the bucket `cancel`. If no checks match, the command repor
 
 ## Listing your issues
 
-Use `@me` with `--assignee`, `--author` or `--mention`. A direct issue list looks up the signed-in login once and reuses it across filters and pages. With `--type`, `--label` or `--search`, GitHub search resolves `@me`.
+Use `@me` with `--assignee`, `--author` or `--mention`. A direct issue list looks up the signed-in login once and reuses it across filters and pages. With `--milestone`, `--type`, `--label` or `--search`, GitHub search resolves `@me`.
+
+Use `--milestone "Sprint 1"` to search by title or `-m 4` to look up milestone number 4 and search by its title. A missing number stops the search with an error. A title with no matches returns an empty list.
 
 Filter by issue type with `--type Bug` or quote a name with spaces, such as `--type "Feature request"`. This uses advanced issue search, which returns at most 1,000 matches per query.
 

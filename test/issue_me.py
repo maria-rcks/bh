@@ -11,7 +11,13 @@ class Handler(BaseHTTPRequestHandler):
     def do_POST(self):
         request = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
         query = request["query"]
-        if "__type(" in query:
+        if "milestone(" in query:
+            variables = request["variables"]
+            number = variables["number"]
+            seen.append((variables.get("owner") or variables.get("o"), variables.get("name") or variables.get("r"), number))
+            milestone = {"title": "Sprint 1"} if number == 4 else None
+            data = {"repository": {"milestone": milestone}}
+        elif "__type(" in query:
             data = {"SearchType": {"enumValues": [{"name": "ISSUE_ADVANCED"}]}}
         elif "search(" in query:
             variables = request["variables"]
@@ -34,7 +40,10 @@ class Handler(BaseHTTPRequestHandler):
             page = {"hasNextPage": not cursor, "endCursor": "next"}
             issues = {"nodes": [{"number": 7 if cursor else 9}], "pageInfo": page}
             data = {"repository": {"hasIssuesEnabled": True, "issues": issues}}
-        body = json.dumps({"data": data}).encode()
+        response = {"data": data}
+        if seen == [("o", "r", 3)]:
+            response["errors"] = [{"type": "NOT_FOUND", "message": "missing milestone", "path": ["repository", "milestone"]}]
+        body = json.dumps(response).encode()
         self.send_response(200)
         self.send_header("Content-Type", "application/json")
         self.send_header("Content-Length", str(len(body)))
@@ -64,7 +73,20 @@ with tempfile.TemporaryDirectory() as home:
                 assert seen == expected + [(None, filters), ("next", filters)], (flags, seen)
             bug = "repo:o/r state:open type:Bug type:issue"
             feature = '( fix ) author:alice label:bug mentions:ada repo:o/r state:open type:"Feature request" type:issue'
+            sprint = 'milestone:"Sprint 1" repo:o/r state:open type:issue'
+            combined = '( fix ) assignee:@me label:bug mentions:ada milestone:"Sprint 1" repo:o/r state:open type:Bug type:issue'
             for flags, count, enabled, calls, expected in [
+                (["-m", "4", "-L", "101"], 105, True,
+                 [("o", "r", 4), (sprint, 0, 100), (sprint, 100, 100)], (0, b"101\n", b"")),
+                (["--milestone", "Sprint 1", "--mention", "ada", "-a", "@me", "-l", "bug", "--type", "Bug", "-S", "fix"],
+                 2, True, [(combined, 0, 30)], (0, b"2\n", b"")),
+                (["--milestone=+04"], 0, True, [("o", "r", 4), (sprint, 0, 30)], (0, b"0\n", b"")),
+                (["-m", "2147483648"], 0, True, [("milestone:2147483648 repo:o/r state:open type:issue", 0, 30)], (0, b"0\n", b"")),
+                (["-m", "-1"], 0, True, [("o", "r", -1)], (1, b"", b"no milestone found with number '-1'\n")),
+                (["-m", "3"], 0, True, [("o", "r", 3)], (1, b"", b"GraphQL: missing milestone (repository.milestone)\n")),
+                (["-m", 'QA "test"'], 1, True,
+                 [(r'milestone:"QA \"test\"" repo:o/r state:open type:issue', 0, 30)], (0, b"1\n", b"")),
+                (["-m", "404"], 0, True, [("o", "r", 404)], (1, b"", b"no milestone found with number '404'\n")),
                 (["--type", "Bug", "-L", "101"], 105, True, [(bug, 0, 100), (bug, 100, 100)], (0, b"101\n", b"")),
                 (["--type", "Feature request", "-l", "bug", "--mention", "ada", "-A", "alice", "-S", "fix"],
                  2, True, [(feature, 0, 30)], (0, b"2\n", b"")),
