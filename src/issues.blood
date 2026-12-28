@@ -1,13 +1,14 @@
 /// `gh issue list`, and the comments of `gh issue view --comments`.
 namespace bh
 
-const ISSUE_LIST_FLAGS: [Flag; 12] = [
+const ISSUE_LIST_FLAGS: [Flag; 13] = [
     Flag { name: "repo", short: 'R', kind: .Value },
     Flag { name: "json", kind: .Value },
     Flag { name: "jq", short: 'q', kind: .Value },
     Flag { name: "limit", short: 'L', kind: .Value },
     Flag { name: "state", short: 's', kind: .Value },
     Flag { name: "label", short: 'l', kind: .Value },
+    Flag { name: "app", kind: .Value },
     Flag { name: "author", short: 'A', kind: .Value },
     Flag { name: "assignee", short: 'a', kind: .Value },
     Flag { name: "mention", kind: .Value },
@@ -35,6 +36,11 @@ fn milestone_number(value: str) -> Option<i64> {
 fn run_issue_list(words: [str], s: Setup) -> Done needs { Wire, Exec } fails { Original, Broken } {
     let a = read_args(words, ISSUE_LIST_FLAGS)?
     if a.rest.len() != 0 { fail Original {} }
+    let author = a.last("author") ?? ""
+    if a.last("app") is .Some(app) {
+        if a.has("author") { fail Original { said: "specify only `--author` or `--app`\n" } }
+        author = "app/$app"
+    }
     let known: Vec<str> = [f.clone() for f in SHARED_FIELDS]
     for f in ISSUE_FIELDS { known.push(f.clone()) }
     let export = a.has("json")
@@ -48,7 +54,7 @@ fn run_issue_list(words: [str], s: Setup) -> Done needs { Wire, Exec } fails { O
     if !listed(["open", "closed", "all"], state) { fail Original {} }
     let search = a.last("search") ?? ""
     let labels = plain_labels(a)?
-    let people: Vec<(str, str, str)> = [("assignee", "assignee", a.last("assignee") ?? ""), ("author", "createdBy", a.last("author") ?? ""), ("mention", "mentioned", a.last("mention") ?? "")]
+    let people: Vec<(str, str, str)> = [("assignee", "assignee", a.last("assignee") ?? ""), ("author", "createdBy", author), ("mention", "mentioned", a.last("mention") ?? "")]
     let wanted = selection(fields, false)
     let vars: Vec<Pair> = [pair("o", .Str(repo.owner.clone())), pair("r", .Str(repo.name.clone()))]
     let query: str = ""

@@ -64,6 +64,10 @@ with tempfile.TemporaryDirectory() as home:
                 ("--mention @me", {"mentioned": "octo"}),
                 ("-a @me -A ada --mention @me", {"assignee": "octo", "createdBy": "ada", "mentioned": "octo"}),
                 ("-a ada", {"assignee": "ada"}),
+                ("--app dependabot", {"createdBy": "app/dependabot"}),
+                ("--app=bot -a @me", {"assignee": "octo", "createdBy": "app/bot"}),
+                ("--app=", {"createdBy": "app/"}),
+                ("--app foo --app bar", {"createdBy": "app/bar"}),
             ]:
                 seen, login = [], "octo"
                 args = [binary, "issue", "list", "-R", "o/r", "--json", "number", "--jq", ".[].number", *flags.split()]
@@ -71,11 +75,22 @@ with tempfile.TemporaryDirectory() as home:
                 assert (result.returncode, result.stdout, result.stderr) == (0, b"9\n7\n", b""), result
                 expected = ["viewer"] if "@me" in flags else []
                 assert seen == expected + [(None, filters), ("next", filters)], (flags, seen)
+            for flags in [["--app", "bot", "-A", "ada"], ["--author", "@me", "--app="], ["--app", "bot", "--author="]]:
+                seen = []
+                args = [binary, "issue", "list", "-R", "o/r", "--json", "number", *flags]
+                result = subprocess.run(args, env=env, capture_output=True, timeout=10)
+                assert result.returncode == 1 and not result.stdout and not seen, (result, seen)
+                assert result.stderr.splitlines()[0] == b"specify only `--author` or `--app`", result
+            app = "author:app/bot label:bug repo:o/r state:open type:issue"
             bug = "repo:o/r state:open type:Bug type:issue"
             feature = '( fix ) author:alice label:bug mentions:ada repo:o/r state:open type:"Feature request" type:issue'
             sprint = 'milestone:"Sprint 1" repo:o/r state:open type:issue'
             combined = '( fix ) assignee:@me label:bug mentions:ada milestone:"Sprint 1" repo:o/r state:open type:Bug type:issue'
             for flags, count, enabled, calls, expected in [
+                (["--app", "bot", "-l", "bug", "-L", "101"], 105, True,
+                 [(app, 0, 100), (app, 100, 100)], (0, b"101\n", b"")),
+                (["--app", "bot", "-S", "fix", "-l", "bug", "-a", "@me"], 0, True,
+                 [("( fix ) assignee:@me " + app, 0, 30)], (0, b"0\n", b"")),
                 (["-m", "4", "-L", "101"], 105, True,
                  [("o", "r", 4), (sprint, 0, 100), (sprint, 100, 100)], (0, b"101\n", b"")),
                 (["--milestone", "Sprint 1", "--mention", "ada", "-a", "@me", "-l", "bug", "--type", "Bug", "-S", "fix"],
