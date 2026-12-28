@@ -1,4 +1,4 @@
-"""Compare bh and gh pr and release lists on a private Unix socket, including the actual search filters."""
+"""Compare bh and gh pr, release and repository lists on a private Unix socket, including the actual search filters."""
 import json, socketserver, subprocess, sys, tempfile, threading
 from http.server import BaseHTTPRequestHandler
 from pathlib import Path
@@ -13,6 +13,35 @@ class Handler(BaseHTTPRequestHandler):
         query = request["query"]
         if 'name: "Release"' in query:
             data = {"Release": {"fields": [{"name": "immutable"}]}}
+        elif "repositories(" in query or "RepositoryListSearch" in query:
+            args = request["variables"]
+            index = len(seen)
+            seen.append((args.get("endCursor"), args["perPage"]))
+            cursor, names = pages[index] if index < len(pages) else (None, [])
+            nodes = []
+            for name in names:
+                language = "Rust" if name == "rust" else "Go"
+                # gh uses search for language filtering. bh filters repository pages locally.
+                if "language:Go" in args.get("query", "") and language != "Go":
+                    continue
+                node = dict(nameWithOwner="o/" + name)
+                if "primaryLanguage" in query:
+                    node["primaryLanguage"] = {"name": language}
+                if "description" in query:
+                    node.update(description="project", visibility="PUBLIC", isFork=False, isArchived=False,
+                                pushedAt="2026-01-02T00:00:00Z")
+                nodes.append(node)
+            info = dict(hasNextPage=index < len(pages), endCursor=cursor)
+            if cursor == "missing":
+                del info["endCursor"]
+            conn = dict(nodes=nodes, pageInfo=info)
+            if "RepositoryListSearch" in query:
+                data = {"search": conn}
+            else:
+                root = "repositoryOwner" if "repositoryOwner" in query else "viewer"
+                data = {root: {"repositories": conn}}
+                if "login" in query:
+                    data[root]["login"] = "o"
         elif "releases(" in query:
             args = request["variables"]
             index = len(seen)
@@ -59,7 +88,10 @@ class Handler(BaseHTTPRequestHandler):
 
 def call(binary, flags, jq="", command="pr"):
     seen.clear()
-    args = [binary, command, "list", "-R", "o/r", *flags.split()]
+    args = [binary, command, "list"]
+    if command != "repo":
+        args.extend(["-R", "o/r"])
+    args.extend(flags.split())
     if command == "pr":
         args.extend(["--json", fields])
     if jq:
@@ -131,6 +163,28 @@ with tempfile.TemporaryDirectory() as home:
                 [("", ["v3"])],
             ]:
                 code, out, err, calls = call(bh, flags, command="release")
+                assert code == 1 and not out and b"cursor" in err, (flags, pages, code, out, err, calls)
+                assert [c[0] for c in calls] == [None] + [cursor for cursor, _ in pages[:-1]], (pages, calls)
+        for flags in ["-L 2 --json nameWithOwner", "o -L 2", "o --language Go -L 2", "o --language Go -L 2 --json nameWithOwner"]:
+            filtered = "--language" in flags
+            pages = [("a", ["first"]), ("b", []), ("c", ["rust"]), ("d", ["second", "extra"])]
+            expected = call(gh, flags, command="repo")
+            got = call(bh, flags, command="repo")
+            assert got[:3] == expected[:3] and got[0] == 0 and not got[2], (flags, expected, got)
+            second = b"o/second" if filtered else b"o/rust"
+            assert b"o/first" in got[1] and second in got[1] and b"o/extra" not in got[1], got
+            calls = [(None, 100), ("a", 100), ("b", 100), ("c", 100)] if filtered else [(None, 2), ("a", 1), ("b", 1)]
+            assert got[3] == calls, got
+            for pages in [
+                [("a", ["first"]), ("a", ["first"])],
+                [("a", ["first"]), ("a", [])],
+                [("a", ["rust"]), ("a", ["rust"])],
+                [("a", ["first"]), ("b", []), ("a", ["rust"])],
+                [("missing", ["first"])],
+                [(None, ["first"])],
+                [("", ["first"])],
+            ]:
+                code, out, err, calls = call(bh, flags, command="repo")
                 assert code == 1 and not out and b"cursor" in err, (flags, pages, code, out, err, calls)
                 assert [c[0] for c in calls] == [None] + [cursor for cursor, _ in pages[:-1]], (pages, calls)
         assert not Path(home, "handed").exists()

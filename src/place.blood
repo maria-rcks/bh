@@ -215,6 +215,7 @@ fn run_repo_list(words: [str], s: Setup) -> Done needs { Wire, Exec } fails { Or
     let client_filter = lang != "" || topics.len() > 0 || vis == "internal" || vis == "private"
     let page: i64 = if client_filter || limit > 100 { 100 } else { limit }
     let found: Vec<J> = []
+    let cursors: Set<str> = Set.new()
     let cursor: Option<str> = .None
     loop {
         let vars: Vec<Pair> = [pair("perPage", .Int(page))]
@@ -236,9 +237,13 @@ fn run_repo_list(words: [str], s: Setup) -> Done needs { Wire, Exec } fails { Or
             if topics.len() > 0 && !has_all_topics(n, topics)? { continue }
             if found.len().to_i64() < limit { found.push(n.clone()) }
         }
-        if found.len().to_i64() >= limit { break }
         let .Some(next) = page_after(conn)? else { break }
-        cursor = .Some(next.clone())
+        // Filtered pages must advance too, and a duplicate page can fill the limit.
+        if next == "" || !cursors.insert(next.clone()) {
+            fail Original { said: "bh: repo list received a missing or repeated pagination cursor\n" }
+        }
+        if found.len().to_i64() >= limit { break }
+        cursor = .Some(next)
         if !client_filter {
             let left = limit - found.len().to_i64()
             if left < page { page = left }
