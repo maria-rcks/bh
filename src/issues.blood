@@ -1,7 +1,7 @@
 /// `gh issue list`, and the comments of `gh issue view --comments`.
 namespace bh
 
-const ISSUE_LIST_FLAGS: [Flag; 10] = [
+const ISSUE_LIST_FLAGS: [Flag; 11] = [
     Flag { name: "repo", short: 'R', kind: .Value },
     Flag { name: "json", kind: .Value },
     Flag { name: "jq", short: 'q', kind: .Value },
@@ -12,6 +12,7 @@ const ISSUE_LIST_FLAGS: [Flag; 10] = [
     Flag { name: "assignee", short: 'a', kind: .Value },
     Flag { name: "mention", kind: .Value },
     Flag { name: "search", short: 'S', kind: .Value },
+    Flag { name: "type", kind: .Value },
 ]
 
 fn run_issue_list(words: [str], s: Setup) -> Done needs { Wire, Exec } fails { Original, Broken } {
@@ -34,7 +35,8 @@ fn run_issue_list(words: [str], s: Setup) -> Done needs { Wire, Exec } fails { O
     let wanted = selection(fields, false)
     let vars: Vec<Pair> = [pair("o", .Str(repo.owner.clone())), pair("r", .Str(repo.name.clone()))]
     let query: str = ""
-    let by_search = search != "" || labels.len() > 0
+    let issue_type = a.last("type") ?? ""
+    let by_search = search != "" || labels.len() > 0 || issue_type != ""
     if by_search {
         // gh refuses to look for pull requests here.
         let low = std.text.ascii_lower_str(search.clone())
@@ -47,7 +49,10 @@ fn run_issue_list(words: [str], s: Setup) -> Done needs { Wire, Exec } fails { O
         qualifier(mut q, "mentions", people[2].2)?
         q.push(" repo:${repo.owner}/${repo.name}")
         if st == "open" || st == "closed" { q.push(" state:$st") }
-        q.push(" type:issue")
+        // gh sorts the rendered qualifiers, including quotes around multi-word types.
+        let kind: str = ""
+        qualifier(mut kind, "type", issue_type)?
+        q.push(if kind < " type:issue" { "${kind} type:issue" } else { " type:issue$kind" })
         vars.push(pair("q", .Str(if search == "" { q[1..q.len()].clone() } else { "( $search )$q" })))
         // `last` is what gh says.
         query = "query($$o:String!,$$r:String!,$$q:String!,$$limit:Int!,$$after:String){repository(owner:$$o,name:$$r){hasIssuesEnabled}search(type:ISSUE_ADVANCED,last:$$limit,after:$$after,query:$$q){nodes{...on Issue{$wanted}}pageInfo{hasNextPage endCursor}}}"

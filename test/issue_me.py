@@ -1,4 +1,4 @@
-"""Check issue list filters over a Unix socket with a synthetic viewer. Run with bh [gh]."""
+"""Check direct and search-based issue list filters over a Unix socket. Run with bh [gh]."""
 import json, re, socketserver, subprocess, sys, tempfile, threading
 from http.server import BaseHTTPRequestHandler
 from pathlib import Path
@@ -11,7 +11,19 @@ class Handler(BaseHTTPRequestHandler):
     def do_POST(self):
         request = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
         query = request["query"]
-        if "viewer" in query:
+        if "__type(" in query:
+            data = {"SearchType": {"enumValues": [{"name": "ISSUE_ADVANCED"}]}}
+        elif "search(" in query:
+            variables = request["variables"]
+            cursor = variables.get("after") or variables.get("endCursor")
+            start = int(cursor or 0)
+            limit = variables["limit"]
+            seen.append((variables.get("query") or variables.get("q"), start, limit))
+            end = min(count, start + limit)
+            page = {"hasNextPage": end < count, "endCursor": str(end)}
+            search = {"nodes": [{"number": i + 1} for i in range(start, end)], "pageInfo": page, "issueCount": count}
+            data = {"repository": {"hasIssuesEnabled": enabled}, "search": search}
+        elif "viewer" in query:
             seen.append("viewer")
             data = {"viewer": {"login": login}}
         else:
@@ -50,6 +62,20 @@ with tempfile.TemporaryDirectory() as home:
                 assert (result.returncode, result.stdout, result.stderr) == (0, b"9\n7\n", b""), result
                 expected = ["viewer"] if "@me" in flags else []
                 assert seen == expected + [(None, filters), ("next", filters)], (flags, seen)
+            bug = "repo:o/r state:open type:Bug type:issue"
+            feature = '( fix ) author:alice label:bug mentions:ada repo:o/r state:open type:"Feature request" type:issue'
+            for flags, count, enabled, calls, expected in [
+                (["--type", "Bug", "-L", "101"], 105, True, [(bug, 0, 100), (bug, 100, 100)], (0, b"101\n", b"")),
+                (["--type", "Feature request", "-l", "bug", "--mention", "ada", "-A", "alice", "-S", "fix"],
+                 2, True, [(feature, 0, 30)], (0, b"2\n", b"")),
+                (["--type=task", "--state", "all"], 0, True, [("repo:o/r type:issue type:task", 0, 30)], (0, b"0\n", b"")),
+                (["--type", "Bug"], 0, False, [(bug, 0, 30)], (1, b"", b"the 'o/r' repository has disabled issues\n")),
+            ]:
+                seen = []
+                args = [binary, "issue", "list", "-R", "o/r", "--json", "number", "--jq", "length", *flags]
+                result = subprocess.run(args, env=env, capture_output=True, timeout=10)
+                assert (result.returncode, result.stdout, result.stderr) == expected, result
+                assert seen == calls, (flags, seen)
         # An empty viewer must never turn into an unfiltered list.
         seen, login = [], ""
         result = subprocess.run([sys.argv[1], "issue", "list", "-R", "o/r", "-a", "@me"],
