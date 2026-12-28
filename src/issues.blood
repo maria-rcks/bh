@@ -182,7 +182,7 @@ fn plain_labels(a: Args) -> Vec<str> fails { Original } {
         // The fast quoting table covers only common scripts. Go also prints Unicode
         // letters, marks, numbers, punctuation and symbols without escaping them.
         let .Some(other) = (try regex.Matcher.compile("[^ \\t\\p{L}\\p{M}\\p{N}\\p{P}\\p{S}]", regex.CompileOptions { budget: .Runtime })).ok() else { fail Original {} }
-        if regex.is_match(other, label) { fail Original {} }
+        if other.captures(label) is .Some(_) { fail Original {} }
         let escaped = label.replace("\\", "\\\\").replace("\t", "\\t")
         tags.push(" label:\"$escaped\"")
     }
