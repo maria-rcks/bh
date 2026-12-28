@@ -48,6 +48,7 @@ fn run_release_list(words: [str], s: Setup) -> Done needs { Wire, Exec } fails {
         }
         for r in nodes {
             if found.len().to_i64() == limit { break }
+            if !(r is .Obj(_)) { fail Original { said: "bh: release list expected a release object\n" } }
             if exclude_drafts && flag_at(r, "isDraft") || exclude_prereleases && flag_at(r, "isPrerelease") { continue }
             if exclude_drafts && !(at(r, "isDraft") is .Bool(false)) {
                 fail Original { said: "bh: release list expected a boolean isDraft\n" }

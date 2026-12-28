@@ -207,6 +207,24 @@ with tempfile.TemporaryDirectory() as home:
                     tags = [r["tagName"] for r in json.loads(out)] if output else [line.split()[0] for line in out.decode().splitlines()]
                     assert tags == (["v3"] if prefix else []) + (["v2"] if suffix else []), tags
         both = "--exclude-drafts --exclude-pre-releases"
+        for output in ["", " --json tagName,name,publishedAt"]:
+            for exclusion in ["", both]:
+                flags = "-L 2 " + exclusion + output
+                for entry in [None, False, 0, "bad", []]:
+                    pages = [("a", ["v3"]), (final, {"nodes": [entry]})]
+                    code, out, err, calls = call(bh, flags, command="release")
+                    assert code == 1 and not out and err, (flags, entry, code, out, err)
+                    assert calls == [(None, 2), ("a", 2)], calls
+                # Nullable fields are valid, and the trailing null is beyond the requested limit.
+                release = dict(tagName="v2", name=None, publishedAt=None, createdAt="2026-01-01T00:00:00Z",
+                               isDraft=False, isPrerelease=False)
+                pages = [("a", ["v3"]), (final, {"nodes": [release, None]})]
+                code, out, err, calls = call(bh, flags, command="release")
+                assert code == 0 and not err and calls == [(None, 2), ("a", 2)], (flags, code, err, calls)
+                if output:
+                    assert json.loads(out)[1] == dict(tagName="v2", name="", publishedAt="0001-01-01T00:00:00Z"), out
+                else:
+                    assert out.splitlines()[1] == b"v2\t\tv2\t2026-01-01T00:00:00Z", out
         for option, key, other in [("--exclude-drafts", "isDraft", "isPrerelease"),
                                    ("--exclude-pre-releases", "isPrerelease", "isDraft")]:
             for prefix in [[], [("a", ["v3"])]]:
