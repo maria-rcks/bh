@@ -33,6 +33,23 @@ fn milestone_number(value: str) -> Option<i64> {
     .Some(n.to_i64())
 }
 
+/// gh checks ASCII word boundaries, including inside quoted search text.
+fn has_pr_qualifier(search: str) -> bool {
+    let low = std.text.ascii_lower_str(search.clone())
+    let d: [u8] = low
+    for token in ["is:pr", "type:pr", "is:pullrequest", "type:pullrequest", "is:pull-request", "type:pull-request"] {
+        let from: u64 = 0
+        loop {
+            let hit = std.bytes.find(d, from, d.len(), token)
+            if hit >= d.len() { break }
+            let end = hit + token.len()
+            if (hit == 0 || !word_part(d[hit - 1])) && (end == d.len() || !word_part(d[end])) { return true }
+            from = end
+        }
+    }
+    false
+}
+
 fn run_issue_list(words: [str], s: Setup) -> Done needs { Wire, Exec } fails { Original, Broken } {
     let a = read_args(words, ISSUE_LIST_FLAGS)?
     if a.rest.len() != 0 { fail Original {} }
@@ -64,9 +81,9 @@ fn run_issue_list(words: [str], s: Setup) -> Done needs { Wire, Exec } fails { O
     let q: str = ""
     let suffix: str = ""
     if by_search {
-        // gh refuses to look for pull requests here.
-        let low = std.text.ascii_lower_str(search.clone())
-        if low.contains("is:p") || low.contains("type:p") { fail Original {} }
+        if has_pr_qualifier(search) {
+            fail Original { said: "cannot use pull request search qualifiers with `gh issue list`; use `gh pr list` instead\n" }
+        }
         let st = if state == "open" && names_state(search)? { "" } else { state }
         qualifier(mut q, "assignee", people[0].2)?
         qualifier(mut q, "author", people[1].2)?

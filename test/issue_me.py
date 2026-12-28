@@ -81,6 +81,22 @@ with tempfile.TemporaryDirectory() as home:
                 result = subprocess.run(args, env=env, capture_output=True, timeout=10)
                 assert result.returncode == 1 and not result.stdout and not seen, (result, seen)
                 assert result.stderr.splitlines()[0] == b"specify only `--author` or `--app`", result
+            # gh checks word boundaries even in quoted search text.
+            count, enabled = 1, True
+            for term in ["type:proposal", "this:project", "is:issue is:private", 'text "this:pr"', 'is:"pr"',
+                         "type:pr_1", "is:prune", "type:pull-requested"]:
+                seen = []
+                args = [binary, "issue", "list", "-R", "o/r", "-S", term, "-l", "bug", "--json", "number"]
+                result = subprocess.run(args, env=env, capture_output=True, timeout=10)
+                assert (result.returncode, result.stdout, result.stderr) == (0, b'[{"number":1}]\n', b""), result
+                assert seen == [(f"( {term} ) label:bug repo:o/r state:open type:issue", 0, 30)], (term, seen)
+            for term in ["is:pr", "TYPE:PR", "is:pull-request", "type:PullRequest", '"is:pr"', "(type:pull-request)",
+                         "this:pr is:pr", "-is:pullrequest"]:
+                seen = []
+                args = [binary, "issue", "list", "-R", "o/r", "-S", term, "--json", "number"]
+                result = subprocess.run(args, env=env, capture_output=True, timeout=10)
+                error = b"cannot use pull request search qualifiers with `gh issue list`; use `gh pr list` instead\n"
+                assert (result.returncode, result.stdout, result.stderr, seen) == (1, b"", error, []), (result, seen)
             app = "author:app/bot label:bug repo:o/r state:open type:issue"
             bug = "repo:o/r state:open type:Bug type:issue"
             feature = '( fix ) author:alice label:bug mentions:ada repo:o/r state:open type:"Feature request" type:issue'
