@@ -1,4 +1,4 @@
-"""Compare bh and gh pr list on a private Unix socket, including the actual search filters."""
+"""Compare bh and gh pr and release lists on a private Unix socket, including the actual search filters."""
 import json, socketserver, subprocess, sys, tempfile, threading
 from http.server import BaseHTTPRequestHandler
 from pathlib import Path
@@ -11,7 +11,20 @@ class Handler(BaseHTTPRequestHandler):
     def do_POST(self):
         request = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
         query = request["query"]
-        if "__type(" in query:
+        if 'name: "Release"' in query:
+            data = {"Release": {"fields": [{"name": "immutable"}]}}
+        elif "releases(" in query:
+            args = request["variables"]
+            index = len(seen)
+            seen.append((args.get("endCursor"), args["perPage"]))
+            # Stop after the scripted pages even if the client follows a cycle.
+            cursor, tags = pages[index] if index < len(pages) else (None, [])
+            nodes = [dict(tagName=tag, name=tag, isDraft=tag == "draft", isPrerelease=tag == "rc",
+                          isLatest=False, immutable=False, createdAt="2026-01-01T00:00:00Z",
+                          publishedAt="2026-01-02T00:00:00Z") for tag in tags]
+            info = dict(hasNextPage=index < len(pages), endCursor=cursor)
+            data = {"repository": {"releases": dict(nodes=nodes, pageInfo=info)}}
+        elif "__type(" in query:
             data = {"SearchType": {"enumValues": [{"name": "ISSUE_ADVANCED"}]}}
         else:
             args = request["variables"]
@@ -44,9 +57,11 @@ class Handler(BaseHTTPRequestHandler):
         self.wfile.write(body)
 
 
-def call(binary, flags, jq=""):
+def call(binary, flags, jq="", command="pr"):
     seen.clear()
-    args = [binary, "pr", "list", "-R", "o/r", "--json", fields, *flags.split()]
+    args = [binary, command, "list", "-R", "o/r", *flags.split()]
+    if command == "pr":
+        args.extend(["--json", fields])
     if jq:
         args.extend(["--jq", jq])
     result = subprocess.run(args, env=env, capture_output=True, timeout=10)
@@ -99,5 +114,24 @@ with tempfile.TemporaryDirectory() as home:
             expected = call(gh, flags, ".[].number")
             got = call(bh, flags, ".[].number")
             assert expected[:3] == (0, b"9\n7\n", b"") and got == expected, (flags, expected, got)
+        for output in ["", " --json tagName"]:
+            flags = "-L 2 --exclude-drafts --exclude-pre-releases" + output
+            pages = [("a", ["v3"]), ("b", []), ("c", ["draft", "rc"]), ("d", ["v2", "v1"])]
+            expected = call(gh, flags, command="release")
+            got = call(bh, flags, command="release")
+            assert got == expected and got[0] == 0 and not got[2], (flags, expected, got)
+            assert b"v3" in got[1] and b"v2" in got[1] and b"v1" not in got[1], got
+            assert got[3] == [(None, 2), ("a", 2), ("b", 2), ("c", 2)], got
+            for pages in [
+                [("a", ["v3"]), ("a", ["v3"])],
+                [("a", ["v3"]), ("a", [])],
+                [("a", ["draft"]), ("a", ["rc"])],
+                [("a", ["v3"]), ("b", ["draft"]), ("a", ["rc"])],
+                [(None, ["v3"])],
+                [("", ["v3"])],
+            ]:
+                code, out, err, calls = call(bh, flags, command="release")
+                assert code == 1 and not out and b"cursor" in err, (flags, pages, code, out, err, calls)
+                assert [c[0] for c in calls] == [None] + [cursor for cursor, _ in pages[:-1]], (pages, calls)
         assert not Path(home, "handed").exists()
         server.shutdown()

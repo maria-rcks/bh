@@ -36,6 +36,7 @@ fn run_release_list(words: [str], s: Setup) -> Done needs { Wire, Exec } fails {
     let line = open_line(s, API)?
     defer close_line(move line)
     let found: Vec<J> = []
+    let cursors: Set<str> = Set.new()
     let cursor: J = .Null
     loop {
         let vars = [pair("direction", .Str(if order == "asc" { "ASC" } else { "DESC" })), pair("endCursor", cursor), pair("name", .Str(repo.name.clone())), pair("owner", .Str(repo.owner.clone())), pair("perPage", .Int(if limit < 100 { limit } else { 100 }))]
@@ -44,9 +45,13 @@ fn run_release_list(words: [str], s: Setup) -> Done needs { Wire, Exec } fails {
             if a.has("exclude-drafts") && flag_at(r, "isDraft") || a.has("exclude-pre-releases") && flag_at(r, "isPrerelease") { continue }
             if found.len().to_i64() < limit { found.push(r.clone()) }
         }
-        if found.len().to_i64() == limit { break }
         let .Some(next) = page_after(list)? else { break }
-        cursor = .Str(next.clone())
+        // Even a fully filtered page must advance. A duplicate can fill the limit.
+        if next == "" || !cursors.insert(next.clone()) {
+            fail Original { said: "bh: release list received a missing or repeated pagination cursor\n" }
+        }
+        if found.len().to_i64() == limit { break }
+        cursor = .Str(next)
         next_line(s, mut line)?
     }
     if export {
