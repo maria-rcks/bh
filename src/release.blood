@@ -98,7 +98,13 @@ fn run_release_list(words: [str], s: Setup) -> Done needs { Wire, Exec } fails {
         let tag = text_at(r, "tagName")?
         let title = one_space(text_at(r, "name")?)
         if title == "" { title = tag.clone() }
-        let badge = if flag_at(r, "isLatest") { "Latest" } else if flag_at(r, "isDraft") { "Draft" } else if flag_at(r, "isPrerelease") { "Pre-release" } else { "" }
+        let badge: str = ""
+        for (key, label) in [("isLatest", "Latest"), ("isDraft", "Draft"), ("isPrerelease", "Pre-release")] {
+            let .Bool(active) = at(r, key) else {
+                fail Original { said: "bh: release list expected a boolean $key\n" }
+            }
+            if active { badge = label.clone(); break }
+        }
         let when = time_text(r, "publishedAt")?
         if when == ZERO_TIME { when = time_text(r, "createdAt")? }
         d.out.push_str("$title\t$badge\t$tag\t$when\n")

@@ -230,7 +230,7 @@ with tempfile.TemporaryDirectory() as home:
                     assert calls == [(None, 2), ("a", 2)], calls
                 # Nullable fields are valid, and the trailing null is beyond the requested limit.
                 release = dict(tagName="v2", name=None, publishedAt=None, createdAt="2026-01-01T00:00:00Z",
-                               isDraft=False, isPrerelease=False)
+                               isLatest=False, isDraft=False, isPrerelease=False)
                 pages = [("a", ["v3"]), (final, {"nodes": [release, None]})]
                 code, out, err, calls = call(bh, flags, command="release")
                 assert code == 0 and not err and calls == [(None, 2), ("a", 2)], (flags, code, err, calls)
@@ -238,6 +238,33 @@ with tempfile.TemporaryDirectory() as home:
                     assert json.loads(out)[1] == dict(tagName="v2", name="", publishedAt="0001-01-01T00:00:00Z"), out
                 else:
                     assert out.splitlines()[1] == b"v2\t\tv2\t2026-01-01T00:00:00Z", out
+        for key in ["isLatest", "isDraft", "isPrerelease"]:
+            for value in ["missing", None, "false", 0]:
+                node = dict(tagName="v2", isLatest=False, isDraft=False, isPrerelease=False)
+                if value == "missing":
+                    del node[key]
+                else:
+                    node[key] = value
+                pages = [("a", ["v3"]), (final, [node])]
+                code, out, err, calls = call(bh, "-L 2", command="release")
+                assert code == 1 and not out and err and calls == [(None, 2), ("a", 2)], (node, code, out, err, calls)
+                if value in ["missing", None]:
+                    assert key.encode() in err, err
+                    code, out, err, _ = call(bh, "-L 2 --json tagName", command="release")
+                    assert code == 0 and not err and json.loads(out) == [{"tagName": "v3"}, {"tagName": "v2"}], out
+        # Lower priority flags are unnecessary after a match, as are badges on skipped rows.
+        for badges, label in [
+            (dict(isLatest=True), b"Latest"),
+            (dict(isLatest=False, isDraft=True), b"Draft"),
+            (dict(isLatest=False, isDraft=False, isPrerelease=True), b"Pre-release"),
+            (dict(isLatest=False, isDraft=False, isPrerelease=False), b""),
+        ]:
+            pages = [("a", ["v3"]), (final, [dict(tagName="v2", **badges), {"tagName": "extra"}])]
+            code, out, err, _ = call(bh, "-L 2", command="release")
+            assert code == 0 and not err and out.splitlines()[1].split(b"\t")[1] == label, (badges, out, err)
+        pages = [(final, [{"isDraft": True}, "v2"])]
+        code, out, err, _ = call(bh, "--exclude-drafts", command="release")
+        assert code == 0 and not err and out.startswith(b"v2\t"), (out, err)
         for option, key, other in [("--exclude-drafts", "isDraft", "isPrerelease"),
                                    ("--exclude-pre-releases", "isPrerelease", "isDraft")]:
             for prefix in [[], [("a", ["v3"])]]:
