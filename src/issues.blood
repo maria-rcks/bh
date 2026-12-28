@@ -130,6 +130,7 @@ fn run_issue_list(words: [str], s: Setup) -> Done needs { Wire, Exec } fails { O
         query = "query($$o:String!,$$r:String!,$$limit:Int!,$$after:String$decl){repository(owner:$$o,name:$$r){hasIssuesEnabled issues(first:$$limit,after:$$after,orderBy:{field:CREATED_AT,direction:DESC},states:[$states]${if by == "" { "" } else { ",filterBy:{$by}" }}){nodes{$wanted}pageInfo{hasNextPage endCursor}}}}"
     }
     let found: Vec<J> = []
+    let cursors: Set<str> = Set.new()
     let cursor: Option<str> = .None
     let page: i64 = if limit < 100 { limit } else { 100 }
     loop {
@@ -141,9 +142,13 @@ fn run_issue_list(words: [str], s: Setup) -> Done needs { Wire, Exec } fails { O
         let list = if by_search { at(data, "search") } else { at(at(data, "repository"), "issues") }
         let .Arr(ns) = at(list, "nodes") else { fail Original {} }
         for n in ns { if found.len().to_i64() < limit { found.push(n.clone()) } }
-        if found.len().to_i64() == limit { break }
         let .Some(next) = page_after(list)? else { break }
-        cursor = .Some(next.clone())
+        // A repeated page can fill the limit with duplicates. Validate before returning it.
+        if next == "" || !cursors.insert(next.clone()) {
+            fail Original { said: "bh: issue list received a missing or repeated pagination cursor\n" }
+        }
+        if found.len().to_i64() == limit { break }
+        cursor = .Some(next)
         let left = limit - found.len().to_i64()
         // In a search gh asks for whole pages to the end.
         if !by_search && left < page { page = left }

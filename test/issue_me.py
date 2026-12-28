@@ -11,7 +11,19 @@ class Handler(BaseHTTPRequestHandler):
     def do_POST(self):
         request = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
         query = request["query"]
-        if "milestone(" in query:
+        if pages is not None:
+            seen.append(request["variables"].get("after"))
+            # A final empty page caps the fixture even if the client follows a cycle.
+            index = len(seen) - 1
+            cursor, numbers = pages[index] if index < len(pages) else (None, [])
+            page = {"hasNextPage": index < len(pages), "endCursor": cursor}
+            connection = {"nodes": [{"number": n} for n in numbers], "pageInfo": page}
+            data = {"repository": {"hasIssuesEnabled": True}}
+            if "search(" in query:
+                data["search"] = connection
+            else:
+                data["repository"]["issues"] = connection
+        elif "milestone(" in query:
             variables = request["variables"]
             number = variables["number"]
             seen.append((variables.get("owner") or variables.get("o"), variables.get("name") or variables.get("r"), number))
@@ -51,6 +63,7 @@ class Handler(BaseHTTPRequestHandler):
         self.wfile.write(body)
 
 
+pages = None
 with tempfile.TemporaryDirectory() as home:
     Path(home, "config.yml").write_text(f"version: 1\nhttp_unix_socket: {home}/s\n")
     env = dict(HOME=home, GH_CONFIG_DIR=home, GH_TOKEN="gho_madeup", PATH="/nonexistent",
@@ -135,4 +148,23 @@ with tempfile.TemporaryDirectory() as home:
                                 env=env, capture_output=True, timeout=10)
         assert result.returncode == 1 and b"could not determine current user" in result.stderr, result
         assert seen == ["viewer"], seen
+        # Only bh receives malformed pages. A duplicate must fail even if it fills the limit.
+        for flags in [[], ["--label", "bug"]]:
+            args = [sys.argv[1], "issue", "list", "-R", "o/r", "--json", "number", "-L", "2", *flags]
+            for pages in [
+                [("a", [9]), ("a", [9])],
+                [("a", [9]), ("a", [])],
+                [("a", [9]), ("b", []), ("a", [])],
+                [(None, [9])],
+                [("", [9])],
+            ]:
+                seen = []
+                result = subprocess.run(args, env=env, capture_output=True, timeout=5)
+                assert result.returncode == 1 and not result.stdout and b"cursor" in result.stderr, (result, pages, seen)
+                assert seen == [None] + [cursor for cursor, _ in pages[:-1]], (pages, seen)
+            # An empty page can still advance to a page containing results.
+            pages, seen = [("a", [9]), ("b", []), ("c", [7])], []
+            result = subprocess.run(args, env=env, capture_output=True, timeout=5)
+            assert (result.returncode, result.stdout, result.stderr) == (0, b'[{"number":9},{"number":7}]\n', b""), result
+            assert seen == [None, "a", "b"], seen
         server.shutdown()
