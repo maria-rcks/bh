@@ -31,10 +31,12 @@ def reply(request, states):
         index = len(seen)
         seen.append(variables.get("after", variables.get("endCursor")))
         # A final empty page bounds the fixture if the client follows a cycle.
-        cursor, jobs = pages[index] if index < len(pages) else (None, [])
+        cursor, jobs, *override = pages[index] if index < len(pages) else (None, [])
         nodes = [nodes[i] for i in jobs] if jobs is not None else None
-        info = {"hasNextPage": index < len(pages) - 1, "endCursor": cursor}
-    contexts = dict(nodes=nodes, pageInfo=info)
+        info = override[0] if override else {"hasNextPage": index < len(pages) - 1, "endCursor": cursor}
+    contexts = dict(nodes=nodes)
+    if info is not None:
+        contexts["pageInfo"] = info
     status = {"contexts": contexts} if nodes is not None else None
     rollup = {"nodes": [{"commit": {"statusCheckRollup": status}}]}
     if "node(id:" in query:
@@ -117,5 +119,20 @@ with tempfile.TemporaryDirectory() as home:
             code, out, err = call(sys.argv[1], flags)
             assert code == 1 and not out and b"missing" in err, (flags, code, out, err)
             assert seen == [None, "a"], seen
+            # A passing job is conclusive only with an explicit final page.
+            for prefix in [[], [("a", [0])]]:
+                pages = prefix + [(None, [0], {"hasNextPage": False})]
+                seen = []
+                code, out, err = call(sys.argv[1], flags)
+                assert code == 0 and out and not err, (flags, pages, code, out, err)
+                assert seen == ([None, "a"] if prefix else [None]), seen
+                for info in [None, {}, {"hasNextPage": None}, {"hasNextPage": "false"}, {"hasNextPage": 0}]:
+                    pages = prefix + [(None, [0], info)]
+                    seen = []
+                    code, out, err = call(sys.argv[1], flags)
+                    assert code == 1 and not out and err, (flags, pages, code, out, err)
+                    if not info or info["hasNextPage"] is None:
+                        assert b"hasNextPage" in err, err
+                    assert seen == ([None, "a"] if prefix else [None]), seen
         assert not Path(home, "handed").exists()
         server.shutdown()

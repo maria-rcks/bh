@@ -66,7 +66,12 @@ fn run_checks(words: [str], s: Setup) -> Done needs { Wire, Exec } fails { Origi
         }
         let .Arr(ns) = at(c, "nodes") else { fail Original {} }
         for n in ns { all.push(read_check(n)?) }
-        let .Some(next) = page_after(c)? else { break }
+        let info = at(c, "pageInfo")
+        let .Bool(more) = at(info, "hasNextPage") else {
+            fail Original { said: "bh: pr checks expected a boolean pageInfo.hasNextPage\n" }
+        }
+        if !more { break }
+        let next = text_at(info, "endCursor")?
         if next == "" || !cursors.insert(next.clone()) {
             fail Original { said: "bh: pr checks received a missing or repeated pagination cursor\n" }
         }
