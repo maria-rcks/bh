@@ -174,17 +174,20 @@ fn run_issue_list(words: [str], s: Setup) -> Done needs { Wire, Exec } fails { O
 /// The labels asked for as parts of a search, in order.
 fn plain_labels(a: Args) -> Vec<str> fails { Original } {
     let tags: Vec<str> = []
+    let unchecked: str = ""
     for label in several(a, "label")? {
         if (try search_word(label)).ok() is .Some(word) {
             tags.push(" label:$word")
             continue
         }
-        // The fast quoting table covers only common scripts. Go also prints Unicode
-        // letters, marks, numbers, punctuation and symbols without escaping them.
-        let .Some(other) = (try regex.Matcher.compile("[^ \\t\\p{L}\\p{M}\\p{N}\\p{P}\\p{S}]", regex.CompileOptions { budget: .Runtime })).ok() else { fail Original {} }
-        if other.captures(label) is .Some(_) { fail Original {} }
+        // The fallback checks individual characters, so one scan covers all labels.
+        unchecked.push(label)
         let escaped = label.replace("\\", "\\\\").replace("\t", "\\t")
         tags.push(" label:\"$escaped\"")
+    }
+    if unchecked != "" {
+        let .Some(other) = (try regex.Matcher.compile("[^ \\t\\p{L}\\p{M}\\p{N}\\p{P}\\p{S}]", regex.CompileOptions { budget: .Runtime })).ok() else { fail Original {} }
+        if other.captures(unchecked) is .Some(_) { fail Original {} }
     }
     tags.sort()
     tags

@@ -183,6 +183,8 @@ with tempfile.TemporaryDirectory() as home:
                     (["-l", "🐛 bug"], 'label:"🐛 bug"', " state:open"),
                     (["-l", "cafe\u0301 \\ bug"], 'label:"cafe\u0301 \\\\ bug"', " state:open"),
                     (["-l", "🚀\tdeploy"], r'label:"🚀\tdeploy"', " state:open"),
+                    (["-l", "🚀 deploy", "-l", "cafe\u0301 bug", "-l", "🚀 deploy"],
+                     'label:"cafe\u0301 bug" label:"🚀 deploy" label:"🚀 deploy"', " state:open"),
                     (["-l", "🚀 deploy"], 'label:"🚀 deploy"', " state:open"),
                     (["-l", "fix 🛠️"], 'label:"fix 🛠️"', " state:open"),
                     (["-l", "café bug", "-S", 'is:"closed"'], '( is:"closed" ) label:"café bug"', ""),
