@@ -43,7 +43,10 @@ fn run_release_list(words: [str], s: Setup) -> Done needs { Wire, Exec } fails {
     loop {
         let vars = [pair("direction", .Str(if order == "asc" { "ASC" } else { "DESC" })), pair("endCursor", cursor), pair("name", .Str(repo.name.clone())), pair("owner", .Str(repo.owner.clone())), pair("perPage", .Int(if limit < 100 { limit } else { 100 }))]
         let list = at(at(graphql_plain(s, mut line, query, vars.to_vec())?, "repository"), "releases").clone()
-        for r in list_at(list, "nodes")? {
+        let .Arr(nodes) = at(list, "nodes") else {
+            fail Original { said: "bh: release list expected an array of nodes\n" }
+        }
+        for r in nodes {
             if found.len().to_i64() == limit { break }
             if exclude_drafts && flag_at(r, "isDraft") || exclude_prereleases && flag_at(r, "isPrerelease") { continue }
             if exclude_drafts && !(at(r, "isDraft") is .Bool(false)) {

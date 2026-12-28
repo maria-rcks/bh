@@ -49,12 +49,16 @@ class Handler(BaseHTTPRequestHandler):
             seen.append((args.get("endCursor"), args["perPage"]))
             # Stop after the scripted pages even if the client follows a cycle.
             cursor, tags = pages[index] if index < len(pages) else (None, [])
-            nodes = [tag if isinstance(tag, dict) else dict(tagName=tag, name=tag, isDraft=tag == "draft", isPrerelease=tag == "rc",
-                          isLatest=False, immutable=False, createdAt="2026-01-01T00:00:00Z",
-                          publishedAt="2026-01-02T00:00:00Z") for tag in tags]
+            if isinstance(tags, dict):
+                rows = tags  # Supply missing or null nodes verbatim.
+            else:
+                rows = {"nodes": [tag if isinstance(tag, dict) else dict(
+                    tagName=tag, name=tag, isDraft=tag == "draft", isPrerelease=tag == "rc",
+                    isLatest=False, immutable=False, createdAt="2026-01-01T00:00:00Z",
+                    publishedAt="2026-01-02T00:00:00Z") for tag in tags]}
             info = dict(hasNextPage=index < len(pages), endCursor=cursor)
             metadata = cursor if isinstance(cursor, dict) else {"pageInfo": info}
-            data = {"repository": {"releases": dict(nodes=nodes, **metadata)}}
+            data = {"repository": {"releases": {**rows, **metadata}}}
         elif "__type(" in query:
             data = {"SearchType": {"enumValues": [{"name": "ISSUE_ADVANCED"}]}}
         else:
@@ -169,6 +173,7 @@ with tempfile.TemporaryDirectory() as home:
             pages = [("1", [9]), ({}, [7])]
             code, out, err, calls = call(bh, flags, ".[].number")
             assert (code, out, err) == (0, b"9\n7\n", b"") and len(calls) == 2, (flags, code, out, err, calls)
+        final = {"pageInfo": {"hasNextPage": False}}
         for output in ["", " --json tagName"]:
             flags = "-L 2 --exclude-drafts --exclude-pre-releases" + output
             pages = [("a", ["v3"]), ("b", []), ("c", ["draft", "rc"]), ("d", ["v2", "v1"])]
@@ -188,8 +193,20 @@ with tempfile.TemporaryDirectory() as home:
                 code, out, err, calls = call(bh, flags, command="release")
                 assert code == 1 and not out and b"cursor" in err, (flags, pages, code, out, err, calls)
                 assert [c[0] for c in calls] == [None] + [cursor for cursor, _ in pages[:-1]], (pages, calls)
+            for prefix in [[], [("a", ["v3"])]]:
+                for cursor, suffix in [(final, []), ("b", [(final, ["v2"])])]:
+                    expected = [(None, 2)] + ([("a", 2)] if prefix else [])
+                    for rows in [{}, {"nodes": None}]:
+                        pages = prefix + [(cursor, rows)] + suffix
+                        code, out, err, calls = call(bh, flags, command="release")
+                        assert code == 1 and not out and b"nodes" in err, (flags, pages, code, out, err)
+                        assert calls == expected, calls
+                    pages = prefix + [(cursor, [])] + suffix
+                    code, out, err, calls = call(bh, flags, command="release")
+                    assert code == 0 and not err and calls == expected + ([("b", 2)] if suffix else []), calls
+                    tags = [r["tagName"] for r in json.loads(out)] if output else [line.split()[0] for line in out.decode().splitlines()]
+                    assert tags == (["v3"] if prefix else []) + (["v2"] if suffix else []), tags
         both = "--exclude-drafts --exclude-pre-releases"
-        final = {"pageInfo": {"hasNextPage": False}}
         for option, key, other in [("--exclude-drafts", "isDraft", "isPrerelease"),
                                    ("--exclude-pre-releases", "isPrerelease", "isDraft")]:
             for prefix in [[], [("a", ["v3"])]]:
