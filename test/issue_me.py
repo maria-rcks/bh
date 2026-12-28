@@ -156,7 +156,7 @@ with tempfile.TemporaryDirectory() as home:
             # Only whole search words override the implicit open state. Send the original text on every page.
             count, enabled = 110, True
             for command, last_limit in [("issue", 100), ("pr", 1)]:
-                for term, state in [
+                cases = [(["-S", term], f"( {term} )", state) for term, state in [
                     ('is:merged label:"good first issue"', ""),
                     ('is:"closed"', ""),
                     ("'state:closed'", ""),
@@ -169,14 +169,31 @@ with tempfile.TemporaryDirectory() as home:
                     (r'"fix \"is:closed\" crash"', " state:open"),
                     ('is:closed "unfinished', " state:open"),
                     ("is:merged\\", " state:open"),
-                ]:
+                ]]
+                cases.extend([
+                    (["--label", "café bug"], 'label:"café bug"', " state:open"),
+                    (["-l", "café"], "label:café", " state:open"),
+                    (["-l", "foo bar"], 'label:"foo bar"', " state:open"),
+                    (["-l", "café\u00a0bug"], "label:café\u00a0bug", " state:open"),
+                    (["-l", "修正 待ち", "-l", "café bug,bug"], 'label:"café bug" label:"修正 待ち" label:bug', " state:open"),
+                    (["-l", "café bug", "-l", "café bug"], 'label:"café bug" label:"café bug"', " state:open"),
+                    (["-l", r"café \ bug"], r'label:"café \\ bug"', " state:open"),
+                    (["-l", "café\tbug"], r'label:"café\tbug"', " state:open"),
+                    (["-l", "cafe\u0301 bug"], 'label:"cafe\u0301 bug"', " state:open"),
+                    (["-l", "🐛 bug"], 'label:"🐛 bug"', " state:open"),
+                    (["-l", "🚀 deploy"], 'label:"🚀 deploy"', " state:open"),
+                    (["-l", "fix 🛠️"], 'label:"fix 🛠️"', " state:open"),
+                    (["-l", "café bug", "-S", 'is:"closed"'], '( is:"closed" ) label:"café bug"', ""),
+                    (["-l", "café bug", "-S", 'label:"is:closed"'], '( label:"is:closed" ) label:"café bug"', " state:open"),
+                ])
+                for flags, query, state in cases:
                     seen = []
-                    args = [binary, command, "list", "-R", "o/r", "-S", term, "-L", "101", "--json", "number"]
+                    args = [binary, command, "list", "-R", "o/r", *flags, "-L", "101", "--json", "number"]
                     result = subprocess.run(args, env=env, capture_output=True, timeout=10)
                     expected = json.dumps([{"number": n} for n in range(1, 102)], separators=(",", ":")).encode() + b"\n"
                     assert (result.returncode, result.stdout, result.stderr) == (0, expected, b""), result
-                    q = f"( {term} ) repo:o/r{state} type:{command}"
-                    assert seen == [(q, 0, 100), (q, 100, last_limit)], (command, term, seen)
+                    q = f"{query} repo:o/r{state} type:{command}"
+                    assert seen == [(q, 0, 100), (q, 100, last_limit)], (command, flags, seen)
             # gh checks word boundaries even in quoted search text.
             count, enabled = 1, True
             for term in ["type:proposal", "this:project", "is:issue is:private", 'text "this:pr"', 'is:"pr"',
