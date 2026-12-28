@@ -72,7 +72,11 @@ class Handler(BaseHTTPRequestHandler):
                 index = len(seen) - 1
                 cursor, numbers = pages[index] if index < len(pages) else (None, [])
                 nodes = [dict(title=f"Fix {n}") if fields == "title" else dict(number=n) for n in numbers]
-                page = dict(pageInfo=dict(hasNextPage=index < len(pages), endCursor=cursor))
+                # A dict supplies the exact pagination metadata, including omitted fields.
+                if isinstance(cursor, dict):
+                    page = cursor.copy()
+                else:
+                    page = dict(pageInfo=dict(hasNextPage=index < len(pages), endCursor=cursor))
             if "edges" in query:
                 page["edges"] = [dict(node=n) for n in nodes]
             else:
@@ -146,6 +150,23 @@ with tempfile.TemporaryDirectory() as home:
             expected = call(gh, flags, ".[].number")
             got = call(bh, flags, ".[].number")
             assert expected[:3] == (0, b"9\n7\n", b"") and got == expected, (flags, expected, got)
+            longer = flags.replace("-L 2", "-L 3")
+            for prefix in [[], [("1", [9])]]:
+                for metadata in [{}, {"pageInfo": None}, {"pageInfo": {}}, {"pageInfo": {"hasNextPage": None}},
+                                 {"pageInfo": {"hasNextPage": "false"}}, {"pageInfo": {"hasNextPage": 0}}]:
+                    pages = prefix + [(metadata, [7])]
+                    code, out, err, calls = call(bh, longer)
+                    assert code == 1 and not out and err, (flags, pages, code, out, err, calls)
+                    assert [c[1:] for c in calls] == ([(0, 3), (1, 2)] if prefix else [(0, 3)]), calls
+                    assert all(bool(c[0]) == ("-l bug" in flags) for c in calls), calls
+                pages = prefix + [({"pageInfo": {"hasNextPage": False}}, [7])]
+                code, out, err, calls = call(bh, longer, ".[].number")
+                assert (code, out, err) == (0, b"9\n7\n" if prefix else b"7\n", b""), (flags, pages, code, out, err)
+                assert len(calls) == len(pages), calls
+            # No continuation is needed once the requested number of distinct PRs is available.
+            pages = [("1", [9]), ({}, [7])]
+            code, out, err, calls = call(bh, flags, ".[].number")
+            assert (code, out, err) == (0, b"9\n7\n", b"") and len(calls) == 2, (flags, code, out, err, calls)
         for output in ["", " --json tagName"]:
             flags = "-L 2 --exclude-drafts --exclude-pre-releases" + output
             pages = [("a", ["v3"]), ("b", []), ("c", ["draft", "rc"]), ("d", ["v2", "v1"])]

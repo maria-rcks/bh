@@ -567,6 +567,9 @@ fn run_pr_list(words: [str], s: Setup) -> Done needs { Wire, Exec } fails { Orig
             out.push(if export { export_item(n, fields, false)? } else { n.clone() })
             if out.len().to_i64() == limit { break }
         }
+        if out.len().to_i64() < limit && !(at(at(list, "pageInfo"), "hasNextPage") is .Bool(_)) {
+            fail Original { said: "bh: pr list expected a boolean pageInfo.hasNextPage\n" }
+        }
         let .Some(next) = page_after(list)? else { break }
         // A repeated page can fill the limit when the caller didn't request number.
         if next == "" || !cursors.insert(next.clone()) {
