@@ -49,7 +49,7 @@ class Handler(BaseHTTPRequestHandler):
             seen.append((args.get("endCursor"), args["perPage"]))
             # Stop after the scripted pages even if the client follows a cycle.
             cursor, tags = pages[index] if index < len(pages) else (None, [])
-            nodes = [dict(tagName=tag, name=tag, isDraft=tag == "draft", isPrerelease=tag == "rc",
+            nodes = [tag if isinstance(tag, dict) else dict(tagName=tag, name=tag, isDraft=tag == "draft", isPrerelease=tag == "rc",
                           isLatest=False, immutable=False, createdAt="2026-01-01T00:00:00Z",
                           publishedAt="2026-01-02T00:00:00Z") for tag in tags]
             info = dict(hasNextPage=index < len(pages), endCursor=cursor)
@@ -188,6 +188,34 @@ with tempfile.TemporaryDirectory() as home:
                 code, out, err, calls = call(bh, flags, command="release")
                 assert code == 1 and not out and b"cursor" in err, (flags, pages, code, out, err, calls)
                 assert [c[0] for c in calls] == [None] + [cursor for cursor, _ in pages[:-1]], (pages, calls)
+        both = "--exclude-drafts --exclude-pre-releases"
+        final = {"pageInfo": {"hasNextPage": False}}
+        for option, key, other in [("--exclude-drafts", "isDraft", "isPrerelease"),
+                                   ("--exclude-pre-releases", "isPrerelease", "isDraft")]:
+            for prefix in [[], [("a", ["v3"])]]:
+                for value in ["missing", None, "false", 0]:
+                    node = {"tagName": "unknown", other: False}
+                    if value != "missing":
+                        node[key] = value
+                    pages = prefix + [(final, [node, "v2"])]
+                    for flags in [option, both]:
+                        code, out, err, calls = call(bh, flags + " -L 2 --json tagName", command="release")
+                        assert code == 1 and not out and err, (flags, pages, code, out, err)
+                        assert calls == ([(None, 2), ("a", 2)] if prefix else [(None, 2)]), calls
+                        if value in ["missing", None]:
+                            assert key.encode() in err, err
+            # Inactive flags, already excluded rows and rows past the limit need no extra metadata.
+            for flags, node, expected in [
+                ("", {"tagName": "v2"}, ["v2", "v1"]),
+                (option, {"tagName": "v2", key: False}, ["v2", "v1"]),
+                (both, {"tagName": "excluded", other: True}, ["v1"]),
+            ]:
+                pages = [(final, [node, "v1"])]
+                code, out, err, calls = call(bh, flags + " -L 2 --json tagName", command="release")
+                assert code == 0 and not err and [r["tagName"] for r in json.loads(out)] == expected, (flags, out, err)
+            pages = [("a", ["v3"]), (final, ["v2", {"tagName": "unknown"}])]
+            code, out, err, calls = call(bh, option + " -L 2 --json tagName", command="release")
+            assert code == 0 and not err and [r["tagName"] for r in json.loads(out)] == ["v3", "v2"], (out, err)
         for flags in ["-L 2 --json nameWithOwner", "o -L 2", "o --language Go -L 2", "o --language Go -L 2 --json nameWithOwner"]:
             filtered = "--language" in flags
             pages = [("a", ["first"]), ("b", []), ("c", ["rust"]), ("d", ["second", "extra"])]
