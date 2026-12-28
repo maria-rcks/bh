@@ -34,7 +34,8 @@ class Handler(BaseHTTPRequestHandler):
             info = dict(hasNextPage=index < len(pages), endCursor=cursor)
             if cursor == "missing":
                 del info["endCursor"]
-            conn = dict(nodes=nodes, pageInfo=info)
+            metadata = cursor if isinstance(cursor, dict) else {"pageInfo": info}
+            conn = dict(nodes=nodes, **metadata)
             if "RepositoryListSearch" in query:
                 data = {"search": conn}
             else:
@@ -52,7 +53,8 @@ class Handler(BaseHTTPRequestHandler):
                           isLatest=False, immutable=False, createdAt="2026-01-01T00:00:00Z",
                           publishedAt="2026-01-02T00:00:00Z") for tag in tags]
             info = dict(hasNextPage=index < len(pages), endCursor=cursor)
-            data = {"repository": {"releases": dict(nodes=nodes, pageInfo=info)}}
+            metadata = cursor if isinstance(cursor, dict) else {"pageInfo": info}
+            data = {"repository": {"releases": dict(nodes=nodes, **metadata)}}
         elif "__type(" in query:
             data = {"SearchType": {"enumValues": [{"name": "ISSUE_ADVANCED"}]}}
         else:
@@ -208,5 +210,26 @@ with tempfile.TemporaryDirectory() as home:
                 code, out, err, calls = call(bh, flags, command="repo")
                 assert code == 1 and not out and b"cursor" in err, (flags, pages, code, out, err, calls)
                 assert [c[0] for c in calls] == [None] + [cursor for cursor, _ in pages[:-1]], (pages, calls)
+        # Count only visible rows when deciding whether a missing continuation can truncate the list.
+        for command, flags, hidden, size in [
+            ("release", "--exclude-drafts --exclude-pre-releases --json tagName", ["draft", "rc"], 3),
+            ("repo", "o --language Go --json nameWithOwner", ["rust"], 100),
+        ]:
+            for prefix in [[], [("a", ["first"])]]:
+                expected = [(None, size)] + ([("a", size)] if prefix else [])
+                for names in [["second"], hidden]:
+                    for metadata in [{}, {"pageInfo": None}, {"pageInfo": {}}, {"pageInfo": {"hasNextPage": None}},
+                                     {"pageInfo": {"hasNextPage": "false"}}, {"pageInfo": {"hasNextPage": 0}}]:
+                        pages = prefix + [(metadata, names)]
+                        code, out, err, calls = call(bh, flags + " -L 3", command=command)
+                        assert code == 1 and not out and err, (command, pages, code, out, err)
+                        assert calls == expected, calls
+                    pages = prefix + [({"pageInfo": {"hasNextPage": False}}, names)]
+                    code, out, err, calls = call(bh, flags + " -L 3", command=command)
+                    assert code == 0 and not err and calls == expected, (command, pages, code, err, calls)
+                    assert len(json.loads(out)) == len(prefix) + int(names != hidden), out
+            pages = [("a", ["first"]), ({}, ["second"])]
+            code, out, err, calls = call(bh, flags + " -L 2", command=command)
+            assert code == 0 and not err and len(calls) == 2 and len(json.loads(out)) == 2, (command, out, err, calls)
         assert not Path(home, "handed").exists()
         server.shutdown()

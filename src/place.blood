@@ -237,6 +237,9 @@ fn run_repo_list(words: [str], s: Setup) -> Done needs { Wire, Exec } fails { Or
             if topics.len() > 0 && !has_all_topics(n, topics)? { continue }
             if found.len().to_i64() < limit { found.push(n.clone()) }
         }
+        if found.len().to_i64() < limit && !(at(at(conn, "pageInfo"), "hasNextPage") is .Bool(_)) {
+            fail Original { said: "bh: repo list expected a boolean pageInfo.hasNextPage\n" }
+        }
         let .Some(next) = page_after(conn)? else { break }
         // Filtered pages must advance too, and a duplicate page can fill the limit.
         if next == "" || !cursors.insert(next.clone()) {
