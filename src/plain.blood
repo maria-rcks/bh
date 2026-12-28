@@ -82,6 +82,7 @@ fn project_names(s: Setup, mut l: Line, repo: Repo, number: i64, pull: bool) -> 
     let real = if pull { "pullRequest" } else { "issue" }
     let query = "query ${if pull { "PullRequest" } else { "Issue" }}ProjectItems($$endCursor:String$$name:String!$$number:Int!$$owner:String!){repository(owner:$$owner,name:$$name){$real(number:$$number){$PROJECTS}}}"
     let out: Vec<str> = []
+    let cursors: Set<str> = Set.new()
     let cursor: J = .Null
     loop {
         next_line(s, mut l)?
@@ -100,7 +101,10 @@ fn project_names(s: Setup, mut l: Line, repo: Repo, number: i64, pull: bool) -> 
             out.push("${text_at(at(x, "project"), "title")?} (${if column == "" { "No Status" } else { column }})")
         }
         let .Some(next) = page_after(list)? else { break }
-        cursor = .Str(next.clone())
+        if next == "" || !cursors.insert(next.clone()) {
+            fail Original { said: "bh: missing or repeated pagination cursor for project items\n" }
+        }
+        cursor = .Str(next)
     }
     std.text.join(out, ", ")
 }

@@ -1,4 +1,4 @@
-"""Check direct and search-based issue list filters over a Unix socket. Run with bh [gh]."""
+"""Check issue list filters and plain issue and PR project pagination over a Unix socket. Run with bh [gh]."""
 import json, re, socketserver, subprocess, sys, tempfile, threading
 from http.server import BaseHTTPRequestHandler
 from pathlib import Path
@@ -11,7 +11,28 @@ class Handler(BaseHTTPRequestHandler):
     def do_POST(self):
         request = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
         query = request["query"]
-        if pages is not None:
+        if "projectItems(" in query:
+            key = "pullRequest" if "pullRequest(" in query else "issue"
+            seen.append((key, request["variables"].get("endCursor")))
+            index = len(seen) - 1
+            # Stop after the scripted pages even if the client follows a cycle.
+            cursor, titles = pages[index] if index < len(pages) else (None, [])
+            info = {"hasNextPage": index < len(pages), "endCursor": cursor}
+            if cursor == "missing":
+                del info["endCursor"]
+            nodes = [{"project": {"title": t}, "status": {"name": "Open"} if t == "Zulu" else None} for t in titles]
+            data = {"repository": {key: {"projectItems": {"nodes": nodes, "pageInfo": info}}}}
+        elif "issueOrPullRequest(" in query or "pullRequest(" in query:
+            pull = "pullRequest(" in query
+            empty = {"nodes": [], "totalCount": 0}
+            item = dict(__typename="PullRequest" if pull else "Issue", id="item", number=7, title="Example",
+                        state="OPEN", body="Body", author={"login": "ada"}, labels=empty, assignees=empty)
+            if pull:
+                item.update(reviews=empty, reviewRequests=empty, additions=1, deletions=0)
+            else:
+                item.update(comments=empty, subIssues=empty, blockedBy=empty, blocking=empty)
+            data = {"repository": {"hasIssuesEnabled": True, "pullRequest" if pull else "issue": item}}
+        elif pages is not None:
             seen.append(request["variables"].get("after"))
             # A final empty page caps the fixture even if the client follows a cycle.
             index = len(seen) - 1
@@ -53,6 +74,9 @@ class Handler(BaseHTTPRequestHandler):
             issues = {"nodes": [{"number": 7 if cursor else 9}], "pageInfo": page}
             data = {"repository": {"hasIssuesEnabled": True, "issues": issues}}
         response = {"data": data}
+        if "projectItems(" in query and scope_error:
+            response = {"errors": [{"type": "INSUFFICIENT_SCOPES",
+                                    "message": "The 'title' field requires one of the following scopes: ['read:project']"}]}
         if seen == [("o", "r", 3)]:
             response["errors"] = [{"type": "NOT_FOUND", "message": "missing milestone", "path": ["repository", "milestone"]}]
         body = json.dumps(response).encode()
@@ -167,4 +191,29 @@ with tempfile.TemporaryDirectory() as home:
             result = subprocess.run(args, env=env, capture_output=True, timeout=5)
             assert (result.returncode, result.stdout, result.stderr) == (0, b'[{"number":9},{"number":7}]\n', b""), result
             assert seen == [None, "a", "b"], seen
+        for command, key in [("issue", "issue"), ("pr", "pullRequest")]:
+            args = [sys.argv[1], command, "view", "7", "-R", "o/r"]
+            pages = [("a", ["Zulu"]), ("b", []), ("c", ["Alpha"])]
+            seen, scope_error = [], False
+            result = subprocess.run(args, env=env, capture_output=True, timeout=5)
+            assert result.returncode == 0 and not result.stderr, result
+            assert b"projects:\tZulu (Open), Alpha (No Status)\n" in result.stdout, result
+            assert seen == [(key, c) for c in [None, "a", "b", "c"]], seen
+            seen, scope_error = [], True
+            denied = subprocess.run(args, env=env, capture_output=True, timeout=5)
+            assert denied.returncode == 0 and not denied.stderr and seen == [(key, None)], (denied, seen)
+            assert denied.stdout == result.stdout.replace(b"Zulu (Open), Alpha (No Status)", b""), denied
+            scope_error = False
+            for pages in [
+                [("a", ["Zulu"]), ("a", ["Zulu"])],
+                [("a", ["Zulu"]), ("a", [])],
+                [("a", ["Zulu"]), ("b", []), ("a", ["Alpha"])],
+                [("missing", ["Zulu"])],
+                [(None, ["Zulu"])],
+                [("", ["Zulu"])],
+            ]:
+                seen = []
+                result = subprocess.run(args, env=env, capture_output=True, timeout=5)
+                assert result.returncode == 1 and not result.stdout and b"cursor" in result.stderr, (result, pages, seen)
+                assert seen == [(key, None)] + [(key, c) for c, _ in pages[:-1]], (pages, seen)
         server.shutdown()
