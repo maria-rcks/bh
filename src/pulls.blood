@@ -457,15 +457,44 @@ const LIST_FLAGS: [Flag; 13] = [
 
 /// Whether the search words name a state themselves, which lifts the default of open ones.
 fn names_state(q: str) -> bool fails { Original } {
-    let any = false
-    for w in ["is:closed", "is:merged", "state:closed", "state:merged", "merged:", "closed:"] { if q.contains(w) { any = true } }
-    if !any { return false }
+    if !q.contains(":") { return false }
+    // gh splits shell words only to decide whether to add state:open. Keep q verbatim.
     let d: [u8] = q
-    for c in d { if c == '"' || c == '\'' || c == '\\' || c == '#' || c >= 0x80 || (c < 0x20 && c != 9 && c != 10) { fail Original {} } }
-    for w in q.replace("\n", " ").replace("\t", " ").split(" ") {
-        if listed(["is:closed", "is:merged", "state:closed", "state:merged"], w) || w.starts_with("merged:") || w.starts_with("closed:") { return true }
+    let word = std.bytes.Bytes.new()
+    let quote: u8 = 0
+    let started = false
+    let found = false
+    let i: u64 = 0
+    while i <= d.len() {
+        let c: u8 = if i == d.len() { ' ' } else { d[i] }
+        i += 1
+        if quote == 0 && (c == ' ' || c == 9 || c == 10 || c == 13) {
+            if !started { continue }
+            let w = word.to_str() ?? fail Original {}
+            if listed(["is:closed", "is:merged", "state:closed", "state:merged"], w) || w.starts_with("merged:") || w.starts_with("closed:") { found = true }
+            word.clear()
+            started = false
+            continue
+        }
+        if !started && c == '#' {
+            while i < d.len() && d[i] != 10 { i += 1 }
+            continue
+        }
+        started = true
+        if c == '\\' && quote != '\'' {
+            if i >= d.len() { return false }
+            word.push_byte(d[i])
+            i += 1
+        } else if quote == 0 && (c == '"' || c == '\'') {
+            quote = c
+        } else if c == quote {
+            quote = 0
+        } else {
+            word.push_byte(c)
+        }
     }
-    false
+    // An unfinished quote invalidates the entire split, even after a state word.
+    found && quote == 0
 }
 
 fn qualifier(mut q: str, name: str, value: str) fails { Original } {

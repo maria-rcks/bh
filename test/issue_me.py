@@ -153,6 +153,30 @@ with tempfile.TemporaryDirectory() as home:
                 result = subprocess.run(args, env=env, capture_output=True, timeout=10)
                 assert result.returncode == 1 and not result.stdout and not seen, (result, seen)
                 assert result.stderr.splitlines()[0] == b"specify only `--author` or `--app`", result
+            # Only whole search words override the implicit open state. Send the original text on every page.
+            count, enabled = 110, True
+            for command, last_limit in [("issue", 100), ("pr", 1)]:
+                for term, state in [
+                    ('is:merged label:"good first issue"', ""),
+                    ('is:"closed"', ""),
+                    ("'state:closed'", ""),
+                    (r'is\:closed', ""),
+                    ("café closed:>2026-01-01", ""),
+                    ("is:closed #123", ""),
+                    ("foo #123 is:closed", " state:open"),
+                    ('label:"is:merged"', " state:open"),
+                    ('"fix is:closed crash"', " state:open"),
+                    (r'"fix \"is:closed\" crash"', " state:open"),
+                    ('is:closed "unfinished', " state:open"),
+                    ("is:merged\\", " state:open"),
+                ]:
+                    seen = []
+                    args = [binary, command, "list", "-R", "o/r", "-S", term, "-L", "101", "--json", "number"]
+                    result = subprocess.run(args, env=env, capture_output=True, timeout=10)
+                    expected = json.dumps([{"number": n} for n in range(1, 102)], separators=(",", ":")).encode() + b"\n"
+                    assert (result.returncode, result.stdout, result.stderr) == (0, expected, b""), result
+                    q = f"( {term} ) repo:o/r{state} type:{command}"
+                    assert seen == [(q, 0, 100), (q, 100, last_limit)], (command, term, seen)
             # gh checks word boundaries even in quoted search text.
             count, enabled = 1, True
             for term in ["type:proposal", "this:project", "is:issue is:private", 'text "this:pr"', 'is:"pr"',

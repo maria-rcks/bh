@@ -1,5 +1,20 @@
 # Numbers
 
+## Quoted search recheck
+
+The offline issue and PR list fixture in [test/issue_me.py](../test/issue_me.py) exercises 12 search expressions per command. With 110 synthetic matches and a limit of 101, bh matched gh 2.103.3 on exit status, stdout, stderr, search text, offsets and requested page sizes. The previous build (`093bced`) rejected quoted labels alongside `is:closed` and added a conflicting open filter for `is:"closed"`.
+
+The table shows median wall time in milliseconds for `-L 101 --json number` with `--search 'is:closed label:bug'` or `--search 'is:closed label:"good first issue"'`. Each case used a warmup and 18 timed rounds with rotating command order. Every timed call passed the same output and paging checks. Both bh builds used Blood 0.0.22 and clang -O1 with TLS disabled. All processes shared one pinned Linux core and a local Unix socket.
+
+| Search | bh before | bh after | gh |
+|---|---:|---:|---:|
+| PR, single word | 4.25 | 3.81 | 64.77 |
+| Issue, single word | 4.26 | 4.21 | 65.83 |
+| PR, quoted label | unsupported | 4.08 | 61.75 |
+| Issue, quoted label | unsupported | 4.34 | 64.56 |
+
+The quoted cases have no valid baseline timing. The small changes on existing searches do not establish a speedup. These measurements exclude network latency and TLS.
+
 ## Standalone benchmarks (`00662bb`)
 
 The [four-core results](../bench/results/2026-12-26-00662bb.json) and [two-core results](../bench/results/2026-12-26-00662bb-second.json) cover two sets of sizes and queries. Build `00662bb` ran on a Boat VM with a loopback TLS server and no real account. The original `config list` row failed the output check. We used `bench/run.sh --only` to measure the other rows, then combined each set. The [configuration recheck](#configuration-recheck) reports that row separately.

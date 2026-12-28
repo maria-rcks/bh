@@ -33,6 +33,16 @@ Use `--draft` for drafts, `--draft=false` for non-drafts, or omit the flag for b
 
 The default limit is 30. An empty list prints `[]` with `--json` and `0` with `--jq length`. Unsupported options such as `--template` fail locally.
 
+## Searching closed issues and merged pull requests
+
+Both list commands accept quoted phrases and labels alongside state qualifiers. For example, to find merged pull requests with a multiword label, run
+
+```sh
+bh pr list -R cli/cli --search 'is:merged label:"good first issue"' --json number,title
+```
+
+bh sends the original search text to GitHub. A separate `is:closed` or `is:merged` word removes the default open filter. The same text inside a label such as `label:"is:closed"` leaves the default in place.
+
 ## Reading check results
 
 `bh pr checks 7 --required` and `--required=true` show only required checks. Use `--required=false` to include optional checks. The last setting wins.
