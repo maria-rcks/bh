@@ -49,6 +49,7 @@ fn run_checks(words: [str], s: Setup) -> Done needs { Wire, Exec } fails { Origi
     let query = "query($$o:String!,$$r:String!,$$n:Int!,$$after:String){repository(owner:$$o,name:$$r){pullRequest(number:$$n){headRefName statusCheckRollup:commits(last:1){nodes{commit{statusCheckRollup{contexts(first:100,after:$$after){$shape}}}}}}}}"
     let all: Vec<Check> = []
     let branch: str = ""
+    let cursors: Set<str> = Set.new()
     let cursor: Option<str> = .None
     loop {
         let now = ps.clone()
@@ -63,7 +64,10 @@ fn run_checks(words: [str], s: Setup) -> Done needs { Wire, Exec } fails { Origi
         let .Arr(ns) = at(c, "nodes") else { fail Original {} }
         for n in ns { all.push(read_check(n)?) }
         let .Some(next) = page_after(c)? else { break }
-        cursor = .Some(next.clone())
+        if next == "" || !cursors.insert(next.clone()) {
+            fail Original { said: "bh: pr checks received a missing or repeated pagination cursor\n" }
+        }
+        cursor = .Some(next)
         next_line(s, mut line)?
     }
     if all.len() == 0 { return Done { out: std.bytes.Bytes.new(), err: "no checks reported on the '$branch' branch\n", code: 1 } }

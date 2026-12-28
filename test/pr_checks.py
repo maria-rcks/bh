@@ -4,7 +4,8 @@ from http.server import BaseHTTPRequestHandler
 from pathlib import Path
 
 
-def reply(query, states):
+def reply(request, states):
+    query = request["query"]
     # gh discovers fields and fetches the pull request ID before querying its checks.
     if "__type(" in query:
         fields = {"WorkflowRun": ["event"], "PullRequest": ["isInMergeQueue", "isMergeQueueEnabled"],
@@ -24,7 +25,16 @@ def reply(query, states):
         if "isRequired" in query:
             node["isRequired"] = i == 0
         nodes.append(node)
-    contexts = dict(nodes=nodes, pageInfo=dict(hasNextPage=False))
+    info = {"hasNextPage": False}
+    if pages is not None:
+        variables = request["variables"]
+        index = len(seen)
+        seen.append(variables.get("after", variables.get("endCursor")))
+        # A final empty page bounds the fixture if the client follows a cycle.
+        cursor, jobs = pages[index] if index < len(pages) else (None, [])
+        nodes = [nodes[i] for i in jobs]
+        info = {"hasNextPage": index < len(pages) - 1, "endCursor": cursor}
+    contexts = dict(nodes=nodes, pageInfo=info)
     rollup = {"nodes": [{"commit": {"statusCheckRollup": {"contexts": contexts}}}]}
     if "node(id:" in query:
         return {"node": {"statusCheckRollup": rollup}}
@@ -37,7 +47,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_POST(self):
         request = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
-        body = json.dumps({"data": reply(request["query"], states)}).encode()
+        body = json.dumps({"data": reply(request, states)}).encode()
         self.send_response(200)
         self.send_header("Content-Type", "application/json")
         self.send_header("Content-Length", str(len(body)))
@@ -51,6 +61,7 @@ def call(binary, flags):
     return r.returncode, r.stdout, r.stderr
 
 
+pages = None
 with tempfile.TemporaryDirectory() as home:
     Path(home, "config.yml").write_text(f"version: 1\nhttp_unix_socket: {home}/s\n")
     marker = Path(home, "gh")
@@ -69,5 +80,29 @@ with tempfile.TemporaryDirectory() as home:
                 assert expected[1] and not expected[2] and got == expected, (states, flags, expected, got)
         code, out, err = call(sys.argv[1], "--required=maybe")
         assert code == 1 and not out and b"unsupported" in err
+        states = ["SUCCESS", "FAILURE"]
+        for flags in ["--json name,state", "--required --json name,state", "--required"]:
+            # The required job follows an empty page. The optional job appears twice.
+            pages = [("a", [1]), ("b", []), (None, [1, 0])]
+            seen = []
+            expected = call(sys.argv[2], flags)
+            seen = []
+            got = call(sys.argv[1], flags)
+            assert got == expected and got[0] == 0 and b"job-0" in got[1], (flags, expected, got)
+            assert got[1].count(b"job-1") == int("--required" not in flags), got
+            assert seen == [None, "a", "b"], seen
+            for bad_pages in [
+                [("a", [0]), ("a", [0])],
+                [("a", [0]), ("a", [])],
+                [("a", [0]), ("b", []), ("a", [1])],
+                [("", [0])],
+                [(None, [0])],
+            ]:
+                seen = []
+                # All scripted pages above advertise a continuation.
+                pages = bad_pages + [(None, [])]
+                code, out, err = call(sys.argv[1], flags)
+                assert code == 1 and not out and b"cursor" in err, (flags, pages, code, out, err, seen)
+                assert seen == [None] + [cursor for cursor, _ in bad_pages[:-1]], (pages, seen)
         assert not Path(home, "handed").exists()
         server.shutdown()
