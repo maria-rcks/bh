@@ -107,6 +107,70 @@ pub fn run_filter(e: E, body: [u8], newer: bool) -> Ran fails { BadJson, Stop } 
     ran
 }
 
+/// Project large gzip arrays while decoding. Keep the compressed input until both
+/// the document and the filter succeed so the ordinary path can report any error.
+fn packed_filter(e: E, packed: [u8], newer: bool) -> Option<Ran> {
+    let .Some { keys: _, each } = need_of(e, .All) else { return .None }
+    let .Some(item) = each else { return .None }
+    if item is .All { return .None }
+    let whole = std.bytes.load_u32_le(packed, packed.len() - 4).to_u64()
+    let z = std.compress.gzip.Decoder.with_options(std.compress.gzip.Options { max_out: BODY_LIMIT })
+    let xs: Vec<J> = []
+    let buf: Vec<u8> = []
+    let at: u64 = 0
+    let more = false
+    let closed = false
+    let step: u64 = 131_072
+    loop {
+        let to = if more { at } else { std.num.min<u64>(at + 32_768, packed.len()) }
+        let ending = !more && at == packed.len()
+        let before = buf.len()
+        let trouble = if ending { (try z.finish_bounded(step, mut buf)).err() } else { (try z.push_bounded(packed[at..to], step, mut buf)).err() }
+        if trouble is .Some(_) { return .None }
+        at = to
+        more = !ending && buf.len() - before >= step
+        let last = ending && z.is_finished()
+        if !last && buf.len() < step { continue }
+        let end = if last { buf.len() } else { whole_part(buf.view_of()) }
+        let bytes = std.bytes.Bytes.from_vec(move buf)
+        let d = bytes.view_range(0, end)
+        if !is_utf8(d) || needs_clean(d) { return .None }
+        let r = Reader { sorted: true }
+        r.space(d)
+        while r.at < end {
+            if closed { return .None }
+            if xs.len() > 0 && d[r.at] == ']' {
+                closed = true
+                r.at += 1
+                r.space(d)
+                continue
+            }
+            // Keep the delimiter with an incomplete object for the next piece.
+            let start = r.at
+            if d[start] != (if xs.len() == 0 { '[' } else { ',' }) { return .None }
+            r.at += 1
+            r.space(d)
+            if r.at < end && d[r.at] != '{' { return .None }
+            let .Some(v) = (try r.wanted(d, 1, item)).ok() else {
+                r.at = start
+                break
+            }
+            xs.push(v)
+            r.space(d)
+        }
+        if last {
+            if !closed || z.members() != 1 || z.bytes_out() != whole { return .None }
+            let .Some(ran) = (try run_jq(e, .Arr(xs), newer)).ok() else { return .None }
+            if ran.trouble is .Some(_) { return .None }
+            return .Some(ran)
+        }
+        // Bound repeated parsing of very large or malformed elements.
+        if bytes.len() - r.at > step { return .None }
+        bytes.consume(r.at)
+        buf = bytes.into_vec()
+    }
+}
+
 /// A value of which only `need` will be looked at. What is left out is checked all the same.
 fn Reader.wanted(mut r: Reader, d: [u8], depth: u64, need: Need) -> J fails { BadJson } {
     let .Some { keys, each } = need else { return r.value(d, depth)? }

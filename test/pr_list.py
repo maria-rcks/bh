@@ -1,5 +1,5 @@
 """Compare bh and gh pr, release and repository lists on a private Unix socket, including the actual search filters."""
-import json, socketserver, subprocess, sys, tempfile, threading
+import gzip, json, socketserver, subprocess, sys, tempfile, threading
 from http.server import BaseHTTPRequestHandler
 from pathlib import Path
 
@@ -7,6 +7,15 @@ from pathlib import Path
 class Handler(BaseHTTPRequestHandler):
     def log_message(self, *args):
         pass
+
+    def do_GET(self):
+        seen.append(self.path)
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Encoding", "gzip")
+        self.send_header("Content-Length", str(len(packed)))
+        self.end_headers()
+        self.wfile.write(packed)
 
     def do_POST(self):
         request = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
@@ -123,6 +132,22 @@ with tempfile.TemporaryDirectory() as home:
                BLOOD_GH_ORIGINAL=str(marker), DO_NOT_TRACK="true", GH_NO_UPDATE_NOTIFIER="1")
     with socketserver.UnixStreamServer(home + "/s", Handler) as server:
         threading.Thread(target=server.serve_forever, daemon=True).start()
+        # Large compressed arrays cross many decoder boundaries. A broken final
+        # element must not let earlier results escape, even for an unused field.
+        rows = [dict(number=i, title="fix 🚀", user=dict(login="ada"), body="界" * 4096) for i in range(100)]
+        raw = json.dumps(rows, ensure_ascii=False).encode()
+        args = ["api", "repos/o/r/pulls", "--jq", ".[] | [.number, .title, .user.login] | @tsv"]
+        for payload in [raw, raw[:-1] + b',{"unused":}]']:
+            packed = gzip.compress(payload, 1)
+            for binary in [gh, bh]:
+                seen.clear()
+                result = subprocess.run([binary, *args], env=env, capture_output=True, timeout=10)
+                assert seen == ["/repos/o/r/pulls"], seen
+                if payload == raw:
+                    expected = "".join(f"{i}\tfix 🚀\tada\n" for i in range(100)).encode()
+                    assert (result.returncode, result.stdout, result.stderr) == (0, expected, b""), result
+                else:
+                    assert result.returncode == 1 and not result.stdout and result.stderr, result
         for flags, jq in [
             ("-L 101", "length"),
             ("--draft=false -A @me -B main -L 101", ".[].number"),

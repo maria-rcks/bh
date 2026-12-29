@@ -408,7 +408,14 @@ fn run_api(words: [str], s: Setup) -> Done needs { Wire, Exec, std.sys.Env, std.
             }
         }
         let away = r.away
-        if !pages && !graph && !include && !verbose && !head_req && filter == "" && !silent && r.packed && r.is_json() && r.status == 200 {
+        let direct = !pages && !graph && !include && !verbose && !head_req && !silent && r.packed && r.is_json() && r.status == 200
+        if direct && filter != "" {
+            if packed_filter(program, r.body.view_of(), s.newer()) is .Some(ran) {
+                print_outputs(ran.outs, mut done.out)
+                break
+            }
+        }
+        if direct && filter == "" {
             done.packed = std.mem.take(mut r.body)
         } else {
             let opened = try open_up(mut r)

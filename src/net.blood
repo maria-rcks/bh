@@ -341,6 +341,31 @@ pub struct Clean {
 /// start of a character that doesn't fit.
 fn cut_words(left: u64) -> str { if left >= 4096 { "transform: short source buffer\n" } else { "invalid UTF-8 string\n" } }
 
+/// Skip runs without a possible ASCII control, C1 control or Unicode escape.
+fn needs_clean(d: [u8]) -> bool {
+    let blank = std.simd.u8x32.splat(0x20)
+    let lead = std.simd.u8x32.splat(0xC2)
+    let slash = std.simd.u8x32.splat('\\')
+    let i: u64 = 0
+    while i < d.len() {
+        if i + 32 <= d.len() {
+            let v = std.simd.u8x32.load(d, i)
+            let mask = ((v < blank) | (v == lead) | (v == slash)).bitmask()
+            if mask == 0 {
+                i += 32
+                continue
+            }
+            i += mask.trailing_zeros().to_u64()
+        }
+        let c = d[i]
+        if (c < 0x20 && !(c >= 9 && c <= 13 && c != 12)) || (c == 0xC2 && i + 1 < d.len() && d[i + 1] < 0xA0) || (c == '\\' && i + 5 < d.len() && d[i + 1] == 'u' && d[i + 2] == '0' && d[i + 3] == '0') {
+            return true
+        }
+        i += 1
+    }
+    false
+}
+
 /// Go's sanitizer for JSON replies: control characters, written out or escaped, become `^X`.
 pub fn sanitize(move b: std.bytes.Bytes) -> Clean {
     let whole = valid_part(b.view_of())
@@ -350,15 +375,7 @@ pub fn sanitize(move b: std.bytes.Bytes) -> Clean {
         return Clean { text: sanitize(move part).text, cut: true, left: b.len() - whole }
     }
     let d = b.view_of()
-    let hit = false
-    for i in 0..d.len() {
-        let c = d[i]
-        if (c < 0x20 && !(c >= 9 && c <= 13 && c != 12)) || (c == 0xC2 && i + 1 < d.len() && d[i + 1] < 0xA0) || (c == '\\' && i + 5 < d.len() && d[i + 1] == 'u' && d[i + 2] == '0' && d[i + 3] == '0') {
-            hit = true
-            break
-        }
-    }
-    if !hit { return Clean { text: b } }
+    if !needs_clean(d) { return Clean { text: b } }
     let out = std.bytes.Bytes.with_capacity(d.len() + 64)
     let i: u64 = 0
     // Whether the backslash just read is itself escaped by the one before.
