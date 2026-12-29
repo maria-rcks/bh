@@ -1,5 +1,5 @@
 """Compare bh and gh pr, release and repository lists on a private Unix socket, including the actual search filters."""
-import gzip, json, socketserver, subprocess, sys, tempfile, threading
+import gzip, itertools, json, socketserver, subprocess, sys, tempfile, threading
 from http.server import BaseHTTPRequestHandler
 from pathlib import Path
 
@@ -10,19 +10,24 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_GET(self):
         seen.append(self.path)
-        if chunks:
+        if replies:
             page = len(seen)
             self.protocol_version = "HTTP/1.1"
             self.close_connection = True
             self.send_response(200)
             self.send_header("Content-Type", "application/json")
-            self.send_header("Transfer-Encoding", "chunked")
+            data = replies[page - 1]
+            if chunked:
+                self.send_header("Transfer-Encoding", "chunked")
+                data = b"%x\r\n%s\r\n0\r\n\r\n" % (len(data), data)
+            else:
+                self.send_header("Content-Length", str(len(data)))
             if compressed:
                 self.send_header("Content-Encoding", "gzip")
-            if page < len(chunks):
+            if page < len(replies):
                 self.send_header("Link", f'<https://api.github.com{paths[page]}>; rel="next"')
             self.end_headers()
-            self.wfile.write(chunks[page - 1])
+            self.wfile.write(data[:-missing] if page == cut else data)
             return
         self.send_response(200)
         self.send_header("Content-Type", "application/json")
@@ -149,17 +154,16 @@ with tempfile.TemporaryDirectory() as home:
         # Stop at the cut page, even if it advertises another. Exercise both
         # buffered output and a completed page already flushed past PAGES_HELD.
         paths = ["/repos/o/r/pulls?per_page=2" + (f"&page={i}" if i > 1 else "") for i in range(1, 4)]
-        for compressed in [False, True]:
+        for compressed, chunked in itertools.product([False, True], repeat=2):
             for cut, size, missing in [(1, 0, 13), (2, 0, 13), (3, 0, 5), (3, 4_194_320, 13)]:
-                chunks = []
+                replies = []
                 for page in range(1, 4):
                     data = json.dumps([{"title": "x" * (size if page == 1 else 0) + str(page)}, {"title": "end"}]).encode()
                     if page == cut and missing == 5:
                         data = json.dumps(["hello\x01"]).encode()
                     if compressed:
                         data = gzip.compress(data, 1)
-                    wire = b"%x\r\n%s\r\n0\r\n\r\n" % (len(data), data)
-                    chunks.append(wire[:-missing] if page == cut else wire)
+                    replies.append(data)
                 for flags in [[], ["--jq", ".[].title"], ["--slurp"], ["--silent"]]:
                     for binary in [gh, bh]:
                         seen.clear()
@@ -170,8 +174,8 @@ with tempfile.TemporaryDirectory() as home:
                         if binary == gh:
                             expected = result.stdout
                         else:
-                            assert result.stdout == expected, (compressed, cut, size, flags, len(result.stdout), len(expected))
-        chunks = None
+                            assert result.stdout == expected, (compressed, chunked, cut, size, flags, len(result.stdout), len(expected))
+        replies = None
         # Large compressed arrays cross many decoder boundaries. A broken final
         # element must not let earlier results escape, even for an unused field.
         rows = [dict(number=i, title="fix 🚀", user=dict(login="ada"), body="界" * 4096) for i in range(100)]
