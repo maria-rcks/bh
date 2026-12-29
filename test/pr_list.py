@@ -10,6 +10,20 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_GET(self):
         seen.append(self.path)
+        if chunks:
+            page = len(seen)
+            self.protocol_version = "HTTP/1.1"
+            self.close_connection = True
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Transfer-Encoding", "chunked")
+            if compressed:
+                self.send_header("Content-Encoding", "gzip")
+            if page < len(chunks):
+                self.send_header("Link", f'<https://api.github.com{paths[page]}>; rel="next"')
+            self.end_headers()
+            self.wfile.write(chunks[page - 1])
+            return
         self.send_response(200)
         self.send_header("Content-Type", "application/json")
         self.send_header("Content-Encoding", "gzip")
@@ -132,6 +146,32 @@ with tempfile.TemporaryDirectory() as home:
                BLOOD_GH_ORIGINAL=str(marker), DO_NOT_TRACK="true", GH_NO_UPDATE_NOTIFIER="1")
     with socketserver.UnixStreamServer(home + "/s", Handler) as server:
         threading.Thread(target=server.serve_forever, daemon=True).start()
+        # Stop at the cut page, even if it advertises another. Exercise both
+        # buffered output and a completed page already flushed past PAGES_HELD.
+        paths = ["/repos/o/r/pulls?per_page=2" + (f"&page={i}" if i > 1 else "") for i in range(1, 4)]
+        for compressed in [False, True]:
+            for cut, size, missing in [(1, 0, 13), (2, 0, 13), (3, 0, 5), (3, 4_194_320, 13)]:
+                chunks = []
+                for page in range(1, 4):
+                    data = json.dumps([{"title": "x" * (size if page == 1 else 0) + str(page)}, {"title": "end"}]).encode()
+                    if page == cut and missing == 5:
+                        data = json.dumps(["hello\x01"]).encode()
+                    if compressed:
+                        data = gzip.compress(data, 1)
+                    wire = b"%x\r\n%s\r\n0\r\n\r\n" % (len(data), data)
+                    chunks.append(wire[:-missing] if page == cut else wire)
+                for flags in [[], ["--jq", ".[].title"], ["--slurp"], ["--silent"]]:
+                    for binary in [gh, bh]:
+                        seen.clear()
+                        result = subprocess.run([binary, "api", paths[0][1:], "--paginate", *flags],
+                                                env=env, capture_output=True, timeout=10)
+                        assert seen == paths[:cut], seen
+                        assert result.returncode == 1 and result.stderr == b"unexpected EOF\n", result.stderr
+                        if binary == gh:
+                            expected = result.stdout
+                        else:
+                            assert result.stdout == expected, (compressed, cut, size, flags, len(result.stdout), len(expected))
+        chunks = None
         # Large compressed arrays cross many decoder boundaries. A broken final
         # element must not let earlier results escape, even for an unused field.
         rows = [dict(number=i, title="fix 🚀", user=dict(login="ada"), body="界" * 4096) for i in range(100)]

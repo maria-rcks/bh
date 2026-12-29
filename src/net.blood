@@ -16,6 +16,8 @@ pub struct Ask {
     raw_body: std.bytes.Bytes = std.bytes.Bytes.new()
     headers: Vec<Header> = []
     token: str = ""
+    /// Only paginated API output can use the prefix of an unfinished reply.
+    page: bool = false
 }
 
 pub struct Reply {
@@ -32,6 +34,7 @@ pub struct Reply {
     at: str = ""
     /// Whether `body` is still compressed, which only a large one is.
     packed: bool = false
+    truncated: bool = false
     /// Protocol version from the status line, e.g. `HTTP/1.1`.
     proto: str = "HTTP/1.1"
     /// Response headers with their original wire casing, for `--include` and `--verbose`.
@@ -150,7 +153,9 @@ fn request_bytes(a: Ask) -> std.bytes.Bytes fails { Broken } {
 fn Line.ask(mut l: Line, a: Ask) -> Reply needs { Wire } fails { Broken } {
     let head_req = resolve_method(a) == "HEAD"
     l.pipe.send(request_bytes(a)?, l.until)?
-    let r = unpack(l.reply(head_req)?, l.most)?
+    let reply = l.reply(head_req)?
+    if reply.truncated && (!a.page || reply.status != 200) { fail Broken { step: 15 } }
+    let r = unpack(move reply, l.most)?
     r.login = l.token.starts_with("gho_")
     r
 }
@@ -159,6 +164,21 @@ fn unpack(move r: Reply, most: u64) -> Reply fails { Broken } {
     if r.body.len() == 0 { return r }
     if r.header("content-encoding") is .Some(e) {
         if e != "gzip" { fail Broken { step: 14 } }
+        // A cut transfer has no reliable footer. Decode only the available
+        // prefix under the usual limit. The caller must still report EOF.
+        if r.truncated {
+            let z = std.compress.gzip.Decoder.with_options(std.compress.gzip.Options { max_out: most })
+            let plain: Vec<u8> = []
+            let _ = z.push_bounded(r.body.view_of(), most, mut plain) ?? fail Broken { step: 14 }
+            while !z.is_finished() {
+                if (try z.finish_bounded(most, mut plain)) is .Err(e) {
+                    if e is .Truncated { break }
+                    fail Broken { step: 14 }
+                }
+            }
+            r.body = std.bytes.Bytes.from_vec(move plain)
+            return r
+        }
         // The last four bytes are the length. Whoever wants a large body in one piece calls `open_up`.
         let n = r.body.len()
         if n > 4 && std.bytes.load_u32_le(r.body.view_of(), n - 4).to_u64() >= LARGE {
@@ -215,7 +235,7 @@ fn Line.reply(mut l: Line, head_req: bool) -> Reply needs { Wire } fails { Broke
     if head_req || status == 204 || status == 205 || status == 304 { return r }
     if r.header("transfer-encoding") is .Some(t) {
         if t != "chunked" { fail Broken { step: 12 } }
-        l.chunks(mut rx, at, mut r.body)?
+        r.truncated = !l.chunks(mut rx, at, mut r.body)?
     } else if r.header("content-length") is .Some(t) {
         let n = std.num.parse_u64(t) ?? fail Broken { step: 12 }
         if n > l.most { fail Broken { step: 12 } }
@@ -278,7 +298,8 @@ fn read_head(d: [u8]) -> (str, u64, str, Vec<Header>, Vec<Header>) fails { Broke
     (proto, status, std.text.from_utf8_lossy(d[9..end]), headers, raw_headers)
 }
 
-fn Line.chunks(mut l: Line, mut rx: std.bytes.Bytes, start: u64, mut body: std.bytes.Bytes) needs { Wire } fails { Broken } {
+/// False on a clean close before the chunk stream ends. Framing errors still fail.
+fn Line.chunks(mut l: Line, mut rx: std.bytes.Bytes, start: u64, mut body: std.bytes.Bytes) -> bool needs { Wire } fails { Broken } {
     let at = start
     loop {
         let eol: u64 = 0
@@ -287,7 +308,7 @@ fn Line.chunks(mut l: Line, mut rx: std.bytes.Bytes, start: u64, mut body: std.b
             eol = std.bytes.find(d, at, d.len(), "\r\n")
             if eol < d.len() { break }
             if d.len() - at > 1024 { fail Broken { step: 15 } }
-            if !l.more(mut rx)? { fail Broken { step: 15 } }
+            if !l.more(mut rx)? { return false }
         }
         let n: u64 = 0
         let digits: u64 = 0
@@ -306,16 +327,22 @@ fn Line.chunks(mut l: Line, mut rx: std.bytes.Bytes, start: u64, mut body: std.b
                 let d = rx.view_of()
                 let e = std.bytes.find(d, at, d.len(), "\r\n")
                 if e < d.len() {
-                    if e == at { return }
+                    if e == at { return true }
                     at = e + 2
                     continue
                 }
                 if d.len() - at > HEAD_LIMIT { fail Broken { step: 15 } }
-                if !l.more(mut rx)? { fail Broken { step: 15 } }
+                if !l.more(mut rx)? { return false }
             }
         }
         if body.len() + n > l.most { fail Broken { step: 15 } }
-        while rx.len() - at < n + 2 { if !l.more(mut rx)? { fail Broken { step: 15 } } }
+        while rx.len() - at < n + 2 {
+            if !l.more(mut rx)? {
+                let end = std.num.min<u64>(at + n, rx.len())
+                body.push_bytes(rx.view_range(at, end))
+                return false
+            }
+        }
         let d = rx.view_of()
         if d[at + n] != 13 || d[at + n + 1] != 10 { fail Broken { step: 15 } }
         body.push_bytes(d[at..at + n])
@@ -367,20 +394,29 @@ fn needs_clean(d: [u8]) -> bool {
 }
 
 /// Go's sanitizer for JSON replies: control characters, written out or escaped, become `^X`.
-pub fn sanitize(move b: std.bytes.Bytes) -> Clean {
+pub fn sanitize(move b: std.bytes.Bytes) -> Clean { sanitize_json(move b, false) }
+
+fn sanitize_json(move b: std.bytes.Bytes, truncated: bool) -> Clean {
     let whole = valid_part(b.view_of())
-    if whole < b.len() {
+    // gh waits for six bytes before starting a character or escape. A read
+    // error leaves this lookahead pending, but never splits a started escape.
+    let end = if truncated { b.len().saturating_sub(5) } else { b.len() }
+    if whole < end {
         let part = std.bytes.Bytes.new()
         part.push_bytes(b.view_range(0, whole))
         return Clean { text: sanitize(move part).text, cut: true, left: b.len() - whole }
     }
     let d = b.view_of()
-    if !needs_clean(d) { return Clean { text: b } }
+    while end < whole && (d[end] & 0xC0) == 0x80 { end += 1 }
+    if !needs_clean(d) {
+        b.truncate(end)
+        return Clean { text: b }
+    }
     let out = std.bytes.Bytes.with_capacity(d.len() + 64)
     let i: u64 = 0
     // Whether the backslash just read is itself escaped by the one before.
     let escaping = false
-    while i < d.len() {
+    while i < end {
         let c = d[i]
         let code: u32 = 0xFFFF
         let size: u64 = 1
