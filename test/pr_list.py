@@ -135,19 +135,25 @@ with tempfile.TemporaryDirectory() as home:
         # Large compressed arrays cross many decoder boundaries. A broken final
         # element must not let earlier results escape, even for an unused field.
         rows = [dict(number=i, title="fix 🚀", user=dict(login="ada"), body="界" * 4096) for i in range(100)]
-        raw = json.dumps(rows, ensure_ascii=False).encode()
         args = ["api", "repos/o/r/pulls", "--jq", ".[] | [.number, .title, .user.login] | @tsv"]
-        for payload in [raw, raw[:-1] + b',{"unused":}]']:
-            packed = gzip.compress(payload, 1)
-            for binary in [gh, bh]:
-                seen.clear()
-                result = subprocess.run([binary, *args], env=env, capture_output=True, timeout=10)
-                assert seen == ["/repos/o/r/pulls"], seen
-                if payload == raw:
-                    expected = "".join(f"{i}\tfix 🚀\tada\n" for i in range(100)).encode()
-                    assert (result.returncode, result.stdout, result.stderr) == (0, expected, b""), result
-                else:
-                    assert result.returncode == 1 and not result.stdout and result.stderr, result
+        # A single body can exceed a 128 KiB decode step. Read a field after
+        # it too, including when the object begins just before a boundary.
+        for index in [None, 0, 95, 99]:
+            data = rows.copy()
+            if index is not None:
+                data[index] = dict(body="日本語한글界" * 10000, number=index, title="fix 🚀", user=dict(login="ada"))
+            raw = json.dumps(data, ensure_ascii=False).encode()
+            for payload in [raw, raw[:-1] + b',{"unused":}]']:
+                packed = gzip.compress(payload, 1)
+                for binary in [gh, bh]:
+                    seen.clear()
+                    result = subprocess.run([binary, *args], env=env, capture_output=True, timeout=10)
+                    assert seen == ["/repos/o/r/pulls"], seen
+                    if payload == raw:
+                        expected = "".join(f"{i}\tfix 🚀\tada\n" for i in range(100)).encode()
+                        assert (result.returncode, result.stdout, result.stderr) == (0, expected, b""), result
+                    else:
+                        assert result.returncode == 1 and not result.stdout and result.stderr, result
         for flags, jq in [
             ("-L 101", "length"),
             ("--draft=false -A @me -B main -L 101", ".[].number"),

@@ -125,12 +125,16 @@ fn packed_filter(e: E, packed: [u8], newer: bool) -> Option<Ran> {
         let to = if more { at } else { std.num.min<u64>(at + 32_768, packed.len()) }
         let ending = !more && at == packed.len()
         let before = buf.len()
-        let trouble = if ending { (try z.finish_bounded(step, mut buf)).err() } else { (try z.push_bounded(packed[at..to], step, mut buf)).err() }
+        // An unfinished object can span a whole step. Fill the rest of the
+        // existing two-step window before trying that object one last time.
+        let filling = before >= step
+        let room = if filling { 2 * step - before } else { step }
+        let trouble = if ending { (try z.finish_bounded(room, mut buf)).err() } else { (try z.push_bounded(packed[at..to], room, mut buf)).err() }
         if trouble is .Some(_) { return .None }
         at = to
-        more = !ending && buf.len() - before >= step
+        more = !ending && buf.len() - before >= room
         let last = ending && z.is_finished()
-        if !last && buf.len() < step { continue }
+        if !last && buf.len() < (if filling { 2 * step } else { step }) { continue }
         let end = if last { buf.len() } else { whole_part(buf.view_of()) }
         let bytes = std.bytes.Bytes.from_vec(move buf)
         let d = bytes.view_range(0, end)
@@ -165,7 +169,7 @@ fn packed_filter(e: E, packed: [u8], newer: bool) -> Option<Ran> {
             return .Some(ran)
         }
         // Bound repeated parsing of very large or malformed elements.
-        if bytes.len() - r.at > step { return .None }
+        if bytes.len() - r.at >= 2 * step { return .None }
         bytes.consume(r.at)
         buf = bytes.into_vec()
     }
