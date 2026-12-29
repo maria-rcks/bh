@@ -69,25 +69,25 @@ fn send_sealed(mut s: tls.Sealed, data: [u8], until: u64) needs { Wire } fails {
 
 /// Appends what arrives next to `rx`. False when the other side closed cleanly. A connection that is
 /// cut is a failure, because a reply without a length would look whole.
-fn Pipe.recv(mut p: Pipe, mut rx: std.bytes.Bytes, until: u64) -> bool needs { Wire } fails { Broken } {
+fn Pipe.recv(mut p: Pipe, mut rx: std.bytes.Bytes, until: u64, most: u64) -> bool needs { Wire } fails { Broken } {
     let way = move p.way
     match move way {
         .Plain { fd } => {
-            let got = try recv_plain(fd, mut rx, until)
+            let got = try recv_plain(fd, mut rx, until, if most < 65_536 { most } else { 65_536 })
             p.way = .Plain { fd }
             match got { .Ok(more) => more, .Err(e) => fail e }
         }
         .Sealed { s } => {
-            let got = try recv_sealed(mut s, mut rx, until)
+            let got = try recv_sealed(mut s, mut rx, until, if most < 16_384 { most } else { 16_384 })
             p.way = .Sealed { s }
             match got { .Ok(more) => more, .Err(e) => fail e }
         }
     }
 }
 
-fn recv_plain(fd: std.os.Fd, mut rx: std.bytes.Bytes, until: u64) -> bool needs { Wire } fails { Broken } {
+fn recv_plain(fd: std.os.Fd, mut rx: std.bytes.Bytes, until: u64, most: u64) -> bool needs { Wire } fails { Broken } {
     loop {
-        match (try std.sys.Net.recv_upto(fd, mut rx, 65_536)) {
+        match (try std.sys.Net.recv_upto(fd, mut rx, most)) {
             .Ok(n) => return n > 0
             .Err(e) => {
                 if !(e.kind is std.sys.IoKind.WouldBlock || e.is_interrupted()) { fail Broken { step: 10 } }
@@ -97,9 +97,9 @@ fn recv_plain(fd: std.os.Fd, mut rx: std.bytes.Bytes, until: u64) -> bool needs 
     }
 }
 
-fn recv_sealed(mut s: tls.Sealed, mut rx: std.bytes.Bytes, until: u64) -> bool needs { Wire } fails { Broken } {
+fn recv_sealed(mut s: tls.Sealed, mut rx: std.bytes.Bytes, until: u64, most: u64) -> bool needs { Wire } fails { Broken } {
     loop {
-        match s.read(mut rx, 16_384) {
+        match s.read(mut rx, most) {
             .Moved { .. } => return true
             .Ended => return false
             .Blocked => await_socket(s.socket(), s.wants_write(), until)?
