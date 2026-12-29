@@ -320,8 +320,8 @@ fn Line.chunks(mut l: Line, mut rx: std.bytes.Bytes, start: u64, mut body: std.b
         if d[at + n] != 13 || d[at + n + 1] != 10 { fail Broken { step: 15 } }
         body.push_bytes(d[at..at + n])
         at += n + 2
-        // Keep the buffer from holding the body twice.
-        if at > 1_048_576 {
+        // Discard a full read of parsed chunks before the receive buffer grows again.
+        if at >= 65_536 {
             rx.consume(at)
             at = 0
         }
