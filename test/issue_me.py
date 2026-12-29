@@ -83,7 +83,7 @@ class Handler(BaseHTTPRequestHandler):
             variables = request["variables"]
             number = variables["number"]
             seen.append((variables.get("owner") or variables.get("o"), variables.get("name") or variables.get("r"), number))
-            milestone = {"title": "Sprint 1"} if number == 4 else None
+            milestone = {"title": milestones[number]} if number in milestones else None
             data = {"repository": {"milestone": milestone}}
         elif "__type(" in query:
             data = {"SearchType": {"enumValues": [{"name": "ISSUE_ADVANCED"}]}}
@@ -122,6 +122,7 @@ class Handler(BaseHTTPRequestHandler):
         self.wfile.write(body)
 
 
+milestones = {4: "Sprint 1", 5: "🚀 deploy", 6: "cafe\u0301 bug", 7: '🚀\t"QA" \\ run', 8: "🚀 deploy\u200d", 9: "🚀\nfix\r"}
 pages = field_pages = None
 with tempfile.TemporaryDirectory() as home:
     Path(home, "config.yml").write_text(f"version: 1\nhttp_unix_socket: {home}/s\n")
@@ -155,6 +156,7 @@ with tempfile.TemporaryDirectory() as home:
                 assert result.stderr.splitlines()[0] == b"specify only `--author` or `--app`", result
             # Only whole search words override the implicit open state. Send the original text on every page.
             count, enabled = 110, True
+            expected = json.dumps([{"number": n} for n in range(1, 102)], separators=(",", ":")).encode() + b"\n"
             for command, last_limit in [("issue", 100), ("pr", 1)]:
                 cases = [(["-S", term], f"( {term} )", state) for term, state in [
                     ('is:merged label:"good first issue"', ""),
@@ -194,10 +196,20 @@ with tempfile.TemporaryDirectory() as home:
                     seen = []
                     args = [binary, command, "list", "-R", "o/r", *flags, "-L", "101", "--json", "number"]
                     result = subprocess.run(args, env=env, capture_output=True, timeout=10)
-                    expected = json.dumps([{"number": n} for n in range(1, 102)], separators=(",", ":")).encode() + b"\n"
                     assert (result.returncode, result.stdout, result.stderr) == (0, expected, b""), result
                     q = f"{query} repo:o/r{state} type:{command}"
                     assert seen == [(q, 0, 100), (q, 100, last_limit)], (command, flags, seen)
+            for number, quoted in [(5, "🚀 deploy"), (6, "cafe\u0301 bug"), (7, r'🚀\t\"QA\" \\ run'), (9, r"🚀\nfix\r")]:
+                for value in [milestones[number], str(number)]:
+                    for flags, prefix in [([], ""), (["-l", milestones[5], "-l", milestones[6], "-l", milestones[5], "--mention", "ada"],
+                                                    'label:"cafe\u0301 bug" label:"🚀 deploy" label:"🚀 deploy" mentions:ada ')]:
+                        seen = []
+                        args = [binary, "issue", "list", "-R", "o/r", "-m", value, *flags, "-L", "101", "--json", "number"]
+                        result = subprocess.run(args, env=env, capture_output=True, timeout=10)
+                        assert (result.returncode, result.stdout, result.stderr) == (0, expected, b""), result
+                        q = f'{prefix}milestone:"{quoted}" repo:o/r state:open type:issue'
+                        lookup = [("o", "r", number)] if value == str(number) else []
+                        assert seen == lookup + [(q, 0, 100), (q, 100, 100)], (args, seen)
             # gh checks word boundaries even in quoted search text.
             count, enabled = 1, True
             for term in ["type:proposal", "this:project", "is:issue is:private", 'text "this:pr"', 'is:"pr"',
@@ -246,6 +258,14 @@ with tempfile.TemporaryDirectory() as home:
                 result = subprocess.run(args, env=env, capture_output=True, timeout=10)
                 assert (result.returncode, result.stdout, result.stderr) == expected, result
                 assert seen == calls, (flags, seen)
+        # bh cannot yet quote format characters like Go. Never send a partial search.
+        for flags, calls in [(["-m", milestones[8]], []), (["-m", "8"], [("o", "r", 8)]),
+                             (["-m", milestones[5], "-l", milestones[8]], []), (["-l", 'bad"label'], [])]:
+            seen = []
+            result = subprocess.run([sys.argv[1], "issue", "list", "-R", "o/r", *flags, "--json", "number"],
+                                    env=env, capture_output=True, timeout=10)
+            error = b"bh: unsupported command, options or configuration. See bh --help.\n"
+            assert (result.returncode, result.stdout, result.stderr, seen) == (1, b"", error, calls), (result, seen)
         # An empty viewer must never turn into an unfiltered list.
         seen, login = [], ""
         result = subprocess.run([sys.argv[1], "issue", "list", "-R", "o/r", "-a", "@me"],

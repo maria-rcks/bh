@@ -70,7 +70,7 @@ fn run_issue_list(words: [str], s: Setup) -> Done needs { Wire, Exec } fails { O
     let state = std.text.ascii_lower_str(a.last("state") ?? "open")
     if !listed(["open", "closed", "all"], state) { fail Original {} }
     let search = a.last("search") ?? ""
-    let labels = plain_labels(a)?
+    let labels = several(a, "label")?
     let people: Vec<(str, str, str)> = [("assignee", "assignee", a.last("assignee") ?? ""), ("author", "createdBy", author), ("mention", "mentioned", a.last("mention") ?? "")]
     let wanted = selection(fields, false)
     let vars: Vec<Pair> = [pair("o", .Str(repo.owner.clone())), pair("r", .Str(repo.name.clone()))]
@@ -79,6 +79,7 @@ fn run_issue_list(words: [str], s: Setup) -> Done needs { Wire, Exec } fails { O
     let milestone = a.last("milestone") ?? ""
     let by_search = search != "" || labels.len() > 0 || issue_type != "" || milestone != ""
     let q: str = ""
+    let mentions: str = ""
     let suffix: str = ""
     if by_search {
         if has_pr_qualifier(search) {
@@ -87,8 +88,7 @@ fn run_issue_list(words: [str], s: Setup) -> Done needs { Wire, Exec } fails { O
         let st = if state == "open" && names_state(search)? { "" } else { state }
         qualifier(mut q, "assignee", people[0].2)?
         qualifier(mut q, "author", people[1].2)?
-        for t in labels { q.push(t) }
-        qualifier(mut q, "mentions", people[2].2)?
+        qualifier(mut mentions, "mentions", people[2].2)?
         suffix.push(" repo:${repo.owner}/${repo.name}")
         if st == "open" || st == "closed" { suffix.push(" state:$st") }
         // gh sorts the rendered qualifiers, including quotes around multi-word types.
@@ -107,7 +107,7 @@ fn run_issue_list(words: [str], s: Setup) -> Done needs { Wire, Exec } fails { O
             if milestone == "" { fail Original { said: "no milestone found with number '$number'\n" } }
             next_line(s, mut line)?
         }
-        if milestone != "" { q.push(" milestone:${search_word(milestone)?}") }
+        for t in list_terms(labels, mentions, milestone)? { q.push(t) }
         q.push(suffix)
         vars.push(pair("q", .Str(if search == "" { q[1..q.len()].clone() } else { "( $search )$q" })))
         // `last` is what gh says.
@@ -171,11 +171,11 @@ fn run_issue_list(words: [str], s: Setup) -> Done needs { Wire, Exec } fails { O
     d
 }
 
-/// The labels asked for as parts of a search, in order.
-fn plain_labels(a: Args) -> Vec<str> fails { Original } {
+/// Sorted labels, followed by mentions and the resolved milestone, in search order.
+fn list_terms(labels: [str], mentions: str, milestone: str) -> Vec<str> fails { Original } {
     let tags: Vec<str> = []
     let unchecked: str = ""
-    for label in several(a, "label")? {
+    for label in labels {
         if (try search_word(label)).ok() is .Some(word) {
             tags.push(" label:$word")
             continue
@@ -185,11 +185,22 @@ fn plain_labels(a: Args) -> Vec<str> fails { Original } {
         let escaped = label.replace("\\", "\\\\").replace("\t", "\\t")
         tags.push(" label:\"$escaped\"")
     }
+    tags.sort()
+    if mentions != "" { tags.push(mentions.clone()) }
+    if milestone != "" {
+        if (try search_word(milestone)).ok() is .Some(word) {
+            tags.push(" milestone:$word")
+        } else {
+            // Titles, unlike CSV labels, may also contain quotes and line breaks.
+            unchecked.push(milestone)
+            let escaped = milestone.replace("\\", "\\\\").replace("\"", "\\\"").replace("\t", "\\t").replace("\n", "\\n").replace("\r", "\\r")
+            tags.push(" milestone:\"$escaped\"")
+        }
+    }
     if unchecked != "" {
-        let .Some(other) = (try regex.Matcher.compile("[^ \\t\\p{L}\\p{M}\\p{N}\\p{P}\\p{S}]", regex.CompileOptions { budget: .Runtime })).ok() else { fail Original {} }
+        let .Some(other) = (try regex.Matcher.compile("[^ \\t\\n\\r\\p{L}\\p{M}\\p{N}\\p{P}\\p{S}]", regex.CompileOptions { budget: .Runtime })).ok() else { fail Original {} }
         if other.captures(unchecked) is .Some(_) { fail Original {} }
     }
-    tags.sort()
     tags
 }
 

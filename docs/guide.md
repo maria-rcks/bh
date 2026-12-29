@@ -63,6 +63,8 @@ Use `--app dependabot` to list issues opened by a GitHub App. Pass the app slug 
 
 Use `--milestone "Sprint 1"` to search by title or `-m 4` to look up milestone number 4 and search by its title. A missing number stops the search with an error. A title with no matches returns an empty list.
 
+Both forms support titles such as `🚀 deploy`, including when you repeat `--label`. If a title needs quoting and contains a format character such as a zero-width joiner, bh reports it as unsupported before searching.
+
 Filter by issue type with `--type Bug` or quote a name with spaces, such as `--type "Feature request"`. This uses advanced issue search, which returns at most 1,000 matches per query.
 
 ```sh

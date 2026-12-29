@@ -524,7 +524,7 @@ fn run_pr_list(words: [str], s: Setup) -> Done needs { Wire, Exec } fails { Orig
     let state = std.text.ascii_lower_str(a.last("state") ?? "open")
     if !listed(["open", "closed", "merged", "all"], state) { fail Original {} }
     let search = a.last("search") ?? ""
-    let labels = plain_labels(a)?
+    let labels = list_terms(several(a, "label")?, "", "")?
     let app = a.last("app") ?? ""
     let author = a.last("author") ?? ""
     if app != "" {
