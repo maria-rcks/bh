@@ -3,6 +3,9 @@ namespace bh
 
 pub struct Header { name: str, value: str }
 
+/// Only paginated API output can use a short reply. All modes still report the error.
+@derive(Copy) pub enum Truncation { Fail, KeepPrefix, DiscardPrefix }
+
 /// A request. `token` goes only to the host it was read for, and is never printed.
 pub struct Ask {
     host: str
@@ -16,8 +19,7 @@ pub struct Ask {
     raw_body: std.bytes.Bytes = std.bytes.Bytes.new()
     headers: Vec<Header> = []
     token: str = ""
-    /// Only paginated API output can use the prefix of an unfinished reply.
-    page: bool = false
+    truncation: Truncation = .Fail
 }
 
 pub struct Reply {
@@ -154,13 +156,13 @@ fn Line.ask(mut l: Line, a: Ask) -> Reply needs { Wire } fails { Broken } {
     let head_req = resolve_method(a) == "HEAD"
     l.pipe.send(request_bytes(a)?, l.until)?
     let reply = l.reply(head_req)?
-    if reply.truncated && (!a.page || reply.status != 200) { fail Broken { step: 15 } }
-    let r = unpack(move reply, l.most)?
+    if reply.truncated && (a.truncation is .Fail || reply.status != 200) { fail Broken { step: 15 } }
+    let r = unpack(move reply, l.most, a.truncation is .DiscardPrefix)?
     r.login = l.token.starts_with("gho_")
     r
 }
 
-fn unpack(move r: Reply, most: u64) -> Reply fails { Broken } {
+fn unpack(move r: Reply, most: u64, discard_prefix: bool) -> Reply fails { Broken } {
     if r.body.len() == 0 { return r }
     if r.header("content-encoding") is .Some(e) {
         if e != "gzip" { fail Broken { step: 14 } }
@@ -169,12 +171,24 @@ fn unpack(move r: Reply, most: u64) -> Reply fails { Broken } {
         if r.truncated {
             let z = std.compress.gzip.Decoder.with_options(std.compress.gzip.Options { max_out: most })
             let plain: Vec<u8> = []
-            let _ = z.push_bounded(r.body.view_of(), most, mut plain) ?? fail Broken { step: 14 }
+            // jq and silent output never use an incomplete page. Drain the
+            // same decoder to keep its cumulative limit and checksum checks.
+            let step = if discard_prefix { PIECE } else { most }
+            let at: u64 = 0
+            let more = false
+            while at < r.body.len() || more {
+                let to = if more { at } else if discard_prefix { std.num.min<u64>(at + 32_768, r.body.len()) } else { r.body.len() }
+                let (_, made) = z.push_bounded(r.body.view_range(at, to), step, mut plain) ?? fail Broken { step: 14 }
+                at = to
+                more = discard_prefix && made >= step
+                if discard_prefix { plain.clear() }
+            }
             while !z.is_finished() {
-                if (try z.finish_bounded(most, mut plain)) is .Err(e) {
+                if (try z.finish_bounded(step, mut plain)) is .Err(e) {
                     if e is .Truncated { break }
                     fail Broken { step: 14 }
                 }
+                if discard_prefix { plain.clear() }
             }
             r.body = std.bytes.Bytes.from_vec(move plain)
             return r

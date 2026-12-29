@@ -155,12 +155,15 @@ with tempfile.TemporaryDirectory() as home:
         # buffered output and a completed page already flushed past PAGES_HELD.
         paths = ["/repos/o/r/pulls?per_page=2" + (f"&page={i}" if i > 1 else "") for i in range(1, 4)]
         for compressed, chunked in itertools.product([False, True], repeat=2):
-            for cut, size, missing in [(1, 0, 13), (2, 0, 13), (3, 0, 5), (3, 4_194_320, 13)]:
+            for cut, size, missing in [(1, 0, 13), (2, 0, 13), (3, 0, 5), (3, 4_194_320, 13), (2, 0, 7)]:
                 replies = []
                 for page in range(1, 4):
                     data = json.dumps([{"title": "x" * (size if page == 1 else 0) + str(page)}, {"title": "end"}]).encode()
                     if page == cut and missing == 5:
                         data = json.dumps(["hello\x01"]).encode()
+                    if page == cut and missing == 7:
+                        # Several output buffers, even when jq or --silent discards the page.
+                        data = json.dumps([{"title": "abc", "body": "界" * 60000}] * 3, ensure_ascii=False).encode()
                     if compressed:
                         data = gzip.compress(data, 1)
                     replies.append(data)

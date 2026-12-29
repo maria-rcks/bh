@@ -167,7 +167,7 @@ fn send_api_request(
     path: str,
     body: str,
     move raw_body: std.bytes.Bytes,
-    page: bool,
+    truncation: Truncation,
     extra: [Header],
     verbose: bool,
     mut trace: std.bytes.Bytes,
@@ -184,7 +184,7 @@ fn send_api_request(
             method: method.clone(),
             body: body.clone(),
             raw_body: copy_of(raw_body.view_of()),
-            page,
+            truncation,
             headers,
             token: if away { "" } else { l.token.clone() },
         }
@@ -386,12 +386,13 @@ fn run_api(words: [str], s: Setup) -> Done needs { Wire, Exec, std.sys.Env, std.
     let trace = std.bytes.Bytes.new()
     let line = open_line(s, API)?
     defer close_line(move line)
+    let truncation: Truncation = if !pages { .Fail } else if silent || filter != "" { .DiscardPrefix } else { .KeepPrefix }
     let first = true
     if slurp && !silent { done.out.push_byte('[') }
     loop {
         let req_raw = if first { std.mem.take(mut ask_raw) } else { std.bytes.Bytes.new() }
         let r: Reply = try {
-            send_api_request(s, mut line, method, at, ask_body, move req_raw, pages, extra, verbose, mut trace)?
+            send_api_request(s, mut line, method, at, ask_body, move req_raw, truncation, extra, verbose, mut trace)?
         } catch {
             Broken { step } => {
                 if verbose && trace.len() > 0 { done.before = trace.to_str() ?? "" }
