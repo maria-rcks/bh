@@ -219,6 +219,13 @@ fn Line.reply(mut l: Line, head_req: bool) -> Reply needs { Wire } fails { Broke
     } else if r.header("content-length") is .Some(t) {
         let n = std.num.parse_u64(t) ?? fail Broken { step: 12 }
         if n > l.most { fail Broken { step: 12 } }
+        // A complete body needs no spare room for another socket read.
+        if rx.len() - at >= n {
+            rx.truncate(at + n)
+            rx.consume(at)
+            r.body = move rx
+            return r
+        }
         r.body = std.bytes.Bytes.with_capacity(n + 65_536)
         r.body.push_bytes(rx.view_range(at, rx.len()))
         rx = std.bytes.Bytes.new()
