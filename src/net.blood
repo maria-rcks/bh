@@ -37,6 +37,7 @@ pub struct Reply {
     /// Whether `body` is still compressed, which only a large one is.
     packed: bool = false
     truncated: bool = false
+    gzip_error: Option<std.compress.gzip.Error> = .None
     /// Protocol version from the status line, e.g. `HTTP/1.1`.
     proto: str = "HTTP/1.1"
     /// Response headers with their original wire casing, for `--include` and `--verbose`.
@@ -157,49 +158,65 @@ fn Line.ask(mut l: Line, a: Ask) -> Reply needs { Wire } fails { Broken } {
     l.pipe.send(request_bytes(a)?, l.until)?
     let reply = l.reply(head_req)?
     if reply.truncated && (a.truncation is .Fail || reply.status != 200) { fail Broken { step: 15 } }
-    let r = unpack(move reply, l.most, a.truncation is .DiscardPrefix)?
+    let r = unpack(move reply, l.most, a.truncation)?
     r.login = l.token.starts_with("gho_")
     r
 }
 
-fn unpack(move r: Reply, most: u64, discard_prefix: bool) -> Reply fails { Broken } {
+fn unpack(move r: Reply, most: u64, truncation: Truncation) -> Reply fails { Broken } {
     if r.body.len() == 0 { return r }
     if r.header("content-encoding") is .Some(e) {
         if e != "gzip" { fail Broken { step: 14 } }
-        // A cut transfer has no reliable footer. Decode only the available
-        // prefix under the usual limit. The caller must still report EOF.
-        if r.truncated {
-            let z = std.compress.gzip.Decoder.with_options(std.compress.gzip.Options { max_out: most })
-            let plain: Vec<u8> = []
-            // jq and silent output never use an incomplete page. Drain the
-            // same decoder to keep its cumulative limit and checksum checks.
-            let step = if discard_prefix { PIECE } else { most }
-            let at: u64 = 0
-            let more = false
-            while at < r.body.len() || more {
-                let to = if more { at } else if discard_prefix { std.num.min<u64>(at + 32_768, r.body.len()) } else { r.body.len() }
-                let (_, made) = z.push_bounded(r.body.view_range(at, to), step, mut plain) ?? fail Broken { step: 14 }
-                at = to
-                more = discard_prefix && made >= step
-                if discard_prefix { plain.clear() }
+        let page = r.status == 200 && !(truncation is .Fail)
+        if !r.truncated {
+            // Paginated output always needs the open reply. Other commands
+            // can keep large replies compressed until they choose how to print.
+            let n = r.body.len()
+            if !page && n > 4 && std.bytes.load_u32_le(r.body.view_of(), n - 4).to_u64() >= LARGE {
+                r.packed = true
+                return r
             }
-            while !z.is_finished() {
-                if (try z.finish_bounded(step, mut plain)) is .Err(e) {
-                    if e is .Truncated { break }
-                    fail Broken { step: 14 }
+            let opened = try inflate(r.body, most)
+            match move opened {
+                .Ok(plain) => {
+                    r.body = std.bytes.Bytes.from_vec(move plain)
+                    return r
                 }
-                if discard_prefix { plain.clear() }
+                .Err(e) => { if !page { fail e } }
             }
-            r.body = std.bytes.Bytes.from_vec(move plain)
-            return r
+            // Recover the readable prefix of a failed page from the original
+            // bytes. Even if the stream decoder accepts it, it must fail.
+            r.truncated = true
         }
-        // The last four bytes are the length. Whoever wants a large body in one piece calls `open_up`.
-        let n = r.body.len()
-        if n > 4 && std.bytes.load_u32_le(r.body.view_of(), n - 4).to_u64() >= LARGE {
-            r.packed = true
-            return r
+        let discard_prefix = truncation is .DiscardPrefix
+        let z = std.compress.gzip.Decoder.with_options(std.compress.gzip.Options { max_out: most })
+        let plain: Vec<u8> = []
+        // jq and silent output never use an incomplete page. Drain the
+        // same decoder to keep its cumulative limit and checksum checks.
+        let step = if discard_prefix { PIECE } else { most }
+        let at: u64 = 0
+        let more = false
+        loop {
+            let to = if more { at } else if discard_prefix { std.num.min<u64>(at + 32_768, r.body.len()) } else { r.body.len() }
+            let ending = !more && at == r.body.len()
+            let before = plain.len()
+            let trouble: Option<std.compress.gzip.Error> = if ending { (try z.finish_bounded(step, mut plain)).err() } else { (try z.push_bounded(r.body.view_range(at, to), step, mut plain)).err() }
+            more = !ending && discard_prefix && plain.len() - before >= step
+            if discard_prefix { plain.clear() }
+            if trouble is .Some(err) {
+                match err {
+                    .BadMagic | .ChecksumMismatch | .Truncated => { r.gzip_error = .Some(err) }
+                    .Corrupt => {
+                        if r.body.len() < 3 || r.body.view_of()[2] == 8 { fail Broken { step: 14 } }
+                        r.gzip_error = .Some(.BadMagic)
+                    }
+                    .OutputTooLarge => fail Broken { step: 14 }
+                }
+                break
+            }
+            if ending && z.is_finished() { break }
+            at = to
         }
-        let plain = inflate(r.body, most)?
         r.body = std.bytes.Bytes.from_vec(move plain)
     }
     r

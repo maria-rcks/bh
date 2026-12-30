@@ -27,7 +27,7 @@ class Handler(BaseHTTPRequestHandler):
             if page < len(replies):
                 self.send_header("Link", f'<https://api.github.com{paths[page]}>; rel="next"')
             self.end_headers()
-            self.wfile.write(data[:-missing] if page == cut else data)
+            self.wfile.write(data[:-missing] if page == cut and missing else data)
             return
         self.send_response(200)
         self.send_header("Content-Type", "application/json")
@@ -155,17 +155,27 @@ with tempfile.TemporaryDirectory() as home:
         # buffered output and a completed page already flushed past PAGES_HELD.
         paths = ["/repos/o/r/pulls?per_page=2" + (f"&page={i}" if i > 1 else "") for i in range(1, 4)]
         for compressed, chunked in itertools.product([False, True], repeat=2):
-            for cut, size, missing in [(1, 0, 13), (2, 0, 13), (3, 0, 5), (3, 4_194_320, 13), (2, 0, 7)]:
+            cases = [(1, 0, 13, None), (2, 0, 13, None), (3, 0, 5, None), (3, 4_194_320, 13, None), (2, 0, 7, None)]
+            if compressed:
+                # Damage the magic, CRC or size. An early HTTP close after the
+                # gzip trailer must not conceal an error already in the member.
+                short = 8 if chunked else 1
+                cases += [(1, 0, 0, 0), (2, 0, short, 0), (2, 0, 0, -8), (3, 0, short, -8), (2, 0, 0, -4)]
+            for cut, size, missing, damage in cases:
                 replies = []
                 for page in range(1, 4):
                     data = json.dumps([{"title": "x" * (size if page == 1 else 0) + str(page)}, {"title": "end"}]).encode()
                     if page == cut and missing == 5:
                         data = json.dumps(["hello\x01"]).encode()
-                    if page == cut and missing == 7:
+                    if page == cut and (missing == 7 or damage == -8):
                         # Several output buffers, even when jq or --silent discards the page.
                         data = json.dumps([{"title": "abc", "body": "界" * 60000}] * 3, ensure_ascii=False).encode()
                     if compressed:
                         data = gzip.compress(data, 1)
+                        if page == cut and damage is not None:
+                            data = bytearray(data)
+                            data[damage] ^= 1
+                            data = bytes(data) + (b"x" if missing else b"")
                     replies.append(data)
                 for flags in [[], ["--jq", ".[].title"], ["--slurp"], ["--silent"]]:
                     for binary in [gh, bh]:
@@ -173,7 +183,10 @@ with tempfile.TemporaryDirectory() as home:
                         result = subprocess.run([binary, "api", paths[0][1:], "--paginate", *flags],
                                                 env=env, capture_output=True, timeout=10)
                         assert seen == paths[:cut], seen
-                        assert result.returncode == 1 and result.stderr == b"unexpected EOF\n", result.stderr
+                        error = b"unexpected EOF\n"
+                        if damage is not None:
+                            error = b"gzip: invalid header\n" if damage == 0 else b"gzip: invalid checksum\n"
+                        assert result.returncode == 1 and result.stderr == error, result.stderr
                         if binary == gh:
                             expected = result.stdout
                         else:

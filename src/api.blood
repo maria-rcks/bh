@@ -432,6 +432,7 @@ fn run_api(words: [str], s: Setup) -> Done needs { Wire, Exec, std.sys.Env, std.
         let next: Option<str> = if pages { next_page(r) } else { .None }
         if slurp && !first && !silent { done.out.push_byte(',') }
         let truncated = r.truncated
+        let gzip_error = r.gzip_error
         let shown = done.packed.len() == 0 && show_reply(
             move r,
             graph,
@@ -446,7 +447,13 @@ fn run_api(words: [str], s: Setup) -> Done needs { Wire, Exec, std.sys.Env, std.
             next is .None,
             mut done,
         )
-        if truncated && !shown { done.err = "unexpected EOF\n" }
+        if truncated && !shown {
+            done.err = match gzip_error {
+                .Some(.BadMagic) => "gzip: invalid header\n"
+                .Some(.ChecksumMismatch) => "gzip: invalid checksum\n"
+                _ => "unexpected EOF\n"
+            }
+        }
         if shown || truncated {
             done.code = 1
             break

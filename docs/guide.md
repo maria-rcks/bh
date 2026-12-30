@@ -80,6 +80,8 @@ bh api -X GET repos/cli/cli/issues -f state=open --paginate --jq '.[].title'
 
 A REST call with fields or `--input` defaults to POST. Use `-X GET` to put fields in the query string. Use `-f` for a string, `-F` for typed values or file input, and `--input -` for a body from standard input. GraphQL uses POST. A GraphQL mutation can change data.
 
+Check the exit status before using output from `api --paginate`. If a gzip checksum fails, bh stops at that page and exits with status 1. Plain output and `--slurp` can include bytes from the failed page, so the result may be incomplete or invalid JSON. With `--jq`, only earlier pages contribute output. `--silent` suppresses the response body.
+
 Multi-step commands can make several requests. For example, creating a pull request and then adding reviewers can succeed at the first step and fail at the second. Check the repository before retrying a failed write.
 
 ## Limits
