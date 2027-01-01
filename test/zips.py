@@ -125,7 +125,7 @@ feed = zipped([("0_build.txt", b"\n" * (64 * MB))]); large("64 MB of empty lines
 large("100 jobs of one name", put(lambda n: [job(n, i) for i in range(100)], files=[("0_build.txt", line * 100000)]), 100 * 100000 * (len(line) + 19)); large("40 jobs of 8 MB", put(many(40), files=[("%d_job %d.txt" % (i, i), line * 100000) for i in range(40)]), sum(100000 * (len(line) + len("job %d\tUNKNOWN STEP\t" % i)) for i in range(40)))
 large("200 jobs of 3 MB", put(many(200), files=[("%d_job %d.txt" % (i, i), line * 38000) for i in range(200)]), sum(38000 * (len(line) + len("job %d\tUNKNOWN STEP\t" % i)) for i in range(200))); large("one line of 200 MB", put(lambda n: [job(n)], files=[("0_build.txt", b"a" * (200 * MB))]), 200 * MB + 20 if "2.108" in gh else 0); large("300 names for one file", put(lambda n: [job(n)], zip=same_bytes()), MB * 20)
 
-x = ask(ours, put(many(2), files=[], alone={0: line * 170000, 1: b"x\n"}), folder(), ceiling=20 * MB, become=False); is_("no memory left: a sentence, and nothing else", x == ((1, b"", b"gh: out of memory\n"), False), x)
+x = ask(ours, put(many(2), files=[], alone={0: line * 200000, 1: b"x\n"}), folder(), ceiling=20 * MB, become=False); is_("no memory left: a sentence, and nothing else", x == ((1, b"", b"gh: out of memory\n"), False), x)
 # What lies in the cache in the file's place.
 n = put(lambda n: [job(n)], files=[("0_build.txt", L)])
 def lying(what, make):

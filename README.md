@@ -15,7 +15,7 @@ A standalone GitHub client written in [Blood](https://blood-lang.org). Read pull
 ./bh api repos/cli/cli --jq .full_name
 ```
 
-Build with Blood 0.0.28, clang, lld, cmake, ninja and g++. Set `GH_TOKEN` or `GITHUB_TOKEN` in your environment. [Authentication and configuration](docs/coverage.md) explains how existing logins work.
+Build with Blood 0.0.30, clang, lld, cmake, ninja and g++. Set `GH_TOKEN` or `GITHUB_TOKEN` in your environment. [Authentication and configuration](docs/coverage.md) explains how existing logins work.
 
 **This client can write to GitHub.** Use `bh` explicitly while migrating scripts. Unsupported forms exit with an error. bh never launches another client, even if `BLOOD_GH_ORIGINAL` is set.
 
